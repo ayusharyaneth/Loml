@@ -15,9 +15,7 @@ use deryxen_core::format;
 use deryxen_core::history::{CleanEventRow, HistoryStore};
 use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::process::ProcessInfo;
-#[cfg(windows)]
-use deryxen_core::settings::parse_hotkey;
-use deryxen_core::settings::{AppPaths, PinnedApp, Settings};
+use deryxen_core::settings::{AppPaths, HotkeySpec, PinnedApp, Settings};
 use deryxen_core::startup::apply_autostart;
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Frame, Layout, Margin, RichText, Stroke, TextureHandle,
@@ -103,6 +101,50 @@ pub enum HistoryTab {
     Cleanup,
 }
 
+/// Sections of the Settings screen, in display order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+    Appearance,
+    Startup,
+    Hotkey,
+    Battery,
+    Data,
+}
+
+impl SettingsSection {
+    pub const ALL: [(SettingsSection, &'static str); 5] = [
+        (SettingsSection::Appearance, "Appearance"),
+        (SettingsSection::Startup, "Startup & window"),
+        (SettingsSection::Hotkey, "Global hotkey"),
+        (SettingsSection::Battery, "Battery & history"),
+        (SettingsSection::Data, "Data & about"),
+    ];
+}
+
+/// The notification shown when a memory optimization finishes.
+#[derive(Clone)]
+pub struct OptimizeNotice {
+    pub ok: bool,
+    pub headline: &'static str,
+    pub reason: String,
+    pub freed_bytes: u64,
+    pub detail: String,
+    pub shown_at: Instant,
+    pub expires_at: Instant,
+    pub closing_at: Option<Instant>,
+    pub hovered: bool,
+}
+
+/// Human reason text for the notification, based on the real run trigger.
+fn notice_reason(trigger: &str) -> String {
+    match trigger {
+        "Hotkey" => "Hotkey".to_string(),
+        "Tray" => "Tray".to_string(),
+        other if other.starts_with("Auto") => other.to_string(),
+        _ => "Manual".to_string(),
+    }
+}
+
 #[derive(Clone)]
 pub struct Toast {
     pub text: String,
@@ -163,8 +205,15 @@ pub struct DeryxenApp {
     pub(crate) new_exclusion: String,
     pub(crate) new_pin_name: String,
     pub(crate) new_pin_path: String,
-    pub(crate) hotkey_input: String,
     pub(crate) hotkey_error: Option<String>,
+    /// True while the shortcut recorder listens for a key combination.
+    pub(crate) hotkey_recording: bool,
+    /// A recorded combination that waits for Apply.
+    pub(crate) hotkey_pending: Option<HotkeySpec>,
+    /// Live hint while a recorded press is not valid yet (for example, no modifier).
+    pub(crate) hotkey_capture_hint: Option<String>,
+    pub(crate) settings_jump: Option<SettingsSection>,
+    pub(crate) notice: Option<OptimizeNotice>,
     pub(crate) quit_requested: bool,
     pub(crate) icons: HashMap<String, Option<TextureHandle>>,
     pub(crate) started: Instant,
@@ -208,7 +257,6 @@ impl DeryxenApp {
         let memory = memory_stats();
         let battery = read_battery_snapshot(&BatteryDetails::default());
         let elevated = is_elevated();
-        let hotkey_input = settings.hotkey.clone();
 
         let mut app = Self {
             paths,
@@ -243,8 +291,12 @@ impl DeryxenApp {
             new_exclusion: String::new(),
             new_pin_name: String::new(),
             new_pin_path: String::new(),
-            hotkey_input,
             hotkey_error: None,
+            hotkey_recording: false,
+            hotkey_pending: None,
+            hotkey_capture_hint: None,
+            settings_jump: None,
+            notice: None,
             quit_requested: false,
             icons: HashMap::new(),
             started: Instant::now(),
@@ -270,7 +322,7 @@ impl DeryxenApp {
                     Tone::Warning,
                 ),
             }
-            if let Some(spec) = parse_hotkey(&app.settings.hotkey) {
+            if let Some(spec) = deryxen_core::settings::parse_hotkey(&app.settings.hotkey) {
                 match platform::register_hotkey(&spec) {
                     Ok(state) => app.hotkey_state = Some(state),
                     Err(err) => {
@@ -399,6 +451,48 @@ impl DeryxenApp {
         });
     }
 
+    /// Start the memory optimization notification from a real finished run.
+    fn show_clean_notice(&mut self, report: &CleanReport) {
+        let now = Instant::now();
+        let reason = notice_reason(&report.trigger);
+        let (headline, detail) = if report.ok {
+            ("MEMORY OPTIMIZED", String::new())
+        } else {
+            (
+                "OPTIMIZATION FAILED",
+                crate::screens::shorten(&report.summary, 112),
+            )
+        };
+        self.notice = Some(OptimizeNotice {
+            ok: report.ok,
+            headline,
+            reason,
+            freed_bytes: report.freed_bytes,
+            detail,
+            shown_at: now,
+            expires_at: now + Duration::from_secs(6),
+            closing_at: None,
+            hovered: false,
+        });
+    }
+
+    /// Advance the notification timers: auto-dismiss, hover pause, fade-out end.
+    fn tick_notice(&mut self) {
+        let Some(notice) = self.notice.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(closing_at) = notice.closing_at {
+            if now.duration_since(closing_at).as_secs_f32() >= 0.16 {
+                self.notice = None;
+            }
+            return;
+        }
+        if now >= notice.expires_at && !notice.hovered {
+            notice.closing_at = Some(now);
+        }
+    }
+
     pub(crate) fn handle_events(&mut self, _ctx: &egui::Context) {
         loop {
             match self.rx.try_recv() {
@@ -436,6 +530,7 @@ impl DeryxenApp {
                         (report.summary.clone(), Tone::Warning)
                     };
                     self.toast(text, tone);
+                    self.show_clean_notice(&report);
                     self.last_report = Some(report);
                     self.refresh_running();
                     self.refresh_history();
@@ -898,6 +993,55 @@ impl DeryxenApp {
             });
     }
 
+    fn show_optimize_notice(&mut self, ctx: &egui::Context) {
+        let Some(notice) = self.notice.clone() else {
+            return;
+        };
+        let p = self.palette.clone();
+        const W: f32 = 420.0;
+        const H: f32 = 168.0;
+        let ppp = ctx.pixels_per_point().max(1.0);
+        let (x, y) = match deryxen_core::dock::primary_work_area() {
+            Some(w) => (
+                w.right as f32 / ppp - W - 16.0,
+                w.bottom as f32 / ppp - H - 12.0,
+            ),
+            None => (64.0, 64.0),
+        };
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Deryxen Notification")
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_resizable(false)
+            .with_inner_size([W, H])
+            .with_position([x, y])
+            .with_taskbar(false)
+            .with_active(false)
+            .with_always_on_top();
+        let id = egui::ViewportId::from_hash_of("deryxen_optimize_notice");
+        let palette = p.clone();
+        let outcome = ctx.show_viewport_immediate(id, builder, |vctx, class| {
+            if matches!(class, egui::ViewportClass::Embedded) {
+                return NoticeOutcome::default();
+            }
+            render_optimize_notice(vctx, &palette, &notice)
+        });
+
+        if let Some(n) = self.notice.as_mut() {
+            n.hovered = outcome.hovered;
+            if outcome.dismiss && n.closing_at.is_none() {
+                n.closing_at = Some(Instant::now());
+            }
+        }
+        if outcome.open_main && !self.quit_requested {
+            // The "..." button opens the main window on the Memory Cleaner screen.
+            self.screen = Screen::Memory;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     fn show_pin_popup_modal(&mut self, ctx: &egui::Context) {
         let Some(popup) = self.pin_popup.clone() else {
             return;
@@ -938,6 +1082,14 @@ impl eframe::App for DeryxenApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apply_theme(ctx);
 
+        // Leaving Settings cancels an unfinished shortcut recording.
+        if self.hotkey_recording && self.screen != Screen::Settings {
+            self.hotkey_recording = false;
+            self.hotkey_pending = None;
+            self.hotkey_capture_hint = None;
+            self.hotkey_error = None;
+        }
+
         #[cfg(windows)]
         {
             if let Some(action) = platform::poll_tray_action(&self.tray) {
@@ -954,12 +1106,15 @@ impl eframe::App for DeryxenApp {
                     }
                 }
             }
-            if platform::hotkey_pressed(&self.hotkey_state) {
+            let hotkey_pressed = platform::hotkey_pressed(&self.hotkey_state);
+            // Do not start an optimization while the shortcut recorder is listening.
+            if hotkey_pressed && !self.hotkey_recording {
                 self.request_clean("Hotkey");
             }
         }
 
         self.handle_events(ctx);
+        self.tick_notice();
 
         if self.running_refreshed.elapsed() >= Duration::from_secs(2) {
             self.refresh_running();
@@ -969,6 +1124,7 @@ impl eframe::App for DeryxenApp {
 
         self.main_ui(ctx);
         self.show_toasts(ctx);
+        self.show_optimize_notice(ctx);
 
         let dock_visible = self.settings.dock.enabled && self.dock_supported();
         if !dock_visible && self.pin_popup.is_some() {
@@ -978,7 +1134,9 @@ impl eframe::App for DeryxenApp {
             self.show_dock(ctx);
         }
 
-        let repaint_ms = if self.settings.dock.enabled && self.settings.dock.auto_hide {
+        let repaint_ms = if self.notice.is_some() {
+            16
+        } else if self.settings.dock.enabled && self.settings.dock.auto_hide {
             70
         } else if self.cleaning || !self.toasts.is_empty() {
             100
@@ -998,4 +1156,187 @@ fn load_icon_file(path: &str) -> Option<(u32, u32, Vec<u8>)> {
         .to_rgba8();
     let (w, h) = resized.dimensions();
     Some((w, h, resized.into_raw()))
+}
+
+// ---------------------------------------------------------------------------
+// Memory optimization notification (separate always-on-top overlay viewport)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct NoticeOutcome {
+    hovered: bool,
+    dismiss: bool,
+    open_main: bool,
+}
+
+fn fade_color(c: egui::Color32, alpha: f32) -> egui::Color32 {
+    let a = (c.a() as f32 * alpha.clamp(0.0, 1.0)).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+/// Draw the notification in its own borderless window. Returns what the user did.
+fn render_optimize_notice(
+    vctx: &egui::Context,
+    p: &Palette,
+    notice: &OptimizeNotice,
+) -> NoticeOutcome {
+    let mut outcome = NoticeOutcome::default();
+    let now = Instant::now();
+    // Slide and fade in over 240 ms, fade out over 160 ms.
+    let enter = (now.duration_since(notice.shown_at).as_secs_f32() / 0.24).clamp(0.0, 1.0);
+    let enter = 1.0 - (1.0 - enter).powi(3);
+    let leave = notice
+        .closing_at
+        .map(|c| (now.duration_since(c).as_secs_f32() / 0.16).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    let opacity = (enter * (1.0 - leave)).clamp(0.0, 1.0);
+    let slide = (1.0 - enter) * 26.0;
+
+    egui::CentralPanel::default()
+        .frame(
+            Frame::new()
+                .fill(egui::Color32::TRANSPARENT)
+                .inner_margin(Margin::same(0)),
+        )
+        .show(vctx, |ui| {
+            let full = ui.max_rect();
+            let toast = egui::Rect::from_min_size(
+                egui::Pos2::new(full.left() + 10.0 + slide, full.top() + 8.0),
+                egui::vec2(full.width() - 20.0, full.height() - 18.0),
+            );
+            let painter = ui.painter().with_clip_rect(full);
+            let body_resp = ui.interact(toast, ui.id().with("notice_body"), egui::Sense::click());
+
+            // Shadow, body and edge.
+            painter.rect_filled(
+                toast.translate(egui::vec2(0.0, 3.0)).expand(1.0),
+                CornerRadius::same(14),
+                fade_color(p.shadow, opacity),
+            );
+            painter.rect_filled(
+                toast,
+                CornerRadius::same(12),
+                fade_color(p.surface, opacity),
+            );
+            painter.rect_stroke(
+                toast,
+                CornerRadius::same(12),
+                Stroke::new(1.0_f32, fade_color(p.border_strong, opacity)),
+                egui::StrokeKind::Inside,
+            );
+
+            // App badge and name.
+            let badge = egui::Rect::from_min_size(
+                egui::Pos2::new(toast.left() + 18.0, toast.top() + 16.0),
+                egui::Vec2::splat(22.0),
+            );
+            painter.rect_filled(badge, CornerRadius::same(6), fade_color(p.accent, opacity));
+            painter.text(
+                badge.center() + egui::vec2(0.0, -0.5),
+                Align2::CENTER_CENTER,
+                "D",
+                theme::font_bold(13.5),
+                fade_color(p.on_accent, opacity),
+            );
+            painter.text(
+                egui::Pos2::new(badge.right() + 9.0, badge.center().y),
+                Align2::LEFT_CENTER,
+                "Deryxen",
+                theme::font_medium(14.0),
+                fade_color(p.text_muted, opacity),
+            );
+
+            // Window controls: More (three dots) and Close (X).
+            let btn = 28.0_f32;
+            let close_rect = egui::Rect::from_min_size(
+                egui::Pos2::new(toast.right() - 10.0 - btn, toast.top() + 12.0),
+                egui::Vec2::splat(btn),
+            );
+            let more_rect = close_rect.translate(egui::vec2(-(btn + 2.0), 0.0));
+            let more_resp =
+                ui.interact(more_rect, ui.id().with("notice_more"), egui::Sense::click());
+            let close_resp = ui.interact(
+                close_rect,
+                ui.id().with("notice_close"),
+                egui::Sense::click(),
+            );
+            if more_resp.hovered() || close_resp.hovered() {
+                let hover_rect = if close_resp.hovered() {
+                    close_rect
+                } else {
+                    more_rect
+                };
+                painter.rect_filled(
+                    hover_rect,
+                    CornerRadius::same(7),
+                    fade_color(p.surface_hover, opacity),
+                );
+            }
+            let ctrl_color = fade_color(p.text_muted, opacity);
+            for dx in [-5.0_f32, 0.0, 5.0] {
+                painter.circle_filled(more_rect.center() + egui::vec2(dx, 0.0), 1.4, ctrl_color);
+            }
+            let cc = close_rect.center();
+            let arm = 5.0_f32;
+            painter.line_segment(
+                [cc + egui::vec2(-arm, -arm), cc + egui::vec2(arm, arm)],
+                Stroke::new(1.5_f32, ctrl_color),
+            );
+            painter.line_segment(
+                [cc + egui::vec2(-arm, arm), cc + egui::vec2(arm, -arm)],
+                Stroke::new(1.5_f32, ctrl_color),
+            );
+
+            // Headline.
+            let headline_color = if notice.ok { p.text } else { p.danger };
+            painter.text(
+                egui::Pos2::new(toast.left() + 18.0, toast.top() + 58.0),
+                Align2::LEFT_CENTER,
+                notice.headline,
+                theme::font_semibold(23.0),
+                fade_color(headline_color, opacity),
+            );
+
+            // Real result lines.
+            let line1 = format!("Reason: {}", notice.reason);
+            let line2 = format!("Physical memory: {}", format::bytes(notice.freed_bytes));
+            painter.text(
+                egui::Pos2::new(toast.left() + 18.0, toast.top() + 94.0),
+                Align2::LEFT_CENTER,
+                line1,
+                theme::font_regular(16.5),
+                fade_color(p.text, opacity),
+            );
+            painter.text(
+                egui::Pos2::new(toast.left() + 18.0, toast.top() + 119.0),
+                Align2::LEFT_CENTER,
+                line2,
+                theme::font_regular(16.5),
+                fade_color(p.text, opacity),
+            );
+            if !notice.detail.is_empty() {
+                painter.text(
+                    egui::Pos2::new(toast.left() + 18.0, toast.top() + 142.0),
+                    Align2::LEFT_CENTER,
+                    &notice.detail,
+                    theme::font_regular(12.5),
+                    fade_color(p.text_muted, opacity),
+                );
+            }
+
+            let pointer = vctx.input(|i| i.pointer.latest_pos());
+            outcome.hovered = pointer.map_or(false, |pos| toast.contains(pos));
+            if close_resp.clicked() {
+                outcome.dismiss = true;
+            } else if more_resp.clicked() {
+                outcome.dismiss = true;
+                outcome.open_main = true;
+            } else if body_resp.clicked() {
+                outcome.dismiss = true;
+            }
+            let _ = more_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let _ = close_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            vctx.request_repaint_after(Duration::from_millis(16));
+        });
+    outcome
 }
