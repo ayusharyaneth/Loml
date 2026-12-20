@@ -101,6 +101,36 @@ pub fn open_in_explorer(path: &Path) -> bool {
     }
 }
 
+/// Open an http(s) link in the default browser. Returns true when Windows accepted it.
+pub fn open_url(url: &str) -> bool {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let file: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        result as isize > 32
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = url;
+        false
+    }
+}
+
 /// Start a new elevated copy of Deryxen through the UAC prompt.
 pub fn restart_as_admin() -> bool {
     #[cfg(windows)]
