@@ -19,7 +19,13 @@ jobs:
     name: Core tests (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # Download the source archive directly. actions/checkout fails on this
+      # repository (git fetch by SHA is rejected, then the fetch reports a
+      # sha1/sha256 mismatch), and the build does not need the git history.
+      - name: Download source archive
+        run: |
+          curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/${{ github.sha }}" -o source.tar.gz
+          tar -xzf source.tar.gz --strip-components=1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -43,7 +49,17 @@ jobs:
             installer: Deryxen-Setup-Windows-ARM64.exe
             raw: Deryxen-Windows-ARM64.exe
     steps:
-      - uses: actions/checkout@v4
+      # Download the source archive directly. actions/checkout fails on this
+      # repository (git fetch by SHA is rejected, then the fetch reports a
+      # sha1/sha256 mismatch), and the build does not need the git history.
+      - name: Download source archive
+        shell: pwsh
+        run: |
+          $url = "https://codeload.github.com/${{ github.repository }}/zip/${{ github.sha }}"
+          Invoke-WebRequest -Uri $url -OutFile source.zip
+          Expand-Archive -Path source.zip -DestinationPath source -Force
+          $root = (Get-ChildItem source -Directory | Select-Object -First 1).FullName
+          Get-ChildItem -LiteralPath $root -Force | Copy-Item -Destination . -Recurse -Force
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -125,8 +141,6 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
       - name: Download x64 artifacts
         uses: actions/download-artifact@v4
         with:
