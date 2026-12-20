@@ -115,6 +115,16 @@ pub enum SettingsSection {
 }
 
 impl SettingsSection {
+    pub fn icon(self) -> Icon {
+        match self {
+            SettingsSection::Appearance => Icon::Settings,
+            SettingsSection::Startup => Icon::Restart,
+            SettingsSection::Hotkey => Icon::Settings,
+            SettingsSection::Battery => Icon::Battery,
+            SettingsSection::Data => Icon::Folder,
+            SettingsSection::About => Icon::Info,
+        }
+    }
     pub const ALL: [(SettingsSection, &'static str); 6] = [
         (SettingsSection::Appearance, "Appearance"),
         (SettingsSection::Startup, "Startup & window"),
@@ -232,6 +242,7 @@ pub struct DeryxenApp {
     /// Live hint while a recorded press is not valid yet (for example, no modifier).
     pub(crate) hotkey_capture_hint: Option<String>,
     pub(crate) settings_jump: Option<SettingsSection>,
+    pub(crate) settings_section: SettingsSection,
     pub(crate) notice: Option<OptimizeNotice>,
     pub(crate) update_phase: UpdatePhase,
     /// Release found by the last successful check.
@@ -328,6 +339,7 @@ impl DeryxenApp {
             hotkey_pending: None,
             hotkey_capture_hint: None,
             settings_jump: None,
+            settings_section: SettingsSection::Appearance,
             notice: None,
             update_phase: UpdatePhase::Idle,
             update_release: None,
