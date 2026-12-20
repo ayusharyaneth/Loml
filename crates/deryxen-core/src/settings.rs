@@ -1,0 +1,576 @@
+//! User settings: JSON file in `%APPDATA%\Deryxen\settings.json`.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemeMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::Dark => "Dark",
+            ThemeMode::Light => "Light",
+            ThemeMode::System => "Follow Windows",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoMode {
+    #[default]
+    Interval,
+    Threshold,
+}
+
+/// Memory areas that the cleaner can act on. Defaults are the safer areas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CleanAreas {
+    /// Combine identical physical pages (NtSetSystemInformation class 130).
+    pub combined_page_list: bool,
+    /// Write modified pages to disk (SystemMemoryListInformation, cmd 3).
+    pub modified_page_list: bool,
+    /// Trim user-mode process working sets with EmptyWorkingSet.
+    pub processes_working_set: bool,
+    /// Flush the system file cache working set.
+    pub system_working_set: bool,
+    /// Purge the whole standby list (aggressive).
+    pub standby_list: bool,
+    /// Purge only priority-0 standby pages (gentle).
+    pub standby_list_low_priority: bool,
+}
+
+impl Default for CleanAreas {
+    fn default() -> Self {
+        Self {
+            combined_page_list: true,
+            modified_page_list: false,
+            processes_working_set: true,
+            system_working_set: true,
+            standby_list: false,
+            standby_list_low_priority: true,
+        }
+    }
+}
+
+impl CleanAreas {
+    /// Every area enabled.
+    pub fn all() -> Self {
+        Self {
+            combined_page_list: true,
+            modified_page_list: true,
+            processes_working_set: true,
+            system_working_set: true,
+            standby_list: true,
+            standby_list_low_priority: true,
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        self.combined_page_list
+            || self.modified_page_list
+            || self.processes_working_set
+            || self.system_working_set
+            || self.standby_list
+            || self.standby_list_low_priority
+    }
+
+    pub fn count(&self) -> usize {
+        [
+            self.combined_page_list,
+            self.modified_page_list,
+            self.processes_working_set,
+            self.system_working_set,
+            self.standby_list,
+            self.standby_list_low_priority,
+        ]
+        .iter()
+        .filter(|v| **v)
+        .count()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CleanerSettings {
+    pub areas: CleanAreas,
+    pub auto_optimize: bool,
+    pub auto_mode: AutoMode,
+    /// Interval for auto optimization, in minutes.
+    pub interval_minutes: u32,
+    /// Trigger auto optimization when free physical memory falls below this percent.
+    pub free_threshold_percent: u8,
+    pub close_after_optimize: bool,
+    pub run_on_low_priority: bool,
+    pub notifications: bool,
+    /// Process names (for example `chrome.exe`) that are never trimmed.
+    pub exclusions: Vec<String>,
+}
+
+impl Default for CleanerSettings {
+    fn default() -> Self {
+        Self {
+            areas: CleanAreas::default(),
+            auto_optimize: false,
+            auto_mode: AutoMode::Interval,
+            interval_minutes: 60,
+            free_threshold_percent: 20,
+            close_after_optimize: false,
+            run_on_low_priority: false,
+            notifications: true,
+            exclusions: default_exclusions(),
+        }
+    }
+}
+
+pub fn default_exclusions() -> Vec<String> {
+    [
+        "Deryxen.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "winlogon.exe",
+        "smss.exe",
+        "System",
+        "Registry",
+        "MemCompression",
+        "MsMpEng.exe",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// An app pinned to the dock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedApp {
+    pub name: String,
+    /// Executable or shortcut path. `%SystemRoot%` style variables are expanded at use.
+    pub path: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional PNG/JPEG/ICO icon. When empty the executable icon is used.
+    #[serde(default)]
+    pub icon_path: Option<String>,
+}
+
+impl PinnedApp {
+    pub fn new(name: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            path: path.into(),
+            args: Vec::new(),
+            icon_path: None,
+        }
+    }
+}
+
+pub fn default_pinned() -> Vec<PinnedApp> {
+    vec![
+        PinnedApp::new("File Explorer", r"%SystemRoot%\explorer.exe"),
+        PinnedApp::new("Notepad", r"%SystemRoot%\System32\notepad.exe"),
+        PinnedApp::new("Paint", r"%SystemRoot%\System32\mspaint.exe"),
+        PinnedApp::new("Calculator", r"%SystemRoot%\System32\calc.exe"),
+        PinnedApp::new("Task Manager", r"%SystemRoot%\System32\Taskmgr.exe"),
+    ]
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockSettings {
+    pub enabled: bool,
+    pub auto_hide: bool,
+    pub always_on_top: bool,
+    /// Icon tile size in logical pixels (32 to 72).
+    pub icon_size: u32,
+    /// Show windows that are running but not pinned.
+    pub show_running: bool,
+    pub pinned: Vec<PinnedApp>,
+}
+
+impl Default for DockSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_hide: false,
+            always_on_top: true,
+            icon_size: 46,
+            show_running: true,
+            pinned: default_pinned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BatterySettings {
+    pub monitor: bool,
+    /// How often live status is read, in seconds.
+    pub poll_seconds: u32,
+    /// How often a sample is stored in history, in seconds.
+    pub sample_seconds: u32,
+    /// Keep battery samples for this many days.
+    pub retention_days: u32,
+    pub low_battery_notifications: bool,
+    pub low_battery_percent: u8,
+}
+
+impl Default for BatterySettings {
+    fn default() -> Self {
+        Self {
+            monitor: true,
+            poll_seconds: 5,
+            sample_seconds: 60,
+            retention_days: 365,
+            low_battery_notifications: true,
+            low_battery_percent: 20,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub schema_version: u32,
+    pub theme: ThemeMode,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub always_on_top: bool,
+    pub run_at_startup: bool,
+    pub hotkey: String,
+    pub cleaner: CleanerSettings,
+    pub dock: DockSettings,
+    pub battery: BatterySettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            theme: ThemeMode::Dark,
+            start_minimized: false,
+            close_to_tray: true,
+            always_on_top: false,
+            run_at_startup: false,
+            hotkey: "Ctrl+Alt+M".to_string(),
+            cleaner: CleanerSettings::default(),
+            dock: DockSettings::default(),
+            battery: BatterySettings::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Load settings. A missing or broken file gives defaults and never blocks startup.
+    pub fn load(path: &Path) -> (Self, Option<String>) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<Settings>(&text) {
+                Ok(mut s) => {
+                    s.sanitize();
+                    (s, None)
+                }
+                Err(e) => {
+                    let backup = path.with_extension("json.bak");
+                    let _ = std::fs::copy(path, backup);
+                    (
+                        Settings::default(),
+                        Some(format!(
+                            "Settings file could not be read ({e}). Defaults were loaded and the old file was kept as settings.json.bak."
+                        )),
+                    )
+                }
+            },
+            Err(_) => (Settings::default(), None),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// Clamp values so that a hand-edited or old file cannot hurt the app.
+    pub fn sanitize(&mut self) {
+        self.schema_version = 1;
+        if self.hotkey.trim().is_empty() {
+            self.hotkey = "Ctrl+Alt+M".to_string();
+        }
+        self.cleaner.interval_minutes = self.cleaner.interval_minutes.clamp(5, 1440);
+        self.cleaner.free_threshold_percent = self.cleaner.free_threshold_percent.clamp(5, 80);
+        self.dock.icon_size = self.dock.icon_size.clamp(32, 72);
+        self.battery.poll_seconds = self.battery.poll_seconds.clamp(2, 60);
+        self.battery.sample_seconds = self.battery.sample_seconds.clamp(15, 3600);
+        self.battery.retention_days = self.battery.retention_days.clamp(1, 3650);
+        self.battery.low_battery_percent = self.battery.low_battery_percent.clamp(5, 50);
+        for app in &mut self.dock.pinned {
+            app.name = app.name.trim().to_string();
+            app.path = app.path.trim().to_string();
+        }
+        self.dock.pinned.retain(|a| !a.path.is_empty());
+        self.cleaner.exclusions = self
+            .cleaner
+            .exclusions
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+}
+
+/// A parsed hotkey such as `Ctrl+Alt+M`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HotkeySpec {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    /// `A`-`Z`, `0`-`9`, `F1`-`F24`, `Space`, `Tab`, or a punctuation name.
+    pub key: String,
+}
+
+impl HotkeySpec {
+    pub fn normalized(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.alt {
+            parts.push("Alt".to_string());
+        }
+        if self.shift {
+            parts.push("Shift".to_string());
+        }
+        if self.win {
+            parts.push("Win".to_string());
+        }
+        parts.push(self.key.clone());
+        parts.join("+")
+    }
+}
+
+/// Parse a hotkey string. Requires at least one modifier and one key.
+pub fn parse_hotkey(text: &str) -> Option<HotkeySpec> {
+    let mut spec = HotkeySpec {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        win: false,
+        key: String::new(),
+    };
+    let mut saw_key = false;
+    for raw in text.split('+') {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => spec.ctrl = true,
+            "alt" => spec.alt = true,
+            "shift" => spec.shift = true,
+            "win" | "super" | "meta" => spec.win = true,
+            other => {
+                if saw_key {
+                    return None;
+                }
+                let key = match other {
+                    "space" => "Space".to_string(),
+                    "tab" => "Tab".to_string(),
+                    "insert" => "Insert".to_string(),
+                    "delete" | "del" => "Delete".to_string(),
+                    "home" => "Home".to_string(),
+                    "end" => "End".to_string(),
+                    "pageup" => "PageUp".to_string(),
+                    "pagedown" => "PageDown".to_string(),
+                    s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
+                        s.to_ascii_uppercase()
+                    }
+                    s if s.starts_with('f') && s.len() <= 3 => {
+                        let n: u32 = s[1..].parse().ok()?;
+                        if (1..=24).contains(&n) {
+                            format!("F{n}")
+                        } else {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                };
+                spec.key = key;
+                saw_key = true;
+            }
+        }
+    }
+    if !saw_key || !(spec.ctrl || spec.alt || spec.shift || spec.win) {
+        return None;
+    }
+    Some(spec)
+}
+
+/// Expand `%VAR%` references using the process environment.
+pub fn expand_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let name = &after[..end];
+            match std::env::var(name).ok().or_else(|| default_env_var(name)) {
+                Some(value) => out.push_str(&value),
+                None => {
+                    out.push('%');
+                    out.push_str(name);
+                    out.push('%');
+                }
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Standard Windows locations used when the variable is not in the environment.
+/// This keeps path handling and tests consistent on non-Windows hosts.
+fn default_env_var(name: &str) -> Option<String> {
+    match name.to_ascii_lowercase().as_str() {
+        "systemroot" | "windir" => Some(r"C:\Windows".to_string()),
+        "systemdrive" => Some(r"C:".to_string()),
+        "programfiles" => Some(r"C:\Program Files".to_string()),
+        "programfiles(x86)" => Some(r"C:\Program Files (x86)".to_string()),
+        "programdata" => Some(r"C:\ProgramData".to_string()),
+        "public" => Some(r"C:\Users\Public".to_string()),
+        _ => None,
+    }
+}
+
+/// File name (lowercase) for an exclusion comparison. Accepts both slash styles.
+pub fn process_key(path_or_name: &str) -> String {
+    path_or_name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path_or_name)
+        .to_ascii_lowercase()
+}
+
+/// True when `name` is in the exclusion list (case-insensitive, with or without `.exe`).
+pub fn is_excluded(name: &str, exclusions: &[String]) -> bool {
+    let target = process_key(name);
+    let target_stem = target.strip_suffix(".exe").unwrap_or(&target);
+    exclusions.iter().any(|e| {
+        let key = process_key(e);
+        let stem = key.strip_suffix(".exe").unwrap_or(&key);
+        key == target || stem == target_stem
+    })
+}
+
+/// Resolve app data paths: settings in roaming app data, database in local app data.
+#[derive(Clone, Debug)]
+pub struct AppPaths {
+    pub settings_file: PathBuf,
+    pub data_dir: PathBuf,
+    pub database_file: PathBuf,
+    pub log_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn discover() -> Self {
+        let roaming = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        let local = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+        let config_dir = roaming.join("Deryxen");
+        let data_dir = local.join("Deryxen");
+        Self {
+            settings_file: config_dir.join("settings.json"),
+            database_file: data_dir.join("battery.db"),
+            log_dir: data_dir.join("logs"),
+            data_dir,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_safe_and_valid() {
+        let s = Settings::default();
+        assert!(s.cleaner.areas.combined_page_list);
+        assert!(s.cleaner.areas.processes_working_set);
+        assert!(!s.cleaner.areas.standby_list);
+        assert!(s.dock.enabled);
+        assert_eq!(s.hotkey, "Ctrl+Alt+M");
+        assert!(!s.dock.pinned.is_empty());
+        assert_eq!(s.schema_version, 1);
+    }
+
+    #[test]
+    fn broken_file_falls_back_to_defaults() {
+        let dir = std::env::temp_dir().join(format!("deryxen-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(&file, "{ not json").unwrap();
+        let (s, warning) = Settings::load(&file);
+        assert!(warning.is_some());
+        assert_eq!(s, Settings::default());
+        assert!(dir.join("settings.json.bak").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn save_and_load_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("deryxen-test-save-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        s.theme = ThemeMode::Light;
+        s.dock.icon_size = 999; // must be clamped
+        s.cleaner.areas.standby_list = true;
+        s.save(&file).unwrap();
+        let (loaded, warning) = Settings::load(&file);
+        assert!(warning.is_none());
+        assert_eq!(loaded.theme, ThemeMode::Light);
+        assert_eq!(loaded.dock.icon_size, 72);
+        assert!(loaded.cleaner.areas.standby_list);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hotkey_parsing() {
+        let h = parse_hotkey("Ctrl+Alt+M").unwrap();
+        assert!(h.ctrl && h.alt && !h.shift && !h.win);
+        assert_eq!(h.key, "M");
+        assert_eq!(h.normalized(), "Ctrl+Alt+M");
+        assert_eq!(parse_hotkey("shift + win + f12").unwrap().key, "F12");
+        assert_eq!(parse_hotkey("ctrl+shift+space").unwrap().key, "Space");
+        assert!(parse_hotkey("M").is_none());
+        assert!(parse_hotkey("Ctrl+Alt").is_none());
+        assert!(parse_hotkey("Ctrl+Alt+F25").is_none());
+    }
+
+    #[test]
+    fn exclusions_match_names() {
+        let list = default_exclusions();
+        assert!(is_excluded("chrome.exe", &["Chrome.exe".into()]));
+        assert!(is_excluded(
+            r"C:\Program Files\Chrome\chrome.exe",
+            &["chrome".into()]
+        ));
+        assert!(!is_excluded("notepad.exe", &list));
+        assert!(is_excluded(r"C:\Windows\System32\csrss.exe", &list));
+    }
+}

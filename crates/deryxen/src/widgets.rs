@@ -1,0 +1,1064 @@
+//! Reusable custom widgets. Everything here is painted with egui so the look
+//! stays consistent across Windows versions and both themes.
+
+use crate::theme::*;
+use deryxen_core::battery::{ChartPoint, HistoryRange};
+use deryxen_core::format;
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2,
+    Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Dashboard,
+    Dock,
+    Memory,
+    Battery,
+    History,
+    Settings,
+    Close,
+    Plus,
+    Trash,
+    ArrowUp,
+    ArrowDown,
+    Check,
+    ChevronRight,
+    Bolt,
+    Folder,
+    Restart,
+    Info,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BtnKind {
+    Primary,
+    Secondary,
+    Ghost,
+    Soft,
+    Danger,
+    DangerGhost,
+}
+
+// ---------------------------------------------------------------------------
+// Basic text and frames
+// ---------------------------------------------------------------------------
+
+pub fn label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32) -> Response {
+    ui.add(egui::Label::new(RichText::new(text.into()).font(font).color(color)).selectable(false))
+}
+
+pub fn heading(ui: &mut Ui, text: &str, p: &Palette) {
+    label(ui, text, font_semibold(26.0), p.text);
+}
+
+pub fn card_frame(p: &Palette) -> Frame {
+    Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::same(18))
+}
+
+pub fn card_title(ui: &mut Ui, title: &str, subtitle: Option<&str>, p: &Palette) {
+    label(ui, title, font_semibold(16.0), p.text);
+    if let Some(sub) = subtitle {
+        label(ui, sub, font_regular(12.5), p.text_muted);
+    }
+}
+
+pub fn empty_state(ui: &mut Ui, title: &str, body: &str, p: &Palette) {
+    ui.add_space(6.0);
+    label(ui, title, font_semibold(15.0), p.text);
+    ui.add_space(2.0);
+    label(ui, body, font_regular(13.0), p.text_muted);
+    ui.add_space(6.0);
+}
+
+/// Rounded status pill.
+pub fn pill(ui: &mut Ui, text: &str, fill: Color32, text_color: Color32) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font_medium(11.5), text_color);
+    let size = Vec2::new(galley.size().x + 18.0, 23.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+    let pos = Pos2::new(
+        rect.center().x - galley.size().x / 2.0,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(pos, galley, text_color);
+    response
+}
+
+/// Draw a pill inline with text and custom colors in a horizontal layout.
+pub fn status_pill(ui: &mut Ui, text: &str, tone: Tone, p: &Palette) -> Response {
+    let (fill, color) = match tone {
+        Tone::Accent => (p.accent_soft, p.accent_text),
+        Tone::Info => (p.info_soft, p.info),
+        Tone::Success => (p.success_soft, p.success),
+        Tone::Warning => (p.warning_soft, p.warning),
+        Tone::Danger => (p.danger_soft, p.danger),
+        Tone::Neutral => (p.surface_alt, p.text_muted),
+    };
+    pill(ui, text, fill, color)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Accent,
+    Info,
+    Success,
+    Warning,
+    Danger,
+    Neutral,
+}
+
+pub fn tone_colors(tone: Tone, p: &Palette) -> (Color32, Color32) {
+    match tone {
+        Tone::Accent => (p.accent_soft, p.accent_text),
+        Tone::Info => (p.info_soft, p.info),
+        Tone::Success => (p.success_soft, p.success),
+        Tone::Warning => (p.warning_soft, p.warning),
+        Tone::Danger => (p.danger_soft, p.danger),
+        Tone::Neutral => (p.surface_alt, p.text_muted),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Buttons
+// ---------------------------------------------------------------------------
+
+fn button_colors(
+    kind: BtnKind,
+    p: &Palette,
+    hovered: bool,
+    pressed: bool,
+    enabled: bool,
+) -> (Color32, Color32, Option<Stroke>) {
+    let (fill, text, border) = match kind {
+        BtnKind::Primary => (
+            if pressed {
+                p.accent_hover
+            } else if hovered {
+                p.accent_hover
+            } else {
+                p.accent
+            },
+            p.on_accent,
+            None,
+        ),
+        BtnKind::Secondary => (
+            if hovered || pressed {
+                p.surface_hover
+            } else {
+                p.surface_alt
+            },
+            p.text,
+            Some(Stroke::new(
+                1.0_f32,
+                if hovered { p.border_strong } else { p.border },
+            )),
+        ),
+        BtnKind::Ghost => (
+            if hovered || pressed {
+                p.surface_hover
+            } else {
+                Color32::TRANSPARENT
+            },
+            if hovered { p.text } else { p.text_muted },
+            None,
+        ),
+        BtnKind::Soft => (
+            if hovered || pressed {
+                p.accent_soft
+            } else {
+                p.surface_alt
+            },
+            if hovered || pressed {
+                p.accent_text
+            } else {
+                p.text
+            },
+            Some(Stroke::new(
+                1.0_f32,
+                if hovered { p.accent } else { p.border },
+            )),
+        ),
+        BtnKind::Danger => (
+            if hovered || pressed {
+                p.danger
+            } else {
+                p.danger
+            },
+            if p.is_dark {
+                Color32::from_rgb(40, 12, 16)
+            } else {
+                Color32::WHITE
+            },
+            None,
+        ),
+        BtnKind::DangerGhost => (
+            if hovered || pressed {
+                p.danger_soft
+            } else {
+                Color32::TRANSPARENT
+            },
+            p.danger,
+            None,
+        ),
+    };
+    if !enabled {
+        return (
+            if kind == BtnKind::Primary {
+                alpha(p.accent, 70)
+            } else if kind == BtnKind::DangerGhost || kind == BtnKind::Ghost {
+                Color32::TRANSPARENT
+            } else {
+                alpha(p.surface_alt, 120)
+            },
+            alpha(
+                if kind == BtnKind::Primary {
+                    p.on_accent
+                } else {
+                    p.text
+                },
+                if p.is_dark { 130 } else { 110 },
+            ),
+            border.map(|s| Stroke::new(s.width, alpha(s.color, 90))),
+        );
+    }
+    (fill, text, border)
+}
+
+pub fn button(ui: &mut Ui, text: &str, kind: BtnKind, p: &Palette, enabled: bool) -> Response {
+    button_ex(ui, text, None, kind, p, enabled, 0.0)
+}
+
+pub fn button_ex(
+    ui: &mut Ui,
+    text: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    p: &Palette,
+    enabled: bool,
+    min_width: f32,
+) -> Response {
+    let font = font_medium(14.0);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
+    let icon_w = if icon.is_some() { 17.0 } else { 0.0 };
+    let gap = if icon.is_some() { 8.0 } else { 0.0 };
+    let pad = 16.0;
+    let width = (galley.size().x + icon_w + gap + pad * 2.0)
+        .max(min_width)
+        .max(44.0);
+    let height = 36.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (fill, text_color, border) = button_colors(kind, p, hovered, pressed, enabled);
+    let painter = ui.painter();
+    if fill != Color32::TRANSPARENT {
+        painter.rect_filled(rect, CornerRadius::same(10), fill);
+    }
+    if let Some(stroke) = border {
+        painter.rect_stroke(rect, CornerRadius::same(10), stroke, StrokeKind::Inside);
+    }
+    let content_w = galley.size().x + icon_w + gap;
+    let start_x = rect.center().x - content_w / 2.0;
+    if let Some(icon) = icon {
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(start_x + icon_w / 2.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, text_color);
+    }
+    let text_pos = Pos2::new(
+        start_x + icon_w + gap,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(text_pos, galley, text_color);
+    if enabled && response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(12),
+            Stroke::new(1.5_f32, p.accent),
+            StrokeKind::Outside,
+        );
+    }
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+pub fn icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    tooltip: &str,
+    p: &Palette,
+    enabled: bool,
+    tone: Tone,
+) -> Response {
+    let size = 30.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    let hovered = enabled && response.hovered();
+    let (_, color) = tone_colors(tone, p);
+    let display_color = if enabled { color } else { alpha(color, 80) };
+    if hovered {
+        let (bg, _) = tone_colors(tone, p);
+        ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    }
+    paint_icon_painter(
+        ui.painter().with_clip_rect(rect),
+        rect.shrink(7.0),
+        icon,
+        if hovered { color } else { display_color },
+    );
+    if enabled && response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(1.5_f32, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    if enabled {
+        response
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(tooltip)
+    } else {
+        response
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Toggle, checkbox, segmented control
+// ---------------------------------------------------------------------------
+
+pub fn toggle(ui: &mut Ui, on: &mut bool, p: &Palette) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(42.0, 24.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.14);
+    let track = if *on {
+        if response.hovered() {
+            p.accent_hover
+        } else {
+            p.accent
+        }
+    } else if response.hovered() {
+        p.border_strong
+    } else if p.is_dark {
+        p.surface_strong
+    } else {
+        p.border_strong
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(12), track);
+    let knob_x = rect.left() + 13.0 + (rect.width() - 26.0) * t;
+    let knob_color = if *on {
+        p.on_accent
+    } else if p.is_dark {
+        p.text
+    } else {
+        Color32::WHITE
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, knob_color);
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(14),
+            Stroke::new(1.5_f32, alpha(p.accent, 180)),
+            StrokeKind::Outside,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn check_box(ui: &mut Ui, checked: &mut bool, p: &Palette) -> Response {
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    if response.clicked() {
+        *checked = !*checked;
+        response.mark_changed();
+    }
+    let hovered = response.hovered();
+    if *checked {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(6),
+            if hovered { p.accent_hover } else { p.accent },
+        );
+        paint_icon_painter(
+            ui.painter().with_clip_rect(rect),
+            rect.shrink(4.0),
+            Icon::Check,
+            p.on_accent,
+        );
+    } else {
+        let fill = if hovered {
+            p.surface_hover
+        } else {
+            p.surface_alt
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            Stroke::new(1.2_f32, if hovered { p.accent } else { p.border_strong }),
+            StrokeKind::Inside,
+        );
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(8),
+            Stroke::new(1.5_f32, alpha(p.accent, 190)),
+            StrokeKind::Outside,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A row with title, description and a toggle on the right. Returns true when toggled.
+pub fn toggle_row(ui: &mut Ui, title: &str, description: &str, on: &mut bool, p: &Palette) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let toggle_w = 42.0 + 12.0;
+        let text_w = (ui.available_width() - toggle_w).max(120.0);
+        ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(text_w);
+            label(ui, title, font_medium(14.0), p.text);
+            if !description.is_empty() {
+                label(ui, description, font_regular(12.0), p.text_muted);
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if toggle(ui, on, p).changed() {
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+/// Segmented selector. Returns true when the selection changed.
+pub fn segmented<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    options: &[(T, &str)],
+    selected: &mut T,
+    p: &Palette,
+) -> bool {
+    let mut changed = false;
+    Frame::new()
+        .fill(p.surface_alt)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (value, text) in options {
+                    let active = *selected == *value;
+                    let text_color = if active { p.on_accent } else { p.text_muted };
+                    let galley = ui.painter().layout_no_wrap(
+                        (*text).to_string(),
+                        font_medium(13.0),
+                        text_color,
+                    );
+                    let size = Vec2::new((galley.size().x + 26.0).max(58.0), 28.0);
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    let hovered = response.hovered();
+                    if active {
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(7),
+                            if hovered { p.accent_hover } else { p.accent },
+                        );
+                    } else if hovered {
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(7), p.surface_hover);
+                    }
+                    let pos = Pos2::new(
+                        rect.center().x - galley.size().x / 2.0,
+                        rect.center().y - galley.size().y / 2.0,
+                    );
+                    ui.painter().galley(pos, galley, text_color);
+                    if response.clicked() && !active {
+                        *selected = *value;
+                        changed = true;
+                    }
+                    if response.has_focus() {
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(7),
+                            Stroke::new(1.5_f32, p.accent),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    let _ = response.on_hover_cursor(CursorIcon::PointingHand);
+                }
+            });
+        });
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// Bars and gauges
+// ---------------------------------------------------------------------------
+
+pub fn progress_bar(
+    ui: &mut Ui,
+    fraction: f32,
+    color: Color32,
+    p: &Palette,
+    height: f32,
+    width: f32,
+) -> Response {
+    let w = if width <= 0.0 {
+        ui.available_width()
+    } else {
+        width
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    let radius = CornerRadius::same((height / 2.0).round().clamp(1.0, 127.0) as u8);
+    ui.painter().rect_filled(rect, radius, p.gauge_track);
+    let f = fraction.clamp(0.0, 1.0);
+    if f > 0.0 {
+        let fill_w = (rect.width() * f).max(height);
+        let fill_rect =
+            Rect::from_min_size(rect.min, Vec2::new(fill_w.min(rect.width()), rect.height()));
+        ui.painter().rect_filled(fill_rect, radius, color);
+    }
+    response
+}
+
+pub struct GaugeText<'a> {
+    pub eyebrow: &'a str,
+    pub value: &'a str,
+    pub sub: &'a str,
+}
+
+/// A 270-degree instrument gauge with tick marks and centred text.
+pub fn arc_gauge(
+    ui: &mut Ui,
+    size: f32,
+    fraction: f32,
+    color: Color32,
+    p: &Palette,
+    text: GaugeText<'_>,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let painter = ui.painter();
+    let center = rect.center();
+    let stroke_w = (size * 0.062).clamp(7.0, 13.0);
+    let radius = size / 2.0 - stroke_w / 2.0 - 9.0;
+    let f = fraction.clamp(0.0, 1.0);
+    const START: f32 = 135.0;
+    const SWEEP: f32 = 270.0;
+
+    let arc_points = |from_deg: f32, to_deg: f32| -> Vec<Pos2> {
+        let steps = (((to_deg - from_deg).abs() / 3.0).ceil() as usize).max(2);
+        (0..=steps)
+            .map(|i| {
+                let deg = from_deg + (to_deg - from_deg) * (i as f32 / steps as f32);
+                let rad = deg.to_radians();
+                Pos2::new(center.x + radius * rad.cos(), center.y + radius * rad.sin())
+            })
+            .collect()
+    };
+
+    // Track.
+    let track_pts = arc_points(START, START + SWEEP);
+    painter.add(Shape::line(
+        track_pts.clone(),
+        Stroke::new(stroke_w, p.gauge_track),
+    ));
+    painter.circle_filled(track_pts[0], stroke_w / 2.0, p.gauge_track);
+    painter.circle_filled(*track_pts.last().unwrap(), stroke_w / 2.0, p.gauge_track);
+
+    // Tick marks at 0, 25, 50, 75 and 100 percent.
+    for i in 0..=4 {
+        let deg = (START + SWEEP * i as f32 / 4.0).to_radians();
+        let inner = radius + stroke_w / 2.0 + 3.0;
+        let outer = inner + 4.0;
+        let a = Pos2::new(center.x + inner * deg.cos(), center.y + inner * deg.sin());
+        let b = Pos2::new(center.x + outer * deg.cos(), center.y + outer * deg.sin());
+        painter.line_segment([a, b], Stroke::new(1.6_f32, p.border_strong));
+    }
+
+    // Value arc.
+    if f > 0.001 {
+        let end = START + SWEEP * f;
+        let pts = arc_points(START, end);
+        painter.add(Shape::line(pts.clone(), Stroke::new(stroke_w, color)));
+        painter.circle_filled(pts[0], stroke_w / 2.0, color);
+        painter.circle_filled(*pts.last().unwrap(), stroke_w / 2.0, color);
+    } else {
+        let rad = START.to_radians();
+        let pt = Pos2::new(center.x + radius * rad.cos(), center.y + radius * rad.sin());
+        painter.circle_filled(pt, stroke_w / 2.0, color);
+    }
+
+    // Centre text.
+    painter.text(
+        Pos2::new(center.x, center.y - size * 0.145),
+        Align2::CENTER_CENTER,
+        text.eyebrow,
+        font_medium(11.5),
+        p.text_muted,
+    );
+    painter.text(
+        Pos2::new(center.x, center.y + size * 0.005),
+        Align2::CENTER_CENTER,
+        text.value,
+        font_bold((size * 0.205).clamp(26.0, 46.0)),
+        p.text,
+    );
+    painter.text(
+        Pos2::new(center.x, center.y + size * 0.15),
+        Align2::CENTER_CENTER,
+        text.sub,
+        font_regular(12.5),
+        p.text_muted,
+    );
+    response
+}
+
+// ---------------------------------------------------------------------------
+// Battery history chart
+// ---------------------------------------------------------------------------
+
+/// Line + area chart for percent over time. Gaps stay as real gaps.
+pub fn battery_chart(
+    ui: &mut Ui,
+    points: &[ChartPoint],
+    range: HistoryRange,
+    p: &Palette,
+    height: f32,
+) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + 36.0, rect.top() + 10.0),
+        Pos2::new(rect.right() - 10.0, rect.bottom() - 24.0),
+    );
+    if points.is_empty() || plot.width() <= 10.0 || plot.height() <= 10.0 {
+        return response;
+    }
+
+    // Horizontal grid + percent labels.
+    for pct in [0.0f32, 25.0, 50.0, 75.0, 100.0] {
+        let y = plot.bottom() - pct / 100.0 * plot.height();
+        painter.line_segment(
+            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+            Stroke::new(1.0_f32, if pct == 0.0 { p.border } else { p.divider }),
+        );
+        painter.text(
+            Pos2::new(plot.left() - 8.0, y),
+            Align2::RIGHT_CENTER,
+            format!("{pct:.0}"),
+            font_mono(10.0),
+            p.text_faint,
+        );
+    }
+
+    let n = points.len();
+    let x_at = |i: usize| -> f32 { plot.left() + (i as f32 + 0.5) / n as f32 * plot.width() };
+    let y_at = |pct: f32| -> f32 { plot.bottom() - pct.clamp(0.0, 100.0) / 100.0 * plot.height() };
+
+    // Time labels.
+    let label_fmt = match range {
+        HistoryRange::Day => "%H:%M",
+        HistoryRange::Week => "%a %H:%M",
+        HistoryRange::Month => "%d %b",
+    };
+    let label_indices = [0usize, n / 4, n / 2, (3 * n) / 4, n.saturating_sub(1)];
+    for (k, idx) in label_indices.iter().enumerate() {
+        if *idx >= n {
+            continue;
+        }
+        let ts = if *idx == 0 && n > 1 {
+            points[*idx].start_ts
+        } else if *idx == n - 1 {
+            points[*idx].end_ts
+        } else {
+            (points[*idx].start_ts + points[*idx].end_ts) / 2
+        };
+        let text = format::timestamp(ts, label_fmt);
+        let x = if k == 0 {
+            plot.left() + 4.0
+        } else if k == label_indices.len() - 1 {
+            plot.right() - 4.0
+        } else {
+            x_at(*idx)
+        };
+        let align = if k == 0 {
+            Align2::LEFT_CENTER
+        } else if k == label_indices.len() - 1 {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::CENTER_CENTER
+        };
+        painter.text(
+            Pos2::new(x, plot.bottom() + 13.0),
+            align,
+            text,
+            font_mono(10.0),
+            p.text_faint,
+        );
+    }
+
+    // Hovered bucket.
+    let hovered_idx = response.hover_pos().and_then(|pos| {
+        if !plot.contains(pos) {
+            None
+        } else {
+            let i = (((pos.x - plot.left()) / plot.width()) * n as f32).floor() as isize;
+            let i = i.clamp(0, n as isize - 1) as usize;
+            if points[i].avg_percent.is_some() {
+                Some(i)
+            } else {
+                None
+            }
+        }
+    });
+
+    // Area + line for each adjacent pair of buckets that both have data.
+    for i in 0..n.saturating_sub(1) {
+        let (Some(a), Some(b)) = (points[i].avg_percent, points[i + 1].avg_percent) else {
+            continue;
+        };
+        let a_pos = Pos2::new(x_at(i), y_at(a));
+        let b_pos = Pos2::new(x_at(i + 1), y_at(b));
+        let on_battery = points[i].on_battery_fraction.map_or(false, |f| f > 0.5);
+        let line_color = if on_battery { p.info } else { p.accent };
+        let fill_color = if on_battery {
+            alpha(p.info, 22)
+        } else {
+            alpha(p.accent, 24)
+        };
+        painter.add(Shape::convex_polygon(
+            vec![
+                a_pos,
+                b_pos,
+                Pos2::new(b_pos.x, plot.bottom()),
+                Pos2::new(a_pos.x, plot.bottom()),
+            ],
+            fill_color,
+            Stroke::NONE,
+        ));
+        painter.line_segment([a_pos, b_pos], Stroke::new(2.2_f32, line_color));
+    }
+
+    // Markers at every bucket with data.
+    for i in 0..n {
+        if let Some(v) = points[i].avg_percent {
+            let pos = Pos2::new(x_at(i), y_at(v));
+            let radius = if hovered_idx == Some(i) { 4.6 } else { 2.5 };
+            painter.circle_filled(pos, radius + 1.5, p.surface);
+            painter.circle_filled(
+                pos,
+                radius,
+                if hovered_idx == Some(i) {
+                    p.text
+                } else {
+                    p.accent
+                },
+            );
+        }
+    }
+
+    // Hover marker + readout.
+    if let Some(i) = hovered_idx {
+        let v = points[i].avg_percent.unwrap_or(0.0);
+        let pos = Pos2::new(x_at(i), y_at(v));
+        painter.line_segment(
+            [
+                Pos2::new(pos.x, plot.top()),
+                Pos2::new(pos.x, plot.bottom()),
+            ],
+            Stroke::new(1.0_f32, alpha(p.text_muted, 110)),
+        );
+        let ts = (points[i].start_ts + points[i].end_ts) / 2;
+        let source = match points[i].on_battery_fraction {
+            Some(f) if f > 0.5 => "on battery",
+            Some(_) => "on AC",
+            None => "source unknown",
+        };
+        let readout = format!(
+            "{}  ·  {:.0}%  ·  {}",
+            format::timestamp(
+                ts,
+                if range == HistoryRange::Day {
+                    "%H:%M"
+                } else {
+                    "%d %b %H:%M"
+                }
+            ),
+            v,
+            source
+        );
+        let galley = painter.layout_no_wrap(readout, font_mono_medium(11.5), p.text);
+        let box_rect = Rect::from_min_size(
+            Pos2::new(plot.left() + 8.0, plot.top() + 6.0),
+            galley.size() + Vec2::new(18.0, 10.0),
+        );
+        painter.rect_filled(box_rect, CornerRadius::same(8), p.surface);
+        painter.rect_stroke(
+            box_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0_f32, p.border_strong),
+            StrokeKind::Inside,
+        );
+        painter.galley(box_rect.min + Vec2::new(9.0, 5.0), galley, p.text);
+    }
+
+    response
+}
+
+/// Sidebar navigation item. Returns the click response.
+pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, CornerRadius::same(10), p.accent_soft);
+        let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(3.0, 22.0));
+        painter.rect_filled(bar, CornerRadius::same(2), p.accent);
+    } else if hovered {
+        painter.rect_filled(rect, CornerRadius::same(10), p.surface_hover);
+    }
+    let color = if selected {
+        p.accent_text
+    } else if hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 25.0, rect.center().y),
+        Vec2::splat(18.0),
+    );
+    paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, color);
+    painter.text(
+        Pos2::new(rect.left() + 46.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        if selected {
+            font_medium(14.0)
+        } else {
+            font_regular(14.0)
+        },
+        color,
+    );
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.5_f32, p.accent),
+            StrokeKind::Inside,
+        );
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+// ---------------------------------------------------------------------------
+// Icons
+// ---------------------------------------------------------------------------
+
+pub fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, color: Color32) {
+    paint_icon_painter(ui.painter().with_clip_rect(rect), rect, icon, color);
+}
+
+pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    let w = rect.width();
+    let stroke = Stroke::new((w * 0.095).clamp(1.4, 2.4), color);
+    let pt = |x: f32, y: f32| -> Pos2 { Pos2::new(rect.left() + x * w, rect.top() + y * w) };
+    let line = |a: (f32, f32), b: (f32, f32)| {
+        painter.line_segment([pt(a.0, a.1), pt(b.0, b.1)], stroke);
+    };
+    let polyline = |points: &[(f32, f32)]| {
+        let pts: Vec<Pos2> = points.iter().map(|(x, y)| pt(*x, *y)).collect();
+        painter.add(Shape::line(pts, stroke));
+    };
+    let boxed = |x1: f32, y1: f32, x2: f32, y2: f32, rad: f32, filled: bool| {
+        let r = Rect::from_min_max(pt(x1, y1), pt(x2, y2));
+        let cr = CornerRadius::same(((r.width() * rad).round() as u8).max(1));
+        if filled {
+            painter.rect_filled(r, cr, color);
+        } else {
+            painter.rect_stroke(r, cr, stroke, StrokeKind::Inside);
+        }
+    };
+
+    match icon {
+        Icon::Dashboard => {
+            boxed(0.10, 0.10, 0.43, 0.43, 0.16, true);
+            boxed(0.57, 0.10, 0.90, 0.43, 0.16, true);
+            boxed(0.10, 0.57, 0.43, 0.90, 0.16, true);
+            boxed(0.57, 0.57, 0.90, 0.90, 0.16, true);
+        }
+        Icon::Dock => {
+            boxed(0.06, 0.52, 0.94, 0.90, 0.24, false);
+            boxed(0.20, 0.64, 0.34, 0.78, 0.22, true);
+            boxed(0.43, 0.64, 0.57, 0.78, 0.22, true);
+            boxed(0.66, 0.64, 0.80, 0.78, 0.22, true);
+            boxed(0.20, 0.14, 0.34, 0.28, 0.22, true);
+            boxed(0.43, 0.14, 0.57, 0.28, 0.22, true);
+            boxed(0.66, 0.14, 0.80, 0.28, 0.22, true);
+        }
+        Icon::Memory => {
+            boxed(0.27, 0.27, 0.73, 0.73, 0.14, false);
+            boxed(0.42, 0.42, 0.58, 0.58, 0.12, true);
+            for t in [0.36f32, 0.50, 0.64] {
+                line((t, 0.08), (t, 0.27));
+                line((t, 0.73), (t, 0.92));
+                line((0.08, t), (0.27, t));
+                line((0.73, t), (0.92, t));
+            }
+        }
+        Icon::Battery => {
+            boxed(0.07, 0.30, 0.81, 0.72, 0.22, false);
+            boxed(0.86, 0.42, 0.95, 0.60, 0.3, true);
+            boxed(0.16, 0.39, 0.52, 0.63, 0.14, true);
+        }
+        Icon::History => {
+            painter.circle_stroke(pt(0.5, 0.5), w * 0.37, stroke);
+            polyline(&[(0.5, 0.27), (0.5, 0.51), (0.68, 0.62)]);
+        }
+        Icon::Settings => {
+            for (y, x) in [(0.26f32, 0.36f32), (0.50, 0.66), (0.74, 0.44)] {
+                line((0.10, y), (0.90, y));
+                painter.circle_filled(pt(x, y), w * 0.095, color);
+            }
+        }
+        Icon::Close => {
+            line((0.22, 0.22), (0.78, 0.78));
+            line((0.78, 0.22), (0.22, 0.78));
+        }
+        Icon::Plus => {
+            line((0.5, 0.18), (0.5, 0.82));
+            line((0.18, 0.5), (0.82, 0.5));
+        }
+        Icon::Trash => {
+            line((0.16, 0.26), (0.84, 0.26));
+            polyline(&[(0.38, 0.26), (0.40, 0.14), (0.60, 0.14), (0.62, 0.26)]);
+            polyline(&[(0.24, 0.26), (0.28, 0.87), (0.72, 0.87), (0.76, 0.26)]);
+            line((0.42, 0.40), (0.43, 0.74));
+            line((0.58, 0.40), (0.57, 0.74));
+        }
+        Icon::ArrowUp => {
+            polyline(&[(0.22, 0.62), (0.5, 0.34), (0.78, 0.62)]);
+        }
+        Icon::ArrowDown => {
+            polyline(&[(0.22, 0.38), (0.5, 0.66), (0.78, 0.38)]);
+        }
+        Icon::Check => {
+            polyline(&[(0.16, 0.52), (0.40, 0.76), (0.84, 0.24)]);
+        }
+        Icon::ChevronRight => {
+            polyline(&[(0.36, 0.18), (0.66, 0.5), (0.36, 0.82)]);
+        }
+        Icon::Bolt => {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pt(0.58, 0.06),
+                    pt(0.20, 0.56),
+                    pt(0.46, 0.56),
+                    pt(0.38, 0.94),
+                    pt(0.80, 0.42),
+                    pt(0.53, 0.42),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Folder => {
+            polyline(&[
+                (0.10, 0.82),
+                (0.10, 0.20),
+                (0.42, 0.20),
+                (0.50, 0.32),
+                (0.90, 0.32),
+                (0.90, 0.82),
+                (0.10, 0.82),
+            ]);
+        }
+        Icon::Restart => {
+            let center = pt(0.5, 0.52);
+            let r = w * 0.34;
+            let pts: Vec<Pos2> = (0..=22)
+                .map(|i| {
+                    let deg = 30.0 + 300.0 * i as f32 / 22.0;
+                    let rad = deg.to_radians();
+                    Pos2::new(center.x + r * rad.cos(), center.y + r * rad.sin())
+                })
+                .collect();
+            painter.add(Shape::line(pts, stroke));
+            polyline(&[(0.30, 0.16), (0.66, 0.20), (0.80, 0.40)]);
+        }
+        Icon::Info => {
+            painter.circle_stroke(pt(0.5, 0.5), w * 0.38, stroke);
+            painter.circle_filled(pt(0.5, 0.30), w * 0.06, color);
+            line((0.5, 0.45), (0.5, 0.72));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small layout helpers
+// ---------------------------------------------------------------------------
+
+/// Horizontal label/value row with the value on the right.
+pub fn kv_row(ui: &mut Ui, key: &str, value: &str, p: &Palette) {
+    ui.horizontal(|ui| {
+        label(ui, key, font_regular(13.0), p.text_muted);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            label(ui, value, font_mono_medium(12.5), p.text);
+        });
+    });
+}
+
+/// Draw text with an icon in a horizontal sequence, vertically centred.
+pub fn icon_label(ui: &mut Ui, icon: Icon, text: &str, color: Color32, font: FontId) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        paint_icon(ui, rect, icon, color);
+        label(ui, text, font, color);
+    });
+}
+
+/// Compact inline stat: small muted label above a mono value.
+pub fn mini_stat(
+    ui: &mut Ui,
+    title: &str,
+    value: &str,
+    value_color: Color32,
+    p: &Palette,
+    width: f32,
+) {
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        label(ui, title, font_medium(11.5), p.text_muted);
+        ui.add_space(1.0);
+        label(ui, value, font_mono_medium(17.0), value_color);
+    });
+}

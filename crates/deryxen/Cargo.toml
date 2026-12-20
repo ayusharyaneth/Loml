@@ -1,0 +1,39 @@
+[package]
+name = "deryxen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Deryxen desktop app: dock, memory cleaner and battery monitor for Windows 11."
+build = "build.rs"
+
+[[bin]]
+name = "deryxen"
+path = "src/main.rs"
+
+[dependencies]
+deryxen-core = { path = "../deryxen-core" }
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui = "0.31.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+serde_json = "1"
+chrono = "0.4"
+log = "0.4"
+env_logger = "0.11"
+rfd = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.20.1"
+global-hotkey = "0.7.0"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Registry",
+] }
+
+[build-dependencies]
+winresource = "0.1.19"
