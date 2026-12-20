@@ -223,10 +223,10 @@ fn launch_exe(exe: &Path, extra_args: &str) -> Result<(), String> {
             SW_SHOWNORMAL,
         )
     };
-    if result > 32 {
+    if result as isize > 32 {
         Ok(())
     } else {
-        Err(format!("Windows returned code {}.", result))
+        Err(format!("Windows returned code {}.", result as isize))
     }
 }
 

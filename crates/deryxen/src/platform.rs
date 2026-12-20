@@ -92,7 +92,7 @@ pub fn open_in_explorer(path: &Path) -> bool {
                 SW_SHOWNORMAL,
             )
         };
-        result > 32
+        result as isize > 32
     }
     #[cfg(not(windows))]
     {
@@ -122,7 +122,7 @@ pub fn open_url(url: &str) -> bool {
                 SW_SHOWNORMAL,
             )
         };
-        result > 32
+        result as isize > 32
     }
     #[cfg(not(windows))]
     {
@@ -156,7 +156,7 @@ pub fn restart_as_admin() -> bool {
                 SW_SHOWNORMAL,
             )
         };
-        result > 32
+        result as isize > 32
     }
     #[cfg(not(windows))]
     {
