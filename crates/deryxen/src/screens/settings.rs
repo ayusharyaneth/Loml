@@ -526,6 +526,9 @@ impl DeryxenApp {
         let db_path = self.paths.database_file.display().to_string();
         let data_dir = self.paths.data_dir.display().to_string();
         let jump_target = self.settings_jump.take();
+        if let Some(section) = jump_target {
+            self.settings_section = section;
+        }
 
         page_header(
             ui,
@@ -536,23 +539,35 @@ impl DeryxenApp {
         );
         ui.add_space(12.0);
 
-        // Section index: jumps to a section.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-            for (section, label) in SettingsSection::ALL {
-                if widgets::button(ui, label, BtnKind::Ghost, &p, true).clicked() {
-                    self.settings_jump = Some(section);
-                }
-            }
-        });
-        ui.add_space(10.0);
-        // ------------------------------------------------------------
-        // Appearance
-        // ------------------------------------------------------------
-        let jump = jump_target == Some(SettingsSection::Appearance);
+        // Left navigation for settings categories.
+        let nav_w = 188.0;
+        let content_w = (ui.available_width() - nav_w - 16.0).max(320.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(nav_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(nav_w);
+                    for (section, label) in SettingsSection::ALL {
+                        let selected = self.settings_section == section;
+                        if widgets::nav_item(ui, label, section.icon(), selected, &p).clicked() {
+                            self.settings_section = section;
+                        }
+                        ui.add_space(2.0);
+                    }
+                },
+            );
+            ui.allocate_ui_with_layout(
+                egui::vec2(content_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(content_w);
+                    match self.settings_section {
+                        SettingsSection::Appearance => {
         let mut theme = self.settings.theme;
         let mut theme_changed = false;
-        let section_rect = card(
+        let _section_rect = card(
             ui,
             "Appearance",
             "How Deryxen looks on this PC.",
@@ -579,9 +594,6 @@ impl DeryxenApp {
                 );
             },
         );
-        if jump {
-            scroll_to_card(ui, section_rect);
-        }
         if theme_changed {
             self.settings.theme = theme;
             self.apply_theme(ui.ctx());
@@ -590,11 +602,9 @@ impl DeryxenApp {
 
         ui.add_space(16.0);
 
-        // ------------------------------------------------------------
-        // Startup & window
-        // ------------------------------------------------------------
-        let jump = jump_target == Some(SettingsSection::Startup);
-        let section_rect = card(
+                        }
+                        SettingsSection::Startup => {
+        let _section_rect = card(
             ui,
             "Startup & window",
             "How Deryxen starts and behaves when you close its window.",
@@ -677,17 +687,12 @@ impl DeryxenApp {
                 }
             },
         );
-        if jump {
-            scroll_to_card(ui, section_rect);
-        }
 
         ui.add_space(16.0);
 
-        // ------------------------------------------------------------
-        // Global hotkey
-        // ------------------------------------------------------------
-        let jump = jump_target == Some(SettingsSection::Hotkey);
-        let section_rect = card(
+                        }
+                        SettingsSection::Hotkey => {
+        let _section_rect = card(
                 ui,
                 "Global hotkey",
                 "Starts Optimize Memory from any app, even when Deryxen is hidden in the notification area.",
@@ -696,18 +701,13 @@ impl DeryxenApp {
                     self.hotkey_recorder_ui(ui, &p);
                 },
             );
-        if jump {
-            scroll_to_card(ui, section_rect);
-        }
 
         ui.add_space(16.0);
 
-        // ------------------------------------------------------------
-        // Battery & history
-        // ------------------------------------------------------------
-        let jump = jump_target == Some(SettingsSection::Battery);
+                        }
+                        SettingsSection::Battery => {
         let mut changed = false;
-        let section_rect = card(
+        let _section_rect = card(
                 ui,
                 "Battery & history",
                 "History lives in a local SQLite file. Deryxen only stores samples that it reads from Windows.",
@@ -845,9 +845,6 @@ impl DeryxenApp {
                     }
                 },
             );
-        if jump {
-            scroll_to_card(ui, section_rect);
-        }
         if changed {
             self.save_settings();
             self.refresh_history();
@@ -855,11 +852,9 @@ impl DeryxenApp {
 
         ui.add_space(16.0);
 
-        // ------------------------------------------------------------
-        // Data
-        // ------------------------------------------------------------
-        let jump = jump_target == Some(SettingsSection::Data);
-        let section_rect = card(
+                        }
+                        SettingsSection::Data => {
+        let _section_rect = card(
             ui,
             "Data",
             "Everything stays on this PC. Deryxen sends no telemetry.",
@@ -900,16 +895,11 @@ impl DeryxenApp {
                 }
             },
         );
-        if jump {
-            scroll_to_card(ui, section_rect);
-        }
 
         ui.add_space(16.0);
 
-        // ------------------------------------------------------------
-        // About
-        // ------------------------------------------------------------
-        let jump = jump_target == Some(SettingsSection::About);
+                        }
+                        SettingsSection::About => {
         let logo = self.about_logo(ui.ctx());
         let build_target = if cfg!(target_arch = "aarch64") {
             "Windows 11 ARM64 (native)"
@@ -917,7 +907,7 @@ impl DeryxenApp {
             "Windows 11 x64 (native)"
         };
         let description = env!("CARGO_PKG_DESCRIPTION");
-        let section_rect = card(
+        let _section_rect = card(
             ui,
             "About",
             "Application information, project links and software updates.",
@@ -992,11 +982,12 @@ impl DeryxenApp {
                 self.about_updates_ui(ui, &p);
             },
         );
-        if jump {
-            scroll_to_card(ui, section_rect);
-        }
+                        }
+                    }
+                },
+            );
+        });
     }
-
     /// Update status, Check for Updates, release notes and the automatic check toggle.
     fn about_updates_ui(&mut self, ui: &mut Ui, p: &Palette) {
         widgets::label(ui, "Updates", font_semibold(16.0), p.text);
@@ -1260,9 +1251,4 @@ impl DeryxenApp {
             self.start_update_download(ui.ctx());
         }
     }
-}
-
-/// Scroll the settings page so a section card sits at the top.
-fn scroll_to_card(ui: &mut Ui, rect: egui::Rect) {
-    ui.scroll_to_rect(rect.expand2(egui::vec2(0.0, 6.0)), Some(Align::Min));
 }
