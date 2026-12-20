@@ -1,12 +1,16 @@
 //! Settings screen: appearance, startup, global hotkey recorder, battery history and data.
 
 use super::page_header;
-use crate::app::{DeryxenApp, SettingsSection};
+use crate::app::{DeryxenApp, SettingsSection, UpdatePhase};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
 use deryxen_core::settings::{hotkey_from_key, parse_hotkey, HotkeySpec, DEFAULT_HOTKEY};
 use deryxen_core::startup::apply_autostart;
-use eframe::egui::{self, Align, CornerRadius, Frame, Layout, Margin, Pos2, Stroke, Ui, Vec2};
+use deryxen_core::update as core_update;
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Stroke, Ui,
+    Vec2,
+};
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
@@ -255,6 +259,48 @@ fn egui_key_name(key: egui::Key) -> Option<&'static str> {
     })
 }
 
+/// Clickable text link that opens an http(s) URL in the default browser.
+fn link_label(ui: &mut Ui, text: &str, url: &str, p: &Palette) {
+    let response = ui
+        .add(
+            egui::Label::new(
+                RichText::new(text)
+                    .font(font_medium(13.0))
+                    .color(p.accent_text),
+            )
+            .sense(egui::Sense::click()),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(url);
+    if response.hovered() {
+        let rect = response.rect;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() + 1.0,
+            Stroke::new(1.0_f32, p.accent_text),
+        );
+    }
+    if response.clicked() {
+        let _ = crate::platform::open_url(url);
+    }
+}
+
+/// Label and value row used by the About card.
+fn about_row(ui: &mut Ui, label: &str, value: &str, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(120.0, 0.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_width(120.0);
+                widgets::label(ui, label, font_regular(13.0), p.text_muted);
+            },
+        );
+        widgets::label(ui, value, font_medium(13.0), p.text);
+    });
+}
+
 impl DeryxenApp {
     /// Validate, register and persist a new global hotkey. On failure the old
     /// shortcut stays active and the error stays on screen.
@@ -484,7 +530,7 @@ impl DeryxenApp {
         page_header(
             ui,
             "Settings",
-            "Appearance, startup, hotkey, battery history and local data. Changes save as you make them.",
+            "Appearance, startup, hotkey, battery history, local data and updates. Changes save as you make them.",
             &p,
             |_ui| {},
         );
@@ -810,12 +856,12 @@ impl DeryxenApp {
         ui.add_space(16.0);
 
         // ------------------------------------------------------------
-        // Data & about
+        // Data
         // ------------------------------------------------------------
         let jump = jump_target == Some(SettingsSection::Data);
         let section_rect = card(
             ui,
-            "Data & about",
+            "Data",
             "Everything stays on this PC. Deryxen sends no telemetry.",
             &p,
             |ui| {
@@ -824,21 +870,6 @@ impl DeryxenApp {
                 widgets::kv_row(ui, "History database", &db_path, &p);
                 ui.add_space(8.0);
                 widgets::kv_row(ui, "Data folder", &data_dir, &p);
-                ui.add_space(8.0);
-                widgets::kv_row(ui, "Version", deryxen_core::VERSION, &p);
-                ui.add_space(8.0);
-                widgets::kv_row(ui, "License", "MIT", &p);
-                ui.add_space(8.0);
-                widgets::kv_row(
-                    ui,
-                    "Build target",
-                    if cfg!(target_arch = "aarch64") {
-                        "Windows 11 ARM64 (native)"
-                    } else {
-                        "Windows 11 x64 (native)"
-                    },
-                    &p,
-                );
                 ui.add_space(14.0);
                 widgets::label(
                         ui,
@@ -871,6 +902,362 @@ impl DeryxenApp {
         );
         if jump {
             scroll_to_card(ui, section_rect);
+        }
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // About
+        // ------------------------------------------------------------
+        let jump = jump_target == Some(SettingsSection::About);
+        let logo = self.about_logo(ui.ctx());
+        let build_target = if cfg!(target_arch = "aarch64") {
+            "Windows 11 ARM64 (native)"
+        } else {
+            "Windows 11 x64 (native)"
+        };
+        let description = env!("CARGO_PKG_DESCRIPTION");
+        let section_rect = card(
+            ui,
+            "About",
+            "Application information, project links and software updates.",
+            &p,
+            |ui| {
+                // App mark, name and installed version.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(58.0), egui::Sense::hover());
+                    if let Some(texture) = &logo {
+                        ui.painter().image(
+                            texture.id(),
+                            icon_rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        ui.painter()
+                            .rect_filled(icon_rect, CornerRadius::same(14), p.accent);
+                        ui.painter().text(
+                            icon_rect.center(),
+                            Align2::CENTER_CENTER,
+                            "D",
+                            font_bold(28.0),
+                            p.on_accent,
+                        );
+                    }
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        widgets::label(ui, deryxen_core::PRODUCT, font_semibold(24.0), p.text);
+                        widgets::label(
+                            ui,
+                            format!("Version {} · {}", deryxen_core::VERSION, build_target),
+                            font_mono(11.5),
+                            p.text_muted,
+                        );
+                    });
+                });
+                ui.add_space(12.0);
+                widgets::label(ui, description, font_regular(13.5), p.text);
+                ui.add_space(14.0);
+                about_row(ui, "Developer", deryxen_core::AUTHORS, &p);
+                ui.add_space(6.0);
+                about_row(ui, "Copyright", deryxen_core::COPYRIGHT, &p);
+                ui.add_space(6.0);
+                about_row(
+                    ui,
+                    "License",
+                    &format!("{} License", deryxen_core::LICENSE),
+                    &p,
+                );
+                ui.add_space(6.0);
+                about_row(ui, "Build", build_target, &p);
+                ui.add_space(12.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(18.0, 6.0);
+                    link_label(ui, "GitHub repository", core_update::REPOSITORY_URL, &p);
+                    link_label(ui, "Releases", core_update::RELEASES_URL, &p);
+                    link_label(ui, "Report an issue", core_update::SUPPORT_URL, &p);
+                    link_label(ui, "License text", core_update::LICENSE_URL, &p);
+                });
+
+                ui.add_space(16.0);
+                let (line, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(line, 0.0, p.divider);
+                ui.add_space(16.0);
+
+                self.about_updates_ui(ui, &p);
+            },
+        );
+        if jump {
+            scroll_to_card(ui, section_rect);
+        }
+    }
+
+    /// Update status, Check for Updates, release notes and the automatic check toggle.
+    fn about_updates_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        widgets::label(ui, "Updates", font_semibold(16.0), p.text);
+        ui.add_space(2.0);
+        widgets::label(
+            ui,
+            "Checks GitHub Releases for a newer stable version. Update files are verified with SHA-256 before they run.",
+            font_regular(12.5),
+            p.text_muted,
+        );
+        ui.add_space(12.0);
+
+        let phase = self.update_phase.clone();
+        let release = self.update_release.clone();
+        let busy = self.update_busy();
+        let checking = matches!(phase, UpdatePhase::Checking);
+        let available = matches!(phase, UpdatePhase::Available) && release.is_some();
+        let mut check_clicked = false;
+        let mut download_clicked = false;
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if widgets::button_ex(
+                ui,
+                if checking {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                },
+                Some(Icon::Restart),
+                BtnKind::Secondary,
+                p,
+                !busy,
+                0.0,
+            )
+            .clicked()
+            {
+                check_clicked = true;
+            }
+            if available
+                && widgets::button_ex(
+                    ui,
+                    "Download and install update",
+                    Some(Icon::ArrowDown),
+                    BtnKind::Primary,
+                    p,
+                    !busy,
+                    0.0,
+                )
+                .clicked()
+            {
+                download_clicked = true;
+            }
+        });
+        ui.add_space(10.0);
+
+        match &phase {
+            UpdatePhase::Idle => {
+                widgets::label(
+                    ui,
+                    "Deryxen has not checked for updates yet.",
+                    font_regular(13.0),
+                    p.text_muted,
+                );
+            }
+            UpdatePhase::Checking => {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spinner();
+                    widgets::label(ui, "Checking for updates…", font_medium(13.5), p.text);
+                });
+            }
+            UpdatePhase::UpToDate => {
+                widgets::icon_label(
+                    ui,
+                    Icon::Check,
+                    "You're using the latest version.",
+                    p.success,
+                    font_medium(13.5),
+                );
+                if let Some(release) = &release {
+                    ui.add_space(2.0);
+                    widgets::label(
+                        ui,
+                        format!("Latest stable release: v{}", release.version),
+                        font_regular(12.5),
+                        p.text_muted,
+                    );
+                }
+            }
+            UpdatePhase::Available => {
+                if let Some(release) = &release {
+                    widgets::icon_label(
+                        ui,
+                        Icon::Info,
+                        "A new version is available.",
+                        p.accent_text,
+                        font_medium(13.5),
+                    );
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(p.surface_alt)
+                        .stroke(Stroke::new(1.0_f32, p.border))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(14, 12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            about_row(ui, "Latest version", &format!("v{}", release.version), p);
+                            ui.add_space(6.0);
+                            about_row(
+                                ui,
+                                "Installed version",
+                                &format!("v{}", deryxen_core::VERSION),
+                                p,
+                            );
+                            if let Some(date) = release
+                                .published_at
+                                .as_deref()
+                                .and_then(core_update::format_release_date)
+                            {
+                                ui.add_space(6.0);
+                                about_row(ui, "Release date", &date, p);
+                            }
+                            let notes = core_update::brief_notes(&release.notes, 8, 520);
+                            if !notes.is_empty() {
+                                ui.add_space(10.0);
+                                widgets::label(
+                                    ui,
+                                    "Release notes",
+                                    font_medium(12.0),
+                                    p.text_muted,
+                                );
+                                ui.add_space(3.0);
+                                widgets::label(ui, notes, font_regular(12.5), p.text);
+                            }
+                            ui.add_space(10.0);
+                            link_label(ui, "View release on GitHub", &release.page_url, p);
+                        });
+                }
+            }
+            UpdatePhase::CheckFailed(reason) => {
+                widgets::icon_label(
+                    ui,
+                    Icon::Info,
+                    "Unable to check for updates.",
+                    p.warning,
+                    font_medium(13.5),
+                );
+                ui.add_space(3.0);
+                widgets::label(ui, reason, font_regular(12.5), p.text_muted);
+                ui.add_space(2.0);
+                widgets::label(
+                    ui,
+                    "Check your internet connection and try again.",
+                    font_regular(12.5),
+                    p.text_faint,
+                );
+            }
+            UpdatePhase::Downloading { received, total } => {
+                let fraction = if *total > 0 {
+                    *received as f32 / *total as f32
+                } else {
+                    0.0
+                };
+                widgets::label(ui, "Downloading update…", font_medium(13.5), p.text);
+                ui.add_space(6.0);
+                widgets::progress_bar(ui, fraction, p.accent, p, 8.0, 0.0);
+                ui.add_space(4.0);
+                widgets::label(
+                    ui,
+                    format!(
+                        "{} of {} · {:.0}%",
+                        deryxen_core::format::bytes(*received),
+                        deryxen_core::format::bytes(*total),
+                        fraction * 100.0
+                    ),
+                    font_mono(11.5),
+                    p.text_muted,
+                );
+            }
+            UpdatePhase::Verifying => {
+                widgets::label(
+                    ui,
+                    "Verifying the download with SHA-256…",
+                    font_medium(13.5),
+                    p.text,
+                );
+            }
+            UpdatePhase::DownloadFailed(reason) => {
+                widgets::icon_label(
+                    ui,
+                    Icon::Info,
+                    "Update download failed.",
+                    p.danger,
+                    font_medium(13.5),
+                );
+                ui.add_space(3.0);
+                widgets::label(ui, reason, font_regular(12.5), p.text_muted);
+                ui.add_space(8.0);
+                if widgets::button(ui, "Try again", BtnKind::Secondary, p, true).clicked() {
+                    download_clicked = true;
+                }
+            }
+            UpdatePhase::InstallFailed(reason) => {
+                widgets::icon_label(
+                    ui,
+                    Icon::Info,
+                    "The update could not be installed.",
+                    p.danger,
+                    font_medium(13.5),
+                );
+                ui.add_space(3.0);
+                widgets::label(ui, reason, font_regular(12.5), p.text_muted);
+                ui.add_space(8.0);
+                if widgets::button(ui, "Try again", BtnKind::Secondary, p, true).clicked() {
+                    download_clicked = true;
+                }
+            }
+            UpdatePhase::Installing => {
+                widgets::label(
+                    ui,
+                    "Starting the installer. Deryxen will close and reopen as the new version.",
+                    font_medium(13.5),
+                    p.text,
+                );
+            }
+        }
+
+        ui.add_space(16.0);
+        let mut auto_check = self.settings.updates.auto_check;
+        if setting_toggle(
+            ui,
+            "Automatically check for updates",
+            "Runs one check shortly after Deryxen starts, then about once a day. A new version only shows a small hint in the sidebar until you open About.",
+            &mut auto_check,
+            p,
+        ) {
+            self.settings.updates.auto_check = auto_check;
+            self.save_settings();
+            if auto_check {
+                // Let the normal startup delay and last-checked time decide when to run.
+                self.update_last_auto_attempt = None;
+            }
+        }
+        ui.add_space(8.0);
+        let last_text = match self
+            .settings
+            .updates
+            .last_checked
+            .and_then(core_update::format_local_time)
+        {
+            Some(time) => format!("Last checked: {time}"),
+            None => "Last checked: never".to_string(),
+        };
+        widgets::label(ui, last_text, font_regular(12.5), p.text_muted);
+
+        if check_clicked {
+            self.request_update_check(ui.ctx());
+        }
+        if download_clicked {
+            self.start_update_download(ui.ctx());
         }
     }
 }
