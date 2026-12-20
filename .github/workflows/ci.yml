@@ -20,6 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Fetch by branch or tag name. Fetching by raw commit SHA fails with
+          # the workflow token on this repository.
+          ref: ${{ github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -44,6 +48,10 @@ jobs:
             raw: Deryxen-Windows-ARM64.exe
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Fetch by branch or tag name. Fetching by raw commit SHA fails with
+          # the workflow token on this repository.
+          ref: ${{ github.ref }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -126,6 +134,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Fetch by branch or tag name. Fetching by raw commit SHA fails with
+          # the workflow token on this repository.
+          ref: ${{ github.ref }}
 
       - name: Download x64 artifacts
         uses: actions/download-artifact@v4
