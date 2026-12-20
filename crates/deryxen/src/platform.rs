@@ -210,6 +210,35 @@ pub fn poll_tray_action(tray: &Option<TrayState>) -> Option<TrayAction> {
 pub struct HotkeyState {
     _manager: global_hotkey::GlobalHotKeyManager,
     hotkey: global_hotkey::hotkey::HotKey,
+    spec: deryxen_core::settings::HotkeySpec,
+}
+
+/// True when `state` already holds the same combination as `spec`.
+#[cfg(windows)]
+pub fn hotkey_is_active(
+    state: &Option<HotkeyState>,
+    spec: &deryxen_core::settings::HotkeySpec,
+) -> bool {
+    state.as_ref().map_or(false, |s| s.spec == *spec)
+}
+
+/// Register `spec` and make it the active hotkey. The old hotkey stays active
+/// until Windows accepts the new one, so a failed change never leaves Deryxen
+/// without a shortcut.
+#[cfg(windows)]
+pub fn replace_hotkey(
+    state: &mut Option<HotkeyState>,
+    spec: &deryxen_core::settings::HotkeySpec,
+) -> Result<(), String> {
+    deryxen_core::settings::validate_hotkey(spec)?;
+    if hotkey_is_active(state, spec) {
+        return Ok(());
+    }
+    let new_state =
+        register_hotkey(spec).map_err(|e| format!("{e} The previous shortcut stays active."))?;
+    // Dropping the old state unregisters the old combination.
+    *state = Some(new_state);
+    Ok(())
 }
 
 /// Register a global hotkey. Returns a readable error when the key is invalid or taken.
@@ -238,13 +267,15 @@ pub fn register_hotkey(spec: &deryxen_core::settings::HotkeySpec) -> Result<Hotk
         .map_err(|e| format!("Windows did not allow hotkey registration: {e}"))?;
     manager.register(hotkey).map_err(|e| {
         format!(
-            "The hotkey {} is already in use or blocked ({e}).",
-            spec.normalized()
+            "{} is already in use or blocked by Windows ({}).",
+            spec.display(),
+            e
         )
     })?;
     Ok(HotkeyState {
         _manager: manager,
         hotkey,
+        spec: spec.clone(),
     })
 }
 
@@ -329,12 +360,28 @@ fn key_to_code(key: &str) -> Option<global_hotkey::hotkey::Code> {
         "F24" => Code::F24,
         "Space" => Code::Space,
         "Tab" => Code::Tab,
+        "Enter" => Code::Enter,
         "Insert" => Code::Insert,
         "Delete" => Code::Delete,
         "Home" => Code::Home,
         "End" => Code::End,
         "PageUp" => Code::PageUp,
         "PageDown" => Code::PageDown,
+        "Up" => Code::ArrowUp,
+        "Down" => Code::ArrowDown,
+        "Left" => Code::ArrowLeft,
+        "Right" => Code::ArrowRight,
+        "Comma" => Code::Comma,
+        "Period" => Code::Period,
+        "Slash" => Code::Slash,
+        "Semicolon" => Code::Semicolon,
+        "Quote" => Code::Quote,
+        "OpenBracket" => Code::BracketLeft,
+        "CloseBracket" => Code::BracketRight,
+        "Backslash" => Code::Backslash,
+        "Minus" => Code::Minus,
+        "Equals" => Code::Equal,
+        "Backtick" => Code::Backquote,
         _ => return None,
     };
     Some(code)
