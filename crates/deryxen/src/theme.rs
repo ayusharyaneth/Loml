@@ -254,13 +254,13 @@ pub fn font_mono_medium(size: f32) -> egui::FontId {
 /// Apply spacing, motion and widget visuals for the palette.
 pub fn apply_style(ctx: &egui::Context, p: &Palette) {
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(12.0, 10.0);
-    style.spacing.button_padding = egui::vec2(14.0, 8.0);
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.menu_margin = egui::Margin::same(8);
     style.spacing.window_margin = egui::Margin::same(0);
     style.spacing.indent = 16.0;
     style.spacing.slider_width = 160.0;
-    style.animation_time = 0.13;
+    style.animation_time = 0.12;
 
     let mut v = if p.is_dark {
         egui::Visuals::dark()
