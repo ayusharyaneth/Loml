@@ -56,8 +56,8 @@ pub fn card_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::same(18))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(16))
 }
 
 pub fn card_title(ui: &mut Ui, title: &str, subtitle: Option<&str>, p: &Palette) {

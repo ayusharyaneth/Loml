@@ -34,7 +34,7 @@
 #endif
 
 #define MyAppName "Deryxen"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "Deryxen"
 #define MyAppExeName "Deryxen.exe"
 #define MyAppId "{{7E2B4A0F-2F4C-4C4E-9E57-2F0F1B8E5D21}"
@@ -101,7 +101,11 @@ Name: "{autoprograms}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Comment: "Der
 Name: "{autodesktop}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Comment: "Deryxen dock, memory cleaner and battery monitor"
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch Deryxen"; Flags: nowait postinstall skipifsilent; Tasks: launchapp
+; Deryxen.exe requires administrator rights (manifest requireAdministrator).
+; With postinstall, Setup starts the file under the original, non-elevated
+; user, and CreateProcess fails with error 740. shellexec uses ShellExecute,
+; which shows the normal UAC prompt and then starts the app.
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch Deryxen"; Flags: nowait postinstall skipifsilent shellexec; Tasks: launchapp
 
 [UninstallDelete]
 ; Remove only files that Setup itself did not install inside the app folder (e.g. logs).

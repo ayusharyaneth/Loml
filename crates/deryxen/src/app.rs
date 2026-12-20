@@ -506,7 +506,7 @@ impl DeryxenApp {
         } else {
             (
                 "OPTIMIZATION FAILED",
-                crate::screens::shorten(&report.summary, 112),
+                crate::screens::shorten(&report.summary, 96),
             )
         };
         self.notice = Some(OptimizeNotice {
@@ -1287,13 +1287,18 @@ impl DeryxenApp {
             return;
         };
         let p = self.palette.clone();
-        const W: f32 = 420.0;
-        const H: f32 = 168.0;
+        const W: f32 = 336.0;
+        // Successful runs have no detail line, so their notice is shorter.
+        let height = if notice.detail.is_empty() {
+            112.0
+        } else {
+            140.0
+        };
         let ppp = ctx.pixels_per_point().max(1.0);
         let (x, y) = match deryxen_core::dock::primary_work_area() {
             Some(w) => (
                 w.right as f32 / ppp - W - 16.0,
-                w.bottom as f32 / ppp - H - 12.0,
+                w.bottom as f32 / ppp - height - 12.0,
             ),
             None => (64.0, 64.0),
         };
@@ -1302,7 +1307,7 @@ impl DeryxenApp {
             .with_decorations(false)
             .with_transparent(true)
             .with_resizable(false)
-            .with_inner_size([W, H])
+            .with_inner_size([W, height])
             .with_position([x, y])
             .with_taskbar(false)
             .with_active(false)
@@ -1494,8 +1499,8 @@ fn render_optimize_notice(
         .show(vctx, |ui| {
             let full = ui.max_rect();
             let toast = egui::Rect::from_min_size(
-                egui::Pos2::new(full.left() + 10.0 + slide, full.top() + 8.0),
-                egui::vec2(full.width() - 20.0, full.height() - 18.0),
+                egui::Pos2::new(full.left() + 8.0 + slide, full.top() + 7.0),
+                egui::vec2(full.width() - 16.0, full.height() - 14.0),
             );
             let painter = ui.painter().with_clip_rect(full);
             let body_resp = ui.interact(toast, ui.id().with("notice_body"), egui::Sense::click());
@@ -1503,7 +1508,7 @@ fn render_optimize_notice(
             // Shadow, body and edge.
             painter.rect_filled(
                 toast.translate(egui::vec2(0.0, 3.0)).expand(1.0),
-                CornerRadius::same(14),
+                CornerRadius::same(13),
                 fade_color(p.shadow, opacity),
             );
             painter.rect_filled(
@@ -1520,29 +1525,29 @@ fn render_optimize_notice(
 
             // App badge and name.
             let badge = egui::Rect::from_min_size(
-                egui::Pos2::new(toast.left() + 18.0, toast.top() + 16.0),
-                egui::Vec2::splat(22.0),
+                egui::Pos2::new(toast.left() + 13.0, toast.top() + 10.0),
+                egui::Vec2::splat(18.0),
             );
-            painter.rect_filled(badge, CornerRadius::same(6), fade_color(p.accent, opacity));
+            painter.rect_filled(badge, CornerRadius::same(5), fade_color(p.accent, opacity));
             painter.text(
                 badge.center() + egui::vec2(0.0, -0.5),
                 Align2::CENTER_CENTER,
                 "D",
-                theme::font_bold(13.5),
+                theme::font_bold(11.0),
                 fade_color(p.on_accent, opacity),
             );
             painter.text(
-                egui::Pos2::new(badge.right() + 9.0, badge.center().y),
+                egui::Pos2::new(badge.right() + 7.0, badge.center().y),
                 Align2::LEFT_CENTER,
                 "Deryxen",
-                theme::font_medium(14.0),
+                theme::font_medium(12.5),
                 fade_color(p.text_muted, opacity),
             );
 
             // Window controls: More (three dots) and Close (X).
-            let btn = 28.0_f32;
+            let btn = 24.0_f32;
             let close_rect = egui::Rect::from_min_size(
-                egui::Pos2::new(toast.right() - 10.0 - btn, toast.top() + 12.0),
+                egui::Pos2::new(toast.right() - 8.0 - btn, toast.top() + 7.0),
                 egui::Vec2::splat(btn),
             );
             let more_rect = close_rect.translate(egui::vec2(-(btn + 2.0), 0.0));
@@ -1561,32 +1566,32 @@ fn render_optimize_notice(
                 };
                 painter.rect_filled(
                     hover_rect,
-                    CornerRadius::same(7),
+                    CornerRadius::same(6),
                     fade_color(p.surface_hover, opacity),
                 );
             }
             let ctrl_color = fade_color(p.text_muted, opacity);
-            for dx in [-5.0_f32, 0.0, 5.0] {
-                painter.circle_filled(more_rect.center() + egui::vec2(dx, 0.0), 1.4, ctrl_color);
+            for dx in [-3.5_f32, 0.0, 3.5] {
+                painter.circle_filled(more_rect.center() + egui::vec2(dx, 0.0), 1.15, ctrl_color);
             }
             let cc = close_rect.center();
-            let arm = 5.0_f32;
+            let arm = 3.8_f32;
             painter.line_segment(
                 [cc + egui::vec2(-arm, -arm), cc + egui::vec2(arm, arm)],
-                Stroke::new(1.5_f32, ctrl_color),
+                Stroke::new(1.4_f32, ctrl_color),
             );
             painter.line_segment(
                 [cc + egui::vec2(-arm, arm), cc + egui::vec2(arm, -arm)],
-                Stroke::new(1.5_f32, ctrl_color),
+                Stroke::new(1.4_f32, ctrl_color),
             );
 
             // Headline.
             let headline_color = if notice.ok { p.text } else { p.danger };
             painter.text(
-                egui::Pos2::new(toast.left() + 18.0, toast.top() + 58.0),
+                egui::Pos2::new(toast.left() + 13.0, toast.top() + 42.0),
                 Align2::LEFT_CENTER,
                 notice.headline,
-                theme::font_semibold(23.0),
+                theme::font_semibold(18.5),
                 fade_color(headline_color, opacity),
             );
 
@@ -1594,26 +1599,31 @@ fn render_optimize_notice(
             let line1 = format!("Reason: {}", notice.reason);
             let line2 = format!("Physical memory: {}", format::bytes(notice.freed_bytes));
             painter.text(
-                egui::Pos2::new(toast.left() + 18.0, toast.top() + 94.0),
+                egui::Pos2::new(toast.left() + 13.0, toast.top() + 64.0),
                 Align2::LEFT_CENTER,
                 line1,
-                theme::font_regular(16.5),
+                theme::font_regular(13.0),
                 fade_color(p.text, opacity),
             );
             painter.text(
-                egui::Pos2::new(toast.left() + 18.0, toast.top() + 119.0),
+                egui::Pos2::new(toast.left() + 13.0, toast.top() + 81.0),
                 Align2::LEFT_CENTER,
                 line2,
-                theme::font_regular(16.5),
+                theme::font_regular(13.0),
                 fade_color(p.text, opacity),
             );
             if !notice.detail.is_empty() {
-                painter.text(
-                    egui::Pos2::new(toast.left() + 18.0, toast.top() + 142.0),
-                    Align2::LEFT_CENTER,
-                    &notice.detail,
-                    theme::font_regular(12.5),
-                    fade_color(p.text_muted, opacity),
+                let detail_color = fade_color(p.text_muted, opacity);
+                let galley = painter.layout(
+                    notice.detail.clone(),
+                    theme::font_regular(10.5),
+                    detail_color,
+                    toast.width() - 26.0,
+                );
+                painter.galley(
+                    egui::Pos2::new(toast.left() + 13.0, toast.top() + 90.0),
+                    galley,
+                    detail_color,
                 );
             }
 
