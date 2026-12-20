@@ -223,10 +223,10 @@ fn launch_exe(exe: &Path, extra_args: &str) -> Result<(), String> {
             SW_SHOWNORMAL,
         )
     };
-    if result as isize > 32 {
+    if result > 32 {
         Ok(())
     } else {
-        Err(format!("Windows returned code {}.", result as isize))
+        Err(format!("Windows returned code {}.", result))
     }
 }
 
@@ -509,8 +509,8 @@ fn http_stream(
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| "Deryxen only downloads updates over HTTPS.".to_string())?;
-    let (host, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
+    let (host, path) = match rest.split_once('/') {
+        Some((h, _)) => (h, &rest[h.len()..]),
         None => (rest, "/"),
     };
     if host.is_empty() || host.contains('\\') || host.contains(' ') {

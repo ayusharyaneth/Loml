@@ -94,7 +94,7 @@ mod imp {
                 CloseHandle(handle);
             }
         }
-        result.sort_by(|a, b| b.working_set_bytes.cmp(&a.working_set_bytes));
+        result.sort_by_key(|a| std::cmp::Reverse(a.working_set_bytes));
         result.truncate(limit);
         result
     }

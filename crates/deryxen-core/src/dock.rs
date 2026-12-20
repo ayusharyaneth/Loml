@@ -323,7 +323,7 @@ mod imp {
         }
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         // Skip tool windows and no-activate overlays.
-        if ex_style & (WS_EX_TOOLWINDOW as u32 | WS_EX_NOACTIVATE as u32) != 0 {
+        if ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) != 0 {
             return 1;
         }
         let title = window_title(hwnd);
@@ -411,12 +411,12 @@ mod imp {
                 1, // SW_SHOWNORMAL
             )
         };
-        if result as isize > 32 {
+        if result > 32 {
             Ok(())
         } else {
             Err(format!(
                 "Windows could not open \"{expanded}\" (ShellExecute result {}).",
-                result as isize
+                result
             ))
         }
     }
