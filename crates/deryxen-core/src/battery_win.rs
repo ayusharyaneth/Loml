@@ -203,7 +203,8 @@ mod imp {
         if module.is_null() {
             return -1;
         }
-        let Some(proc) = GetProcAddress(module, c"CallNtPowerInformation".as_ptr()) else {
+        let Some(proc) = GetProcAddress(module, c"CallNtPowerInformation".as_ptr() as *const u8)
+        else {
             return -1;
         };
         let func: unsafe extern "system" fn(i32, *const c_void, u32, *mut c_void, u32) -> i32 =

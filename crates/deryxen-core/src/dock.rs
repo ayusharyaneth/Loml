@@ -411,12 +411,12 @@ mod imp {
                 1, // SW_SHOWNORMAL
             )
         };
-        if result > 32 {
+        if result as isize > 32 {
             Ok(())
         } else {
             Err(format!(
                 "Windows could not open \"{expanded}\" (ShellExecute result {}).",
-                result
+                result as isize
             ))
         }
     }
