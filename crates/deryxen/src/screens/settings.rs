@@ -1,42 +1,477 @@
-//! Settings screen: theme, startup, hotkey, battery history, data and about.
+//! Settings screen: appearance, startup, global hotkey recorder, battery history and data.
 
-use super::{page_header, text_edit};
-use crate::app::{DeryxenApp, Screen};
+use super::page_header;
+use crate::app::{DeryxenApp, SettingsSection};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
-use deryxen_core::settings::parse_hotkey;
+use deryxen_core::settings::{hotkey_from_key, parse_hotkey, HotkeySpec, DEFAULT_HOTKEY};
 use deryxen_core::startup::apply_autostart;
-use eframe::egui::{self, Align, Layout, Ui};
+use eframe::egui::{self, Align, CornerRadius, Frame, Layout, Margin, Pos2, Stroke, Ui, Vec2};
+use std::time::Duration;
+
+// ---------------------------------------------------------------------------
+// Layout helpers
+// ---------------------------------------------------------------------------
+
+/// One settings row: title and description on the left, one control on the right.
+fn setting_row(
+    ui: &mut Ui,
+    title: &str,
+    description: &str,
+    control_w: f32,
+    p: &Palette,
+    add_control: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 20.0;
+        let text_w = (ui.available_width() - control_w - 20.0).max(180.0);
+        ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(text_w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            widgets::label(ui, title, font_medium(14.0), p.text);
+            if !description.is_empty() {
+                widgets::label(ui, description, font_regular(12.5), p.text_muted);
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            add_control(ui);
+        });
+    });
+}
+
+/// Toggle row with the standard right-aligned switch. Returns true when toggled.
+fn setting_toggle(ui: &mut Ui, title: &str, description: &str, on: &mut bool, p: &Palette) -> bool {
+    let mut changed = false;
+    setting_row(ui, title, description, 42.0, p, |ui| {
+        changed = widgets::toggle(ui, on, p).changed();
+    });
+    changed
+}
+
+/// Right-aligned mono value with a fixed width so sliders do not jump.
+fn value_text(ui: &mut Ui, text: String, p: &Palette) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(58.0, 22.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            widgets::label(ui, text, font_mono_medium(12.5), p.text);
+        },
+    );
+}
+
+/// A card with a section title and body. Returns the card rectangle.
+fn card(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: &str,
+    p: &Palette,
+    body: impl FnOnce(&mut Ui),
+) -> egui::Rect {
+    widgets::card_frame(p)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::card_title(ui, title, Some(subtitle), p);
+            ui.add_space(14.0);
+            body(ui);
+        })
+        .response
+        .rect
+}
+
+// ---------------------------------------------------------------------------
+// Shortcut recorder parts
+// ---------------------------------------------------------------------------
+
+/// Display text for a key name.
+fn key_text(key: &str) -> &str {
+    match key {
+        "Comma" => ",",
+        "Period" => ".",
+        "Slash" => "/",
+        "Semicolon" => ";",
+        "Quote" => "'",
+        "OpenBracket" => "[",
+        "CloseBracket" => "]",
+        "Backslash" => "\\",
+        "Minus" => "-",
+        "Equals" => "=",
+        "Backtick" => "`",
+        other => other,
+    }
+}
+
+fn spec_keys(spec: &HotkeySpec) -> Vec<String> {
+    let mut keys = Vec::new();
+    if spec.ctrl {
+        keys.push("Ctrl".to_string());
+    }
+    if spec.alt {
+        keys.push("Alt".to_string());
+    }
+    if spec.shift {
+        keys.push("Shift".to_string());
+    }
+    if spec.win {
+        keys.push("Win".to_string());
+    }
+    keys.push(key_text(&spec.key).to_string());
+    keys
+}
+
+fn keycap(ui: &mut Ui, text: &str, p: &Palette, highlight: bool) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font_medium(13.5), p.text);
+    let width = (galley.size().x + 20.0).max(34.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 31.0), egui::Sense::hover());
+    let fill = if highlight { p.accent_soft } else { p.surface };
+    let edge = if highlight { p.accent } else { p.border_strong };
+    let painter = ui.painter();
+    // Lower lip gives the key cap a small press edge.
+    let lip = egui::Rect::from_min_size(
+        rect.min + egui::vec2(0.0, 2.0),
+        Vec2::new(rect.width(), rect.height() - 2.0),
+    );
+    painter.rect_filled(lip, CornerRadius::same(7), p.border);
+    let face = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height() - 2.0));
+    painter.rect_filled(face, CornerRadius::same(7), fill);
+    painter.rect_stroke(
+        face,
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, edge),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        Pos2::new(
+            face.center().x - galley.size().x / 2.0,
+            face.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        p.text,
+    );
+}
+
+fn shortcut_chips(ui: &mut Ui, keys: &[String], p: &Palette, highlight: bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (i, key) in keys.iter().enumerate() {
+            if i > 0 {
+                widgets::label(ui, "+", font_regular(13.0), p.text_faint);
+            }
+            keycap(ui, key, p, highlight);
+        }
+    });
+}
+
+/// Map an egui key to the key name used by `deryxen-core`.
+fn egui_key_name(key: egui::Key) -> Option<&'static str> {
+    use egui::Key;
+    Some(match key {
+        Key::A => "A",
+        Key::B => "B",
+        Key::C => "C",
+        Key::D => "D",
+        Key::E => "E",
+        Key::F => "F",
+        Key::G => "G",
+        Key::H => "H",
+        Key::I => "I",
+        Key::J => "J",
+        Key::K => "K",
+        Key::L => "L",
+        Key::M => "M",
+        Key::N => "N",
+        Key::O => "O",
+        Key::P => "P",
+        Key::Q => "Q",
+        Key::R => "R",
+        Key::S => "S",
+        Key::T => "T",
+        Key::U => "U",
+        Key::V => "V",
+        Key::W => "W",
+        Key::X => "X",
+        Key::Y => "Y",
+        Key::Z => "Z",
+        Key::Num0 => "0",
+        Key::Num1 => "1",
+        Key::Num2 => "2",
+        Key::Num3 => "3",
+        Key::Num4 => "4",
+        Key::Num5 => "5",
+        Key::Num6 => "6",
+        Key::Num7 => "7",
+        Key::Num8 => "8",
+        Key::Num9 => "9",
+        Key::F1 => "F1",
+        Key::F2 => "F2",
+        Key::F3 => "F3",
+        Key::F4 => "F4",
+        Key::F5 => "F5",
+        Key::F6 => "F6",
+        Key::F7 => "F7",
+        Key::F8 => "F8",
+        Key::F9 => "F9",
+        Key::F10 => "F10",
+        Key::F11 => "F11",
+        Key::F12 => "F12",
+        Key::F13 => "F13",
+        Key::F14 => "F14",
+        Key::F15 => "F15",
+        Key::F16 => "F16",
+        Key::F17 => "F17",
+        Key::F18 => "F18",
+        Key::F19 => "F19",
+        Key::F20 => "F20",
+        Key::F21 => "F21",
+        Key::F22 => "F22",
+        Key::F23 => "F23",
+        Key::F24 => "F24",
+        Key::Space => "Space",
+        Key::Tab => "Tab",
+        Key::Enter => "Enter",
+        Key::Insert => "Insert",
+        Key::Delete => "Delete",
+        Key::Home => "Home",
+        Key::End => "End",
+        Key::PageUp => "PageUp",
+        Key::PageDown => "PageDown",
+        Key::ArrowUp => "Up",
+        Key::ArrowDown => "Down",
+        Key::ArrowLeft => "Left",
+        Key::ArrowRight => "Right",
+        Key::Comma => "Comma",
+        Key::Period => "Period",
+        Key::Slash => "Slash",
+        Key::Semicolon => "Semicolon",
+        Key::Quote => "Quote",
+        Key::OpenBracket => "OpenBracket",
+        Key::CloseBracket => "CloseBracket",
+        Key::Backslash => "Backslash",
+        Key::Minus => "Minus",
+        Key::Equals => "Equals",
+        Key::Backtick => "Backtick",
+        _ => return None,
+    })
+}
 
 impl DeryxenApp {
-    fn apply_hotkey(&mut self) {
-        let Some(spec) = parse_hotkey(&self.hotkey_input) else {
-            self.hotkey_error =
-                Some("Use at least one modifier and one key, for example Ctrl+Alt+M.".to_string());
+    /// Validate, register and persist a new global hotkey. On failure the old
+    /// shortcut stays active and the error stays on screen.
+    fn apply_hotkey_spec(&mut self, spec: HotkeySpec) {
+        if let Err(err) = deryxen_core::settings::validate_hotkey(&spec) {
+            self.hotkey_error = Some(err);
             return;
-        };
-        let normalized = spec.normalized();
+        }
+        let display = spec.display();
         #[cfg(windows)]
         {
-            match crate::platform::register_hotkey(&spec) {
-                Ok(state) => {
-                    self.hotkey_state = Some(state);
-                }
-                Err(err) => {
-                    self.hotkey_error = Some(err);
-                    return;
+            if let Err(err) = crate::platform::replace_hotkey(&mut self.hotkey_state, &spec) {
+                self.hotkey_error = Some(err);
+                return;
+            }
+        }
+        self.settings.hotkey = spec.normalized();
+        self.hotkey_error = None;
+        self.hotkey_pending = None;
+        self.hotkey_recording = false;
+        self.hotkey_capture_hint = None;
+        self.save_settings();
+        #[cfg(windows)]
+        let note = format!("Global hotkey set to {display}.");
+        #[cfg(not(windows))]
+        let note = format!("Hotkey {display} saved. Global hotkeys work in the Windows build.");
+        self.toast(note, Tone::Success);
+    }
+
+    /// The shortcut recorder: listening state, captured key caps, Apply/Cancel/Reset.
+    fn hotkey_recorder_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        // Capture keys while listening. Escape cancels; modifier-only presses are ignored.
+        if self.hotkey_recording {
+            let events = ui.input(|i| i.events.clone());
+            for event in events {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                {
+                    if key == egui::Key::Escape {
+                        self.hotkey_recording = false;
+                        self.hotkey_pending = None;
+                        self.hotkey_capture_hint = None;
+                        break;
+                    }
+                    let Some(name) = egui_key_name(key) else {
+                        continue;
+                    };
+                    let win = modifiers.mac_cmd;
+                    match hotkey_from_key(name, modifiers.ctrl, modifiers.alt, modifiers.shift, win)
+                    {
+                        Ok(spec) => {
+                            self.hotkey_recording = false;
+                            self.hotkey_capture_hint = None;
+                            self.hotkey_error = None;
+                            self.hotkey_pending = Some(spec);
+                            break;
+                        }
+                        Err(msg) => {
+                            self.hotkey_capture_hint = Some(msg);
+                        }
+                    }
                 }
             }
         }
-        self.settings.hotkey = normalized.clone();
-        self.hotkey_input = normalized.clone();
-        self.hotkey_error = None;
-        self.save_settings();
-        #[cfg(windows)]
-        let note = format!("Global hotkey set to {normalized}.");
-        #[cfg(not(windows))]
-        let note = format!("Hotkey {normalized} saved. Global hotkeys work in the Windows build.");
-        self.toast(note, Tone::Success);
+
+        let recording = self.hotkey_recording;
+        let has_pending = self.hotkey_pending.is_some();
+        let is_default = self.settings.hotkey == DEFAULT_HOTKEY;
+        let active_text = parse_hotkey(&self.settings.hotkey)
+            .map(|s| s.display())
+            .unwrap_or_else(|| self.settings.hotkey.clone());
+
+        let mut start_record = false;
+        let mut cancel = false;
+        let mut apply = false;
+        let mut reset = false;
+
+        let fill = if recording {
+            p.accent_soft
+        } else {
+            p.surface_alt
+        };
+        let edge = if recording { p.accent } else { p.border };
+        let stroke_w = if recording { 1.5_f32 } else { 1.0_f32 };
+
+        Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(stroke_w, edge))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.set_min_height(38.0);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if recording {
+                        // Pulsing dot shows that recording is active.
+                        let t = ui.input(|i| i.time) as f32;
+                        let pulse = 0.5 + 0.5 * (t * 4.5).sin().abs();
+                        let (dot, _) =
+                            ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                        ui.painter().circle_filled(
+                            dot.center(),
+                            4.0,
+                            alpha(p.accent, (pulse * 210.0) as u8),
+                        );
+                        ui.ctx().request_repaint_after(Duration::from_millis(60));
+                        widgets::label(
+                            ui,
+                            "Press your desired shortcut…",
+                            font_medium(14.5),
+                            p.text,
+                        );
+                    } else if let Some(spec) = &self.hotkey_pending {
+                        shortcut_chips(ui, &spec_keys(spec), p, true);
+                    } else {
+                        let keys = parse_hotkey(&self.settings.hotkey)
+                            .map(|s| spec_keys(&s))
+                            .unwrap_or_else(|| vec![active_text.clone()]);
+                        shortcut_chips(ui, &keys, p, false);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if recording {
+                            if widgets::button(ui, "Cancel", BtnKind::Secondary, p, true).clicked()
+                            {
+                                cancel = true;
+                            }
+                        } else if has_pending {
+                            if widgets::button(ui, "Apply", BtnKind::Primary, p, true).clicked() {
+                                apply = true;
+                            }
+                            if widgets::button(ui, "Cancel", BtnKind::Secondary, p, true).clicked()
+                            {
+                                cancel = true;
+                            }
+                        } else {
+                            if widgets::button_ex(
+                                ui,
+                                "Edit shortcut",
+                                Some(Icon::Settings),
+                                BtnKind::Secondary,
+                                p,
+                                true,
+                                0.0,
+                            )
+                            .clicked()
+                            {
+                                start_record = true;
+                            }
+                            if !is_default
+                                && widgets::button(ui, "Reset to default", BtnKind::Ghost, p, true)
+                                    .clicked()
+                            {
+                                reset = true;
+                            }
+                        }
+                    });
+                });
+            });
+
+        if cancel {
+            self.hotkey_recording = false;
+            self.hotkey_pending = None;
+            self.hotkey_capture_hint = None;
+            self.hotkey_error = None;
+        }
+        if start_record {
+            self.hotkey_recording = true;
+            self.hotkey_pending = None;
+            self.hotkey_capture_hint = None;
+            self.hotkey_error = None;
+        }
+        if reset {
+            if let Some(spec) = parse_hotkey(DEFAULT_HOTKEY) {
+                self.apply_hotkey_spec(spec);
+            }
+        }
+        if apply {
+            if let Some(spec) = self.hotkey_pending.clone() {
+                self.apply_hotkey_spec(spec);
+            }
+        }
+
+        ui.add_space(8.0);
+        if let Some(err) = self.hotkey_error.clone() {
+            widgets::icon_label(ui, Icon::Info, &err, p.warning, font_regular(12.5));
+        } else if self.hotkey_recording {
+            let (text, color) = match &self.hotkey_capture_hint {
+                Some(hint) => (hint.clone(), p.warning),
+                None => (
+                    "Hold Ctrl, Alt, Shift or Win and press a key. Press Esc to cancel."
+                        .to_string(),
+                    p.text_muted,
+                ),
+            };
+            widgets::label(ui, text, font_regular(12.5), color);
+        } else if self.hotkey_pending.is_some() {
+            widgets::label(
+                ui,
+                "Click Apply to make this the active shortcut. Esc or Cancel keeps the current one.",
+                font_regular(12.5),
+                p.text_muted,
+            );
+        } else {
+            widgets::label(
+                ui,
+                format!(
+                    "Active shortcut: {active_text}. It works while Deryxen runs in the background."
+                ),
+                font_regular(12.5),
+                p.text_muted,
+            );
+        }
     }
 
     pub(crate) fn settings_screen_ui(&mut self, ui: &mut Ui) {
@@ -44,331 +479,403 @@ impl DeryxenApp {
         let settings_path = self.paths.settings_file.display().to_string();
         let db_path = self.paths.database_file.display().to_string();
         let data_dir = self.paths.data_dir.display().to_string();
+        let jump_target = self.settings_jump.take();
 
-        page_header(ui, "Settings", Screen::Settings.subtitle(), &p, |ui| {
-            if widgets::button_ex(
-                ui,
-                "Open data folder",
-                Some(Icon::Folder),
-                BtnKind::Secondary,
-                &p,
-                true,
-                0.0,
-            )
-            .clicked()
-            {
-                self.open_data_folder();
+        page_header(
+            ui,
+            "Settings",
+            "Appearance, startup, hotkey, battery history and local data. Changes save as you make them.",
+            &p,
+            |_ui| {},
+        );
+        ui.add_space(12.0);
+
+        // Section index: jumps to a section.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            for (section, label) in SettingsSection::ALL {
+                if widgets::button(ui, label, BtnKind::Ghost, &p, true).clicked() {
+                    self.settings_jump = Some(section);
+                }
             }
         });
-        ui.add_space(14.0);
-
+        ui.add_space(10.0);
         // ------------------------------------------------------------
         // Appearance
         // ------------------------------------------------------------
-        widgets::card_frame(&p).show(ui, |ui| {
-            widgets::card_title(
-                ui,
-                "Appearance",
-                Some("Both themes use the same layout and colors are checked for text contrast."),
-                &p,
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    widgets::label(ui, "Theme", font_medium(14.0), p.text);
-                    widgets::label(
+        let jump = jump_target == Some(SettingsSection::Appearance);
+        let mut theme = self.settings.theme;
+        let mut theme_changed = false;
+        let section_rect = card(
+            ui,
+            "Appearance",
+            "How Deryxen looks on this PC.",
+            &p,
+            |ui| {
+                setting_row(
+                    ui,
+                    "Theme",
+                    "Follow Windows uses your Apps use light theme setting.",
+                    300.0,
+                    &p,
+                    |ui| {
+                        theme_changed = widgets::segmented(
+                            ui,
+                            &[
+                                (ThemeMode::Dark, "Dark"),
+                                (ThemeMode::Light, "Light"),
+                                (ThemeMode::System, "Follow Windows"),
+                            ],
+                            &mut theme,
+                            &p,
+                        );
+                    },
+                );
+            },
+        );
+        if jump {
+            scroll_to_card(ui, section_rect);
+        }
+        if theme_changed {
+            self.settings.theme = theme;
+            self.apply_theme(ui.ctx());
+            self.save_settings();
+        }
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Startup & window
+        // ------------------------------------------------------------
+        let jump = jump_target == Some(SettingsSection::Startup);
+        let section_rect = card(
+            ui,
+            "Startup & window",
+            "How Deryxen starts and behaves when you close its window.",
+            &p,
+            |ui| {
+                let mut run_at_startup = self.settings.run_at_startup;
+                if setting_toggle(
                         ui,
-                        "\"Follow Windows\" reads your Apps use light theme setting.",
+                        "Run at Windows sign-in",
+                        "Creates a Task Scheduler logon task named Deryxen for your account, with the highest run level. It starts minimized at sign-in without a UAC prompt.",
+                        &mut run_at_startup,
+                        &p,
+                    ) {
+                        let result = match std::env::current_exe() {
+                            Ok(exe) => apply_autostart(run_at_startup, &exe),
+                            Err(err) => Err(format!(
+                                "Deryxen could not find its own executable ({err})."
+                            )),
+                        };
+                        match result {
+                            Ok(()) => {
+                                self.settings.run_at_startup = run_at_startup;
+                                self.save_settings();
+                                self.toast(
+                                    if run_at_startup {
+                                        "Deryxen will start at Windows sign-in."
+                                    } else {
+                                        "Deryxen will not start at Windows sign-in."
+                                    },
+                                    Tone::Success,
+                                );
+                            }
+                            Err(err) => self.toast(err, Tone::Warning),
+                        }
+                    }
+
+                ui.add_space(14.0);
+                let mut start_minimized = self.settings.start_minimized;
+                if setting_toggle(
+                        ui,
+                        "Start minimized to the notification area",
+                        "Deryxen starts in the tray and the dock still appears. Open the window from the tray menu.",
+                        &mut start_minimized,
+                        &p,
+                    ) {
+                        self.settings.start_minimized = start_minimized;
+                        self.save_settings();
+                    }
+
+                ui.add_space(14.0);
+                let mut close_to_tray = self.settings.close_to_tray;
+                if setting_toggle(
+                        ui,
+                        "Close to the notification area",
+                        "The X button hides the window. Use Quit Deryxen in the tray menu to exit fully.",
+                        &mut close_to_tray,
+                        &p,
+                    ) {
+                        self.settings.close_to_tray = close_to_tray;
+                        self.save_settings();
+                    }
+
+                ui.add_space(14.0);
+                let mut always_on_top = self.settings.always_on_top;
+                if setting_toggle(
+                    ui,
+                    "Keep the main window on top",
+                    "Pins the Deryxen window above normal windows.",
+                    &mut always_on_top,
+                    &p,
+                ) {
+                    self.settings.always_on_top = always_on_top;
+                    self.save_settings();
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::WindowLevel(if always_on_top {
+                            egui::WindowLevel::AlwaysOnTop
+                        } else {
+                            egui::WindowLevel::Normal
+                        }));
+                }
+            },
+        );
+        if jump {
+            scroll_to_card(ui, section_rect);
+        }
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Global hotkey
+        // ------------------------------------------------------------
+        let jump = jump_target == Some(SettingsSection::Hotkey);
+        let section_rect = card(
+                ui,
+                "Global hotkey",
+                "Starts Optimize Memory from any app, even when Deryxen is hidden in the notification area.",
+                &p,
+                |ui| {
+                    self.hotkey_recorder_ui(ui, &p);
+                },
+            );
+        if jump {
+            scroll_to_card(ui, section_rect);
+        }
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Battery & history
+        // ------------------------------------------------------------
+        let jump = jump_target == Some(SettingsSection::Battery);
+        let mut changed = false;
+        let section_rect = card(
+                ui,
+                "Battery & history",
+                "History lives in a local SQLite file. Deryxen only stores samples that it reads from Windows.",
+                &p,
+                |ui| {
+                    let mut record = self.settings.battery.monitor;
+                    if setting_toggle(
+                        ui,
+                        "Record battery history",
+                        "Stores one sample at each sample interval while Deryxen runs and a battery is present. When off, no new samples are added.",
+                        &mut record,
+                        &p,
+                    ) {
+                        self.settings.battery.monitor = record;
+                        changed = true;
+                        self.toast(
+                            if record {
+                                "Battery history recording is on."
+                            } else {
+                                "Battery history recording is paused."
+                            },
+                            Tone::Info,
+                        );
+                    }
+
+                    ui.add_space(14.0);
+                    let poll = self.settings.battery.poll_seconds;
+                    setting_row(
+                        ui,
+                        "Live status refresh",
+                        "How often live battery values update.",
+                        250.0,
+                        &p,
+                        |ui| {
+                            value_text(ui, format!("{poll} s"), &p);
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut self.settings.battery.poll_seconds, 2..=30)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        },
+                    );
+
+                    ui.add_space(14.0);
+                    let sample = self.settings.battery.sample_seconds;
+                    setting_row(
+                        ui,
+                        "History sample interval",
+                        "How often a history sample is stored while recording is on.",
+                        250.0,
+                        &p,
+                        |ui| {
+                            value_text(ui, format!("{sample} s"), &p);
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut self.settings.battery.sample_seconds,
+                                        15..=300,
+                                    )
+                                    .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        },
+                    );
+
+                    ui.add_space(14.0);
+                    let days = self.settings.battery.retention_days;
+                    setting_row(
+                        ui,
+                        "Keep history for",
+                        "Older samples are removed automatically. The database is kept when you uninstall.",
+                        250.0,
+                        &p,
+                        |ui| {
+                            value_text(ui, format!("{days} days"), &p);
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut self.settings.battery.retention_days,
+                                        30..=1095,
+                                    )
+                                    .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        },
+                    );
+
+                    ui.add_space(14.0);
+                    let mut low_alerts = self.settings.battery.low_battery_notifications;
+                    if setting_toggle(
+                        ui,
+                        "Low battery alerts",
+                        "Shows an in-app warning when the battery drops to the threshold while discharging.",
+                        &mut low_alerts,
+                        &p,
+                    ) {
+                        self.settings.battery.low_battery_notifications = low_alerts;
+                        changed = true;
+                    }
+                    if self.settings.battery.low_battery_notifications {
+                        ui.add_space(14.0);
+                        let percent = self.settings.battery.low_battery_percent;
+                        setting_row(
+                            ui,
+                            "Alert at or below",
+                            "The warning appears once each time the level drops to this value.",
+                            250.0,
+                            &p,
+                            |ui| {
+                                value_text(ui, format!("{percent}%"), &p);
+                                if ui
+                                    .add(
+                                        egui::Slider::new(
+                                            &mut self.settings.battery.low_battery_percent,
+                                            5..=50,
+                                        )
+                                        .show_value(false),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            },
+                        );
+                    }
+                },
+            );
+        if jump {
+            scroll_to_card(ui, section_rect);
+        }
+        if changed {
+            self.save_settings();
+            self.refresh_history();
+        }
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Data & about
+        // ------------------------------------------------------------
+        let jump = jump_target == Some(SettingsSection::Data);
+        let section_rect = card(
+            ui,
+            "Data & about",
+            "Everything stays on this PC. Deryxen sends no telemetry.",
+            &p,
+            |ui| {
+                widgets::kv_row(ui, "Settings file", &settings_path, &p);
+                ui.add_space(8.0);
+                widgets::kv_row(ui, "History database", &db_path, &p);
+                ui.add_space(8.0);
+                widgets::kv_row(ui, "Data folder", &data_dir, &p);
+                ui.add_space(8.0);
+                widgets::kv_row(ui, "Version", deryxen_core::VERSION, &p);
+                ui.add_space(8.0);
+                widgets::kv_row(ui, "License", "MIT", &p);
+                ui.add_space(8.0);
+                widgets::kv_row(
+                    ui,
+                    "Build target",
+                    if cfg!(target_arch = "aarch64") {
+                        "Windows 11 ARM64 (native)"
+                    } else {
+                        "Windows 11 x64 (native)"
+                    },
+                    &p,
+                );
+                ui.add_space(14.0);
+                widgets::label(
+                        ui,
+                        "Memory cleaning uses NtSetSystemInformation, SetSystemFileCacheSize and EmptyWorkingSet. Battery data comes from GetSystemPowerStatus, CallNtPowerInformation, the battery device interface and, when needed, Win32_Battery through WMI.",
                         font_regular(12.0),
                         p.text_muted,
                     );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut theme = self.settings.theme;
-                    let changed = widgets::segmented(
-                        ui,
-                        &[
-                            (ThemeMode::Dark, "Dark"),
-                            (ThemeMode::Light, "Light"),
-                            (ThemeMode::System, "Follow Windows"),
-                        ],
-                        &mut theme,
-                        &p,
-                    );
-                    if changed {
-                        self.settings.theme = theme;
-                        self.apply_theme(ui.ctx());
-                        self.save_settings();
-                    }
-                });
-            });
-        });
-
-        ui.add_space(14.0);
-
-        // ------------------------------------------------------------
-        // Startup and window
-        // ------------------------------------------------------------
-        widgets::card_frame(&p).show(ui, |ui| {
-            widgets::card_title(ui, "Startup & window", Some("How Deryxen starts and behaves when you close its window."), &p);
-            ui.add_space(6.0);
-
-            let mut run_at_startup = self.settings.run_at_startup;
-            if widgets::toggle_row(
-                ui,
-                "Run at Windows sign-in",
-                "Creates a Task Scheduler logon task named Deryxen for your account, with the highest run level. It starts minimized at sign-in without a UAC prompt.",
-                &mut run_at_startup,
-                &p,
-            ) {
-                let result = match std::env::current_exe() {
-                    Ok(exe) => apply_autostart(run_at_startup, &exe),
-                    Err(err) => Err(format!("Deryxen could not find its own executable ({err}).")),
-                };
-                match result {
-                    Ok(()) => {
-                        self.settings.run_at_startup = run_at_startup;
-                        self.save_settings();
-                        self.toast(
-                            if run_at_startup {
-                                "Deryxen will start at Windows sign-in."
-                            } else {
-                                "Deryxen will not start at Windows sign-in."
-                            },
-                            Tone::Success,
-                        );
-                    }
-                    Err(err) => self.toast(err, Tone::Warning),
-                }
-            }
-
-            let mut start_minimized = self.settings.start_minimized;
-            if widgets::toggle_row(
-                ui,
-                "Start minimized to the notification area",
-                "Deryxen starts in the tray and the dock still appears. Open the window from the tray menu.",
-                &mut start_minimized,
-                &p,
-            ) {
-                self.settings.start_minimized = start_minimized;
-                self.save_settings();
-            }
-
-            let mut close_to_tray = self.settings.close_to_tray;
-            if widgets::toggle_row(
-                ui,
-                "Close to the notification area",
-                "The X button hides the window. Use Quit Deryxen in the tray menu to exit fully.",
-                &mut close_to_tray,
-                &p,
-            ) {
-                self.settings.close_to_tray = close_to_tray;
-                self.save_settings();
-            }
-
-            let mut always_on_top = self.settings.always_on_top;
-            if widgets::toggle_row(
-                ui,
-                "Keep the main window on top",
-                "Pins the Deryxen window above normal windows.",
-                &mut always_on_top,
-                &p,
-            ) {
-                self.settings.always_on_top = always_on_top;
-                self.save_settings();
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(if always_on_top {
-                    egui::WindowLevel::AlwaysOnTop
-                } else {
-                    egui::WindowLevel::Normal
-                }));
-            }
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(8.0);
-            widgets::label(ui, "Global hotkey", font_medium(14.0), p.text);
-            widgets::label(
-                ui,
-                "Starts an optimization from any app. Default: Ctrl+Alt+M.",
-                font_regular(12.0),
-                p.text_muted,
-            );
-            ui.add_space(4.0);
-            let mut apply = false;
-            let mut clear_error = false;
-            ui.horizontal(|ui| {
-                let resp = text_edit(ui, &mut self.hotkey_input, "Ctrl+Alt+M", 190.0);
-                if resp.changed() {
-                    clear_error = true;
-                }
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if widgets::button(ui, "Apply hotkey", BtnKind::Secondary, &p, true).clicked() || enter {
-                    apply = true;
-                }
-            });
-            if clear_error && self.hotkey_error.is_some() {
-                self.hotkey_error = None;
-            }
-            if apply {
-                self.apply_hotkey();
-            }
-            if let Some(err) = &self.hotkey_error {
-                ui.add_space(3.0);
-                widgets::label(ui, err.clone(), font_regular(12.0), p.warning);
-            } else {
-                ui.add_space(3.0);
+                ui.add_space(4.0);
                 widgets::label(
+                        ui,
+                        "Battery history begins with the first real sample. Missing readings are stored and shown as Unavailable, never as zero.",
+                        font_regular(12.0),
+                        p.text_faint,
+                    );
+                ui.add_space(14.0);
+                if widgets::button_ex(
                     ui,
-                    format!("Active hotkey: {}", self.settings.hotkey),
-                    font_mono(11.5),
-                    p.text_faint,
-                );
-            }
-        });
-
-        ui.add_space(14.0);
-
-        // ------------------------------------------------------------
-        // Battery and history
-        // ------------------------------------------------------------
-        widgets::card_frame(&p).show(ui, |ui| {
-            widgets::card_title(ui, "Battery & history", Some("History lives in a local SQLite file. Deryxen only stores samples that it reads from Windows."), &p);
-            ui.add_space(6.0);
-            let mut changed = false;
-
-            let mut record = self.settings.battery.monitor;
-            if widgets::toggle_row(
-                ui,
-                "Record battery history",
-                "Stores one sample at each sample interval while Deryxen runs and a battery is present. When off, no new samples are added.",
-                &mut record,
-                &p,
-            ) {
-                self.settings.battery.monitor = record;
-                changed = true;
-                self.toast(
-                    if record {
-                        "Battery history recording is on."
-                    } else {
-                        "Battery history recording is paused."
-                    },
-                    Tone::Info,
-                );
-            }
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                widgets::label(ui, "Live status refresh", font_medium(13.5), p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::label(ui, format!("{} s", self.settings.battery.poll_seconds), font_mono_medium(12.5), p.text);
-                    if ui.add(egui::Slider::new(&mut self.settings.battery.poll_seconds, 2..=30).show_value(false)).changed() {
-                        changed = true;
-                    }
-                });
-            });
-            ui.horizontal(|ui| {
-                widgets::label(ui, "History sample interval", font_medium(13.5), p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::label(ui, format!("{} s", self.settings.battery.sample_seconds), font_mono_medium(12.5), p.text);
-                    if ui.add(egui::Slider::new(&mut self.settings.battery.sample_seconds, 15..=300).show_value(false)).changed() {
-                        changed = true;
-                    }
-                });
-            });
-            ui.horizontal(|ui| {
-                widgets::label(ui, "Keep history for", font_medium(13.5), p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::label(ui, format!("{} days", self.settings.battery.retention_days), font_mono_medium(12.5), p.text);
-                    if ui.add(egui::Slider::new(&mut self.settings.battery.retention_days, 30..=1095).show_value(false)).changed() {
-                        changed = true;
-                    }
-                });
-            });
-            widgets::label(
-                ui,
-                "Older samples are removed automatically. The database is kept when you uninstall.",
-                font_regular(11.5),
-                p.text_faint,
-            );
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            let mut low_alerts = self.settings.battery.low_battery_notifications;
-            if widgets::toggle_row(
-                ui,
-                "Low battery alerts",
-                "Shows an in-app warning when the battery drops to the threshold while discharging.",
-                &mut low_alerts,
-                &p,
-            ) {
-                self.settings.battery.low_battery_notifications = low_alerts;
-                changed = true;
-            }
-            if self.settings.battery.low_battery_notifications {
-                ui.horizontal(|ui| {
-                    widgets::label(ui, "Alert at or below", font_medium(13.5), p.text);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        widgets::label(ui, format!("{}%", self.settings.battery.low_battery_percent), font_mono_medium(12.5), p.text);
-                        if ui.add(egui::Slider::new(&mut self.settings.battery.low_battery_percent, 5..=50).show_value(false)).changed() {
-                            changed = true;
-                        }
-                    });
-                });
-            }
-
-            if changed {
-                self.save_settings();
-                self.refresh_history();
-            }
-        });
-
-        ui.add_space(14.0);
-
-        // ------------------------------------------------------------
-        // Data and about
-        // ------------------------------------------------------------
-        widgets::card_frame(&p).show(ui, |ui| {
-            widgets::card_title(ui, "Data & about", Some("Everything stays on this PC. Deryxen sends no telemetry."), &p);
-            ui.add_space(8.0);
-            widgets::kv_row(ui, "Settings file", &settings_path, &p);
-            widgets::kv_row(ui, "History database", &db_path, &p);
-            widgets::kv_row(ui, "Data folder", &data_dir, &p);
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(4.0);
-            widgets::kv_row(ui, "Version", deryxen_core::VERSION, &p);
-            widgets::kv_row(ui, "License", "MIT", &p);
-            widgets::kv_row(
-                ui,
-                "Build target",
-                if cfg!(target_arch = "aarch64") {
-                    "Windows 11 ARM64 (native)"
-                } else {
-                    "Windows 11 x64 (native)"
-                },
-                &p,
-            );
-            ui.add_space(8.0);
-            widgets::label(
-                ui,
-                "Memory cleaning uses NtSetSystemInformation, SetSystemFileCacheSize and EmptyWorkingSet. Battery data comes from GetSystemPowerStatus, CallNtPowerInformation, the battery device interface and, when needed, Win32_Battery through WMI.",
-                font_regular(12.0),
-                p.text_muted,
-            );
-            ui.add_space(4.0);
-            widgets::label(
-                ui,
-                "Battery history begins with the first real sample. Missing readings are stored and shown as Unavailable, never as zero.",
-                font_regular(12.0),
-                p.text_faint,
-            );
-            ui.add_space(8.0);
-            if widgets::button_ex(ui, "Open data folder", Some(Icon::Folder), BtnKind::Secondary, &p, true, 0.0).clicked() {
-                self.open_data_folder();
-            }
-        });
+                    "Open data folder",
+                    Some(Icon::Folder),
+                    BtnKind::Secondary,
+                    &p,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.open_data_folder();
+                }
+            },
+        );
+        if jump {
+            scroll_to_card(ui, section_rect);
+        }
     }
+}
+
+/// Scroll the settings page so a section card sits at the top.
+fn scroll_to_card(ui: &mut Ui, rect: egui::Rect) {
+    ui.scroll_to_rect(rect.expand2(egui::vec2(0.0, 6.0)), Some(Align::Min));
 }
