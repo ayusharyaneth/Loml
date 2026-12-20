@@ -44,12 +44,10 @@ jobs:
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
             installer: Deryxen-Setup-Windows-x64.exe
-            raw: Deryxen-Windows-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
             installer: Deryxen-Setup-Windows-ARM64.exe
-            raw: Deryxen-Windows-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -77,15 +75,12 @@ jobs:
       - name: Build native ${{ matrix.arch }} release
         run: cargo build --release --locked -p deryxen --target ${{ matrix.target }}
 
-      - name: Stage raw executable
+      - name: Verify release binary architecture
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/Deryxen.exe" "dist/${{ matrix.raw }}" -Force
-          $info = Get-Item "dist/${{ matrix.raw }}"
+          $info = Get-Item "target/${{ matrix.target }}/release/Deryxen.exe"
           $info.VersionInfo | Format-List FileDescription, ProductName, FileVersion, ProductVersion, OriginalFilename
           if ($env:RUNNER_ARCH -eq "X64") {
-            # Confirm the PE machine type, so an emulated or wrong-architecture build fails loudly.
             $bytes = [System.IO.File]::ReadAllBytes($info.FullName)
             $pe = [BitConverter]::ToInt32($bytes, 0x3C)
             $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
@@ -122,7 +117,7 @@ jobs:
       - name: Checksums
         shell: pwsh
         run: |
-          Get-FileHash "dist/${{ matrix.installer }}", "dist/${{ matrix.raw }}" -Algorithm SHA256 |
+          Get-FileHash "dist/${{ matrix.installer }}" -Algorithm SHA256 |
             ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } |
             Tee-Object -FilePath "dist/SHA256SUMS-${{ matrix.arch }}.txt" |
             Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
@@ -133,7 +128,6 @@ jobs:
           name: ${{ matrix.artifact }}
           path: |
             dist/${{ matrix.installer }}
-            dist/${{ matrix.raw }}
             dist/SHA256SUMS-${{ matrix.arch }}.txt
           if-no-files-found: error
 
@@ -171,8 +165,6 @@ jobs:
             | --- | --- | --- |
             | `Deryxen-Setup-Windows-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
             | `Deryxen-Setup-Windows-ARM64.exe` | ARM64 | Native ARM64 installer (no x64 emulation) |
-            | `Deryxen-Windows-x64.exe` | x64 | Standalone executable |
-            | `Deryxen-Windows-ARM64.exe` | ARM64 | Standalone executable |
 
             The uninstaller keeps user data in `%APPDATA%\Deryxen` and `%LOCALAPPDATA%\Deryxen` by default.
             SHA-256 checksums are included in `SHA256SUMS-*.txt`.
@@ -181,8 +173,6 @@ jobs:
           files: |
             release-assets/Deryxen-Setup-Windows-x64.exe
             release-assets/Deryxen-Setup-Windows-ARM64.exe
-            release-assets/Deryxen-Windows-x64.exe
-            release-assets/Deryxen-Windows-ARM64.exe
             release-assets/SHA256SUMS-x64.txt
             release-assets/SHA256SUMS-arm64.txt
           fail_on_unmatched_files: true
