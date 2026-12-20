@@ -24,6 +24,7 @@ impl PowerSource {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "ac" => PowerSource::Ac,
@@ -323,15 +324,11 @@ pub fn compute_stats(
             stats.min_percent = Some(stats.min_percent.map_or(p, |m| m.min(p)));
             stats.max_percent = Some(stats.max_percent.map_or(p, |m| m.max(p)));
         }
-        if idx == 0 || (s.charging && !prev_charging) {
-            if s.charging {
-                stats.charge_sessions += 1;
-            }
+        if (idx == 0 || (s.charging && !prev_charging)) && s.charging {
+            stats.charge_sessions += 1;
         }
-        if idx == 0 || (s.discharging && !prev_discharging) {
-            if s.discharging {
-                stats.discharge_sessions += 1;
-            }
+        if (idx == 0 || (s.discharging && !prev_discharging)) && s.discharging {
+            stats.discharge_sessions += 1;
         }
         prev_charging = s.charging;
         prev_discharging = s.discharging;

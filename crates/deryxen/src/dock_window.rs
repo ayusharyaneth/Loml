@@ -327,7 +327,7 @@ impl DeryxenApp {
         let mut popup_action: Option<PinAction> = None;
         let items_for_render = items.clone();
 
-        let _ = ctx.show_viewport_immediate(dock_id, builder, |vctx, _class| {
+        ctx.show_viewport_immediate(dock_id, builder, |vctx, _class| {
             egui::CentralPanel::default()
                 .frame(
                     Frame::new()
@@ -485,8 +485,7 @@ impl DeryxenApp {
                             painter.text(
                                 tile.center(),
                                 Align2::CENTER_CENTER,
-                                &item
-                                    .name
+                                item.name
                                     .chars()
                                     .next()
                                     .unwrap_or('?')

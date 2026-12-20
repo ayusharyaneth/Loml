@@ -129,6 +129,7 @@ pub fn tone_colors(tone: Tone, p: &Palette) -> (Color32, Color32) {
 // Buttons
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::if_same_then_else)]
 fn button_colors(
     kind: BtnKind,
     p: &Palette,
@@ -644,6 +645,7 @@ pub fn arc_gauge(
 // ---------------------------------------------------------------------------
 
 /// Line + area chart for percent over time. Gaps stay as real gaps.
+#[allow(clippy::needless_range_loop)]
 pub fn battery_chart(
     ui: &mut Ui,
     points: &[ChartPoint],
@@ -746,7 +748,7 @@ pub fn battery_chart(
         };
         let a_pos = Pos2::new(x_at(i), y_at(a));
         let b_pos = Pos2::new(x_at(i + 1), y_at(b));
-        let on_battery = points[i].on_battery_fraction.map_or(false, |f| f > 0.5);
+        let on_battery = points[i].on_battery_fraction.is_some_and(|f| f > 0.5);
         let line_color = if on_battery { p.info } else { p.accent };
         let fill_color = if on_battery {
             alpha(p.info, 22)
