@@ -245,7 +245,7 @@ impl DeryxenApp {
         // Behaviour
         // ------------------------------------------------------------
         widgets::card_frame(&p).show(ui, |ui| {
-            widgets::card_title(ui, "Dock behavior", None, &p);
+            widgets::card_title(ui, "Dock behavior", Some("How the dock behaves on screen."), &p);
             ui.add_space(4.0);
             let mut changed = false;
             changed |= widgets::toggle_row(
