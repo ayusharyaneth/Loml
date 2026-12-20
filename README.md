@@ -66,8 +66,12 @@ Everything stays on your PC. Deryxen has no telemetry, no online account and no 
   its own process.
 - Auto optimization: on a schedule (every 5-480 minutes) or when free physical memory falls below a
   threshold (5-50%). Low-memory runs wait at least 10 minutes; scheduled runs wait at least one minute.
-- Optional idle priority during a run, in-app result notifications, global hotkey (default
-  `Ctrl+Alt+M`) and tray actions (**Open**, **Optimize memory**, **Quit**).
+- Optional idle priority during a run, in-app result notifications, and tray actions (**Open**,
+  **Optimize memory**, **Quit**).
+- Every finished run also shows a desktop notification in a separate top-most overlay: headline,
+  reason (Manual, Hotkey, Tray or Auto), and the real freed amount (`CleanReport.freed_bytes`).
+  It slides in, closes by itself after 6 seconds (paused while hovered), and closes on click or X.
+  One notification is shown per finished run, whichever trigger started it.
 
 ### Battery Monitor and Activity History
 - Live status sources, in order:
@@ -93,7 +97,12 @@ Everything stays on your PC. Deryxen has no telemetry, no online account and no 
 - Run at Windows sign-in: creates a Task Scheduler logon task named `Deryxen` for the current
   account with the highest run level (`schtasks /SC ONLOGON /RL HIGHEST /IT`). Windows then starts
   Deryxen elevated at sign-in without a UAC prompt. Turn it off to delete the task.
-- Start minimized, close to notification area, keep main window on top, global hotkey.
+- Global hotkey recorder: click **Edit shortcut** (or the shortcut box), press the new
+  combination, then **Apply**. **Cancel** or `Esc` keeps the current shortcut. **Reset to default**
+  returns to `Ctrl+Alt+M`. Deryxen checks that the combination has at least one modifier and a
+  supported key, registers the new shortcut before it drops the old one, and reports a clear error
+  when Windows rejects the shortcut. The active shortcut is stored in `settings.json`.
+- Start minimized, close to notification area, keep main window on top.
 - Battery history on/off, live refresh interval (2-30 s), sample interval (15-300 s), retention
   (30-1095 days), low battery alerts and threshold.
 - Data and about: file locations, version, build target, licence.
@@ -280,7 +289,7 @@ was actually checked from what still needs a Windows machine.
 
 | Check | Status | Notes |
 | --- | --- | --- |
-| `cargo test -p deryxen-core --offline` on Linux | PASSED | 30 tests: formatting, settings round-trip and broken-file recovery, hotkey parsing, exclusions, chart buckets, gap-aware stats, SQLite sample/cleanup round-trips, cleaner selection logic and Task Scheduler argument building |
+| `cargo test -p deryxen-core --offline` on Linux | PASSED | 31 tests: formatting, settings round-trip and broken-file recovery, hotkey parsing, capture and validation, exclusions, chart buckets, gap-aware stats, SQLite sample/cleanup round-trips, cleaner selection logic and Task Scheduler argument building |
 | `cargo check -p deryxen --offline` on Linux | PASSED | Host UI build; platform calls resolve to stubs |
 | `cargo xwin check` for `x86_64-pc-windows-msvc` (core + app) | PASSED | Cross type-check only; not a runtime test |
 | `cargo xwin check` for `aarch64-pc-windows-msvc` (core + app) | PASSED | Cross type-check only; not a runtime test |
@@ -290,6 +299,9 @@ was actually checked from what still needs a Windows machine.
 | Inno Setup installer compilation | NOT RUN HERE | No Inno Setup on the Linux sandbox; script reviewed but not compiled |
 | UI visual review and click-through | NOT RUN HERE | egui app was not launched; screen appearance and dock transparency need a Windows check |
 | Live memory cleaning, dock interaction, battery reads, tray, hotkey | NOT RUN HERE | Need a real Windows 11 machine (laptop for battery features) |
+| Optimization notification: look, animation, hotkey/tray trigger, close and auto-dismiss | NOT RUN HERE | The overlay window was not rendered; needs a Windows 11 check |
+| Hotkey recorder: real key capture, conflict error, persistence after restart, background trigger | NOT RUN HERE | Capture and validation are unit-tested; RegisterHotKey behaviour needs a Windows 11 check |
+| Settings redesign visual review at several window sizes, dark and light | NOT RUN HERE | Not viewed on Windows; needs a visual check |
 | Task Scheduler sign-in task (`schtasks`) | NOT RUN HERE | Commands are unit-tested as arguments only; creating, running at sign-in and deleting the task need a Windows check |
 | ARM64 native runtime | NOT RUN HERE | Needs a Windows 11 ARM64 machine or VM |
 

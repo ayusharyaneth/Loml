@@ -330,6 +330,102 @@ impl Settings {
     }
 }
 
+/// Default global hotkey for Optimize Memory.
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+M";
+
+/// Keys that Deryxen can register as the main key of a global hotkey.
+pub const HOTKEY_KEYS: &[&str] = &[
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F14",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F20",
+    "F21",
+    "F22",
+    "F23",
+    "F24",
+    "Space",
+    "Tab",
+    "Enter",
+    "Insert",
+    "Delete",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "Comma",
+    "Period",
+    "Slash",
+    "Semicolon",
+    "Quote",
+    "OpenBracket",
+    "CloseBracket",
+    "Backslash",
+    "Minus",
+    "Equals",
+    "Backtick",
+];
+
+/// True when `key` is a main key that Deryxen can register.
+pub fn is_hotkey_key(key: &str) -> bool {
+    HOTKEY_KEYS.contains(&key)
+}
+
 /// A parsed hotkey such as `Ctrl+Alt+M`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HotkeySpec {
@@ -337,7 +433,7 @@ pub struct HotkeySpec {
     pub alt: bool,
     pub shift: bool,
     pub win: bool,
-    /// `A`-`Z`, `0`-`9`, `F1`-`F24`, `Space`, `Tab`, or a punctuation name.
+    /// One of [`HOTKEY_KEYS`], for example `M`, `F12`, `Space` or `Comma`.
     pub key: String,
 }
 
@@ -359,6 +455,58 @@ impl HotkeySpec {
         parts.push(self.key.clone());
         parts.join("+")
     }
+
+    /// Text with spaces around the plus signs, for example `Ctrl + Alt + M`.
+    pub fn display(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        if self.win {
+            parts.push("Win");
+        }
+        parts.push(&self.key);
+        parts.join(" + ")
+    }
+}
+
+/// Check a hotkey before Deryxen tries to register it.
+pub fn validate_hotkey(spec: &HotkeySpec) -> Result<(), String> {
+    if !spec.ctrl && !spec.alt && !spec.shift && !spec.win {
+        return Err("Add at least one modifier: Ctrl, Alt, Shift or Win.".to_string());
+    }
+    if !is_hotkey_key(&spec.key) {
+        return Err(format!(
+            "Deryxen cannot use \"{}\" as a global shortcut key.",
+            spec.key
+        ));
+    }
+    Ok(())
+}
+
+/// Build a hotkey from a recorded key press and its modifiers.
+pub fn hotkey_from_key(
+    key: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    win: bool,
+) -> Result<HotkeySpec, String> {
+    let spec = HotkeySpec {
+        ctrl,
+        alt,
+        shift,
+        win,
+        key: key.to_string(),
+    };
+    validate_hotkey(&spec)?;
+    Ok(spec)
 }
 
 /// Parse a hotkey string. Requires at least one modifier and one key.
@@ -388,12 +536,28 @@ pub fn parse_hotkey(text: &str) -> Option<HotkeySpec> {
                 let key = match other {
                     "space" => "Space".to_string(),
                     "tab" => "Tab".to_string(),
+                    "enter" | "return" => "Enter".to_string(),
                     "insert" => "Insert".to_string(),
                     "delete" | "del" => "Delete".to_string(),
                     "home" => "Home".to_string(),
                     "end" => "End".to_string(),
                     "pageup" => "PageUp".to_string(),
                     "pagedown" => "PageDown".to_string(),
+                    "up" | "arrowup" => "Up".to_string(),
+                    "down" | "arrowdown" => "Down".to_string(),
+                    "left" | "arrowleft" => "Left".to_string(),
+                    "right" | "arrowright" => "Right".to_string(),
+                    "," | "comma" => "Comma".to_string(),
+                    "." | "period" => "Period".to_string(),
+                    "/" | "slash" => "Slash".to_string(),
+                    ";" | "semicolon" => "Semicolon".to_string(),
+                    "'" | "quote" => "Quote".to_string(),
+                    "[" | "openbracket" | "bracketleft" => "OpenBracket".to_string(),
+                    "]" | "closebracket" | "bracketright" => "CloseBracket".to_string(),
+                    "\\" | "backslash" => "Backslash".to_string(),
+                    "-" | "minus" => "Minus".to_string(),
+                    "=" | "equals" | "equal" => "Equals".to_string(),
+                    "`" | "backtick" | "backquote" => "Backtick".to_string(),
                     s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
                         s.to_ascii_uppercase()
                     }
@@ -560,6 +724,36 @@ mod tests {
         assert!(parse_hotkey("M").is_none());
         assert!(parse_hotkey("Ctrl+Alt").is_none());
         assert!(parse_hotkey("Ctrl+Alt+F25").is_none());
+    }
+
+    #[test]
+    fn hotkey_capture_and_validation() {
+        let spec = hotkey_from_key("M", true, false, true, false).unwrap();
+        assert_eq!(spec.normalized(), "Ctrl+Shift+M");
+        assert_eq!(spec.display(), "Ctrl + Shift + M");
+        assert_eq!(parse_hotkey(&spec.normalized()).unwrap(), spec);
+        assert_eq!(parse_hotkey("Ctrl+Shift+M").unwrap(), spec);
+
+        // One and only one main key, with at least one modifier.
+        assert!(hotkey_from_key("M", false, false, false, false).is_err());
+        assert!(hotkey_from_key("Ctrl", true, false, false, false).is_err());
+        assert!(hotkey_from_key("MediaPlayPause", true, false, false, false).is_err());
+
+        let win_alt = hotkey_from_key("Space", false, true, false, true).unwrap();
+        assert_eq!(win_alt.normalized(), "Alt+Win+Space");
+
+        for key in HOTKEY_KEYS {
+            let spec = hotkey_from_key(key, true, true, false, false).unwrap();
+            assert!(validate_hotkey(&spec).is_ok());
+            assert_eq!(parse_hotkey(&spec.normalized()).unwrap(), spec);
+        }
+
+        // Punctuation and arrows parse back to the canonical key names.
+        assert_eq!(parse_hotkey("Ctrl+, ").unwrap().key, "Comma");
+        assert_eq!(parse_hotkey("Ctrl+Shift+/ ").unwrap().key, "Slash");
+        assert_eq!(parse_hotkey("Alt+Up").unwrap().key, "Up");
+        assert!(parse_hotkey("Ctrl+Ctrl").is_none());
+        assert!(parse_hotkey("Ctrl+Shift+M+N").is_none());
     }
 
     #[test]
