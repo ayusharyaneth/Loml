@@ -180,7 +180,7 @@ impl DeryxenApp {
                                     let level = format::percent(sample.percent.map(|v| v as f32));
                                     let level_color = if sample.percent.is_none() {
                                         p.text_faint
-                                    } else if sample.percent.map_or(false, |v| v <= 20) && sample.power_source == PowerSource::Battery {
+                                    } else if sample.percent.is_some_and(|v| v <= 20) && sample.power_source == PowerSource::Battery {
                                         p.danger
                                     } else {
                                         p.text
@@ -296,7 +296,7 @@ impl DeryxenApp {
                         ui.add_space(8.0);
                         widgets::label(
                             ui,
-                            &format!(
+                            format!(
                                 "Stored locally in battery.db. {} cleanup event{} recorded; showing up to 30. Times are relative to now ({}) and use local time.",
                                 events.len(),
                                 if events.len() == 1 { "" } else { "s" },

@@ -39,8 +39,7 @@ fn paint_app_tile(ui: &Ui, rect: Rect, p: &Palette, icon: Option<&TextureHandle>
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
-            &name
-                .chars()
+            name.chars()
                 .next()
                 .unwrap_or('?')
                 .to_uppercase()
@@ -218,7 +217,7 @@ impl DeryxenApp {
                         painter.text(
                             tile_rect.center(),
                             Align2::CENTER_CENTER,
-                            &name.chars().next().unwrap_or('?').to_uppercase().to_string(),
+                            name.chars().next().unwrap_or('?').to_uppercase().to_string(),
                             font_semibold(16.0),
                             tone,
                         );

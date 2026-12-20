@@ -133,6 +133,7 @@ impl HistoryStore {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_clean_event(
         &self,
         timestamp: i64,
