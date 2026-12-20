@@ -41,10 +41,12 @@ jobs:
       matrix:
         include:
           - arch: x64
+            artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
             installer: Deryxen-Setup-Windows-x64.exe
             raw: Deryxen-Windows-x64.exe
           - arch: arm64
+            artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
             installer: Deryxen-Setup-Windows-ARM64.exe
             raw: Deryxen-Windows-ARM64.exe
@@ -128,7 +130,7 @@ jobs:
       - name: Upload ${{ matrix.arch }} artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Deryxen-Windows-${{ matrix.arch }}
+          name: ${{ matrix.artifact }}
           path: |
             dist/${{ matrix.installer }}
             dist/${{ matrix.raw }}
