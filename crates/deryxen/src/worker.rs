@@ -1,0 +1,321 @@
+//! Background worker: polls live memory/battery/process data, records battery
+//! history, runs optimizations and auto-optimization, and posts events to the UI.
+
+use chrono::Utc;
+use deryxen_core::battery::{BatterySnapshot, PowerSource};
+use deryxen_core::battery_win::read_battery_snapshot;
+use deryxen_core::battery_win::{read_battery_details, BatteryDetails};
+use deryxen_core::history::HistoryStore;
+use deryxen_core::memory::{clean_memory, memory_stats, CleanReport, MemoryStats};
+use deryxen_core::process::{top_processes, ProcessInfo};
+use deryxen_core::settings::CleanAreas;
+use deryxen_core::settings::{AutoMode, Settings};
+use eframe::egui;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct RuntimeConfig {
+    pub poll_seconds: u64,
+    pub sample_seconds: i64,
+    pub retention_days: i64,
+    pub record_history: bool,
+    pub auto_optimize: bool,
+    pub auto_mode: AutoMode,
+    pub interval_minutes: i64,
+    pub free_threshold_percent: u8,
+    pub areas: CleanAreas,
+    pub exclusions: Vec<String>,
+    pub notifications: bool,
+    pub low_battery_notifications: bool,
+    pub low_battery_percent: u8,
+    pub run_on_low_priority: bool,
+}
+
+impl From<&Settings> for RuntimeConfig {
+    fn from(s: &Settings) -> Self {
+        Self {
+            poll_seconds: s.battery.poll_seconds.max(2) as u64,
+            sample_seconds: s.battery.sample_seconds.max(5) as i64,
+            retention_days: s.battery.retention_days.max(1) as i64,
+            record_history: s.battery.monitor,
+            auto_optimize: s.cleaner.auto_optimize,
+            auto_mode: s.cleaner.auto_mode,
+            interval_minutes: s.cleaner.interval_minutes.max(1) as i64,
+            free_threshold_percent: s.cleaner.free_threshold_percent,
+            areas: s.cleaner.areas,
+            exclusions: s.cleaner.exclusions.clone(),
+            notifications: s.cleaner.notifications,
+            low_battery_notifications: s.battery.low_battery_notifications,
+            low_battery_percent: s.battery.low_battery_percent,
+            run_on_low_priority: s.cleaner.run_on_low_priority,
+        }
+    }
+}
+
+pub enum WorkerCmd {
+    Clean {
+        areas: CleanAreas,
+        exclusions: Vec<String>,
+        trigger: String,
+    },
+}
+
+pub enum AppEvent {
+    Memory(MemoryStats),
+    Battery(BatterySnapshot),
+    Processes(Vec<ProcessInfo>),
+    CleanStarted,
+    CleanFinished(CleanReport),
+    HistoryUpdated,
+    LowBattery(BatterySnapshot),
+}
+
+pub fn spawn_worker(
+    ctx: egui::Context,
+    db: Arc<Mutex<HistoryStore>>,
+    config: Arc<Mutex<RuntimeConfig>>,
+) -> (Sender<WorkerCmd>, Receiver<AppEvent>) {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
+    let (evt_tx, evt_rx) = mpsc::channel::<AppEvent>();
+    let _ = std::thread::Builder::new()
+        .name("deryxen-worker".to_string())
+        .spawn(move || {
+            let mut worker = Worker {
+                ctx,
+                db,
+                config,
+                cmd_rx,
+                tx: evt_tx,
+                details: None,
+                last_details_try: 0,
+                last_sample_epoch: 0,
+                last_prune_epoch: 0,
+                last_auto_epoch: 0,
+                last_auto_clean_epoch: 0,
+                low_notified: false,
+                last_memory: MemoryStats::default(),
+            };
+            worker.run();
+        });
+    (cmd_tx, evt_rx)
+}
+
+struct Worker {
+    ctx: egui::Context,
+    db: Arc<Mutex<HistoryStore>>,
+    config: Arc<Mutex<RuntimeConfig>>,
+    cmd_rx: Receiver<WorkerCmd>,
+    tx: Sender<AppEvent>,
+    details: Option<BatteryDetails>,
+    last_details_try: i64,
+    last_sample_epoch: i64,
+    last_prune_epoch: i64,
+    last_auto_epoch: i64,
+    last_auto_clean_epoch: i64,
+    low_notified: bool,
+    last_memory: MemoryStats,
+}
+
+impl Worker {
+    fn cfg(&self) -> RuntimeConfig {
+        self.config
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_else(|_| RuntimeConfig::from(&Settings::default()))
+    }
+
+    fn send(&self, event: AppEvent) {
+        let _ = self.tx.send(event);
+        self.ctx.request_repaint();
+    }
+
+    fn run(&mut self) {
+        let now = Instant::now();
+        let mut next_poll = now;
+        let mut next_processes = now;
+        self.last_auto_epoch = Utc::now().timestamp();
+        loop {
+            let now = Instant::now();
+            if now >= next_poll {
+                self.poll();
+                let cfg = self.cfg();
+                next_poll = Instant::now() + Duration::from_secs(cfg.poll_seconds.max(2));
+            }
+            if now >= next_processes {
+                let procs = top_processes(12);
+                self.send(AppEvent::Processes(procs));
+                next_processes = Instant::now() + Duration::from_secs(4);
+            }
+            match self.cmd_rx.recv_timeout(Duration::from_millis(150)) {
+                Ok(WorkerCmd::Clean {
+                    areas,
+                    exclusions,
+                    trigger,
+                }) => {
+                    let low_priority = self.cfg().run_on_low_priority;
+                    self.execute_clean(areas, exclusions, &trigger, low_priority);
+                    // Refresh live values immediately after cleaning.
+                    next_poll = Instant::now();
+                    next_processes = Instant::now();
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    fn poll(&mut self) {
+        let cfg = self.cfg();
+        let epoch = Utc::now().timestamp();
+        let memory = memory_stats();
+        self.last_memory = memory;
+        self.send(AppEvent::Memory(memory));
+
+        // Device details are slow, so load them once and retry only when nothing was found.
+        let need_details = match &self.details {
+            None => true,
+            Some(d) => {
+                !d.battery_found
+                    && (d.design_capacity_mwh.is_none() || d.full_charge_capacity_mwh.is_none())
+                    && epoch - self.last_details_try >= 120
+            }
+        };
+        if need_details {
+            self.last_details_try = epoch;
+            self.details = Some(read_battery_details());
+        }
+        let details = self.details.clone().unwrap_or_default();
+        let snapshot = read_battery_snapshot(&details);
+
+        if snapshot.present {
+            // Record history only while monitoring is enabled. Never before.
+            if cfg.record_history
+                && (self.last_sample_epoch == 0
+                    || epoch - self.last_sample_epoch >= cfg.sample_seconds)
+            {
+                let sample = snapshot.to_history_sample(epoch);
+                let inserted = self
+                    .db
+                    .lock()
+                    .map(|db| db.insert_battery_sample(&sample).is_ok())
+                    .unwrap_or(false);
+                if inserted {
+                    self.last_sample_epoch = epoch;
+                    self.send(AppEvent::HistoryUpdated);
+                }
+            }
+            if self.last_prune_epoch == 0 || epoch - self.last_prune_epoch >= 43_200 {
+                self.last_prune_epoch = epoch;
+                let cutoff = epoch - cfg.retention_days * 86_400;
+                if let Ok(db) = self.db.lock() {
+                    let _ = db.prune_battery_samples(cutoff);
+                }
+            }
+            if cfg.notifications && cfg.low_battery_notifications {
+                let low = snapshot.power_source == PowerSource::Battery
+                    && snapshot
+                        .percent
+                        .map_or(false, |p| p <= cfg.low_battery_percent)
+                    && !snapshot.charging;
+                if low && !self.low_notified {
+                    self.low_notified = true;
+                    self.send(AppEvent::LowBattery(snapshot.clone()));
+                } else if !low {
+                    let recovered = snapshot.power_source == PowerSource::Ac
+                        || snapshot.charging
+                        || snapshot
+                            .percent
+                            .map_or(true, |p| p > cfg.low_battery_percent.saturating_add(5));
+                    if recovered {
+                        self.low_notified = false;
+                    }
+                }
+            } else {
+                self.low_notified = false;
+            }
+        } else {
+            self.low_notified = false;
+        }
+        self.send(AppEvent::Battery(snapshot));
+
+        // Auto optimization.
+        if cfg.auto_optimize && memory.total_bytes > 0 {
+            let interval_due = cfg.auto_mode == AutoMode::Interval
+                && epoch - self.last_auto_epoch >= cfg.interval_minutes.max(1) * 60;
+            let threshold_due = cfg.auto_mode == AutoMode::Threshold
+                && memory.free_percent() <= cfg.free_threshold_percent as f32;
+            let cooldown = if cfg.auto_mode == AutoMode::Threshold {
+                600
+            } else {
+                60
+            };
+            if (interval_due || threshold_due) && epoch - self.last_auto_clean_epoch >= cooldown {
+                self.last_auto_epoch = epoch;
+                self.last_auto_clean_epoch = epoch;
+                let trigger = match cfg.auto_mode {
+                    AutoMode::Interval => "Auto (interval)",
+                    AutoMode::Threshold => "Auto (low memory)",
+                };
+                self.execute_clean(
+                    cfg.areas,
+                    cfg.exclusions.clone(),
+                    trigger,
+                    cfg.run_on_low_priority,
+                );
+            }
+        }
+    }
+
+    fn execute_clean(
+        &mut self,
+        areas: CleanAreas,
+        exclusions: Vec<String>,
+        trigger: &str,
+        low_priority: bool,
+    ) {
+        self.send(AppEvent::CleanStarted);
+        if low_priority {
+            set_priority_low(true);
+        }
+        let report = clean_memory(&areas, &exclusions, trigger);
+        if low_priority {
+            set_priority_low(false);
+        }
+        let areas_label = report.areas_label();
+        let inserted = self
+            .db
+            .lock()
+            .map(|db| {
+                db.insert_clean_event(
+                    report.requested_at,
+                    report.freed_bytes,
+                    report.before.available_bytes,
+                    report.after.available_bytes,
+                    report.duration_ms,
+                    trigger,
+                    &areas_label,
+                    report.ok,
+                )
+                .is_ok()
+            })
+            .unwrap_or(false);
+        if inserted {
+            self.send(AppEvent::HistoryUpdated);
+        }
+        self.send(AppEvent::CleanFinished(report));
+    }
+}
+
+#[cfg(windows)]
+fn set_priority_low(low: bool) {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass};
+    // IDLE_PRIORITY_CLASS = 0x40, NORMAL_PRIORITY_CLASS = 0x20.
+    unsafe {
+        SetPriorityClass(GetCurrentProcess(), if low { 0x40 } else { 0x20 });
+    }
+}
+
+#[cfg(not(windows))]
+fn set_priority_low(_low: bool) {}
