@@ -2,6 +2,7 @@
 
 use crate::platform;
 use crate::theme::{self, Palette, ThemeMode};
+use crate::updater::{self, DownloadEvent};
 use crate::widgets::{self, Icon, Tone};
 use crate::worker::{self, AppEvent, RuntimeConfig, WorkerCmd};
 use chrono::Utc;
@@ -17,6 +18,7 @@ use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::process::ProcessInfo;
 use deryxen_core::settings::{AppPaths, HotkeySpec, PinnedApp, Settings};
 use deryxen_core::startup::apply_autostart;
+use deryxen_core::update::ReleaseInfo;
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Frame, Layout, Margin, RichText, Stroke, TextureHandle,
 };
@@ -90,7 +92,7 @@ impl Screen {
             Screen::Memory => "Release cached and unused pages with native Windows APIs.",
             Screen::Battery => "Live battery status, health details and recorded history.",
             Screen::History => "Stored battery samples and memory optimizations on this PC.",
-            Screen::Settings => "Appearance, startup, battery history and local data.",
+            Screen::Settings => "Appearance, startup, battery, data and updates.",
         }
     }
 }
@@ -109,16 +111,33 @@ pub enum SettingsSection {
     Hotkey,
     Battery,
     Data,
+    About,
 }
 
 impl SettingsSection {
-    pub const ALL: [(SettingsSection, &'static str); 5] = [
+    pub const ALL: [(SettingsSection, &'static str); 6] = [
         (SettingsSection::Appearance, "Appearance"),
         (SettingsSection::Startup, "Startup & window"),
         (SettingsSection::Hotkey, "Global hotkey"),
         (SettingsSection::Battery, "Battery & history"),
-        (SettingsSection::Data, "Data & about"),
+        (SettingsSection::Data, "Data"),
+        (SettingsSection::About, "About"),
     ];
+}
+
+/// State of the software update panel in Settings -> About.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum UpdatePhase {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    CheckFailed(String),
+    Downloading { received: u64, total: u64 },
+    Verifying,
+    DownloadFailed(String),
+    InstallFailed(String),
+    Installing,
 }
 
 /// The notification shown when a memory optimization finishes.
@@ -214,6 +233,13 @@ pub struct DeryxenApp {
     pub(crate) hotkey_capture_hint: Option<String>,
     pub(crate) settings_jump: Option<SettingsSection>,
     pub(crate) notice: Option<OptimizeNotice>,
+    pub(crate) update_phase: UpdatePhase,
+    /// Release found by the last successful check.
+    pub(crate) update_release: Option<ReleaseInfo>,
+    update_check_rx: Option<Receiver<Result<ReleaseInfo, String>>>,
+    update_download_rx: Option<Receiver<DownloadEvent>>,
+    /// Last automatic check attempt in this session, to avoid request loops after failures.
+    pub(crate) update_last_auto_attempt: Option<Instant>,
     pub(crate) quit_requested: bool,
     pub(crate) icons: HashMap<String, Option<TextureHandle>>,
     pub(crate) started: Instant,
@@ -225,7 +251,13 @@ pub struct DeryxenApp {
 }
 
 impl DeryxenApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, force_minimized: bool) -> Self {
+    /// `update_failed` carries the message from the update helper when a silent
+    /// installer failed and Deryxen was reopened to show the error.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        force_minimized: bool,
+        update_failed: Option<String>,
+    ) -> Self {
         let ctx = &cc.egui_ctx;
         let paths = AppPaths::discover();
         let (settings, settings_warning) = Settings::load(&paths.settings_file);
@@ -297,6 +329,11 @@ impl DeryxenApp {
             hotkey_capture_hint: None,
             settings_jump: None,
             notice: None,
+            update_phase: UpdatePhase::Idle,
+            update_release: None,
+            update_check_rx: None,
+            update_download_rx: None,
+            update_last_auto_attempt: None,
             quit_requested: false,
             icons: HashMap::new(),
             started: Instant::now(),
@@ -343,6 +380,15 @@ impl DeryxenApp {
 
         if force_minimized {
             // The window starts hidden via NativeOptions; nothing else to do.
+        }
+
+        if let Some(message) = update_failed {
+            // The helper reopened Deryxen after a failed update: open Settings
+            // directly on the About section so the error and the current
+            // installation state are visible right away.
+            app.update_phase = UpdatePhase::InstallFailed(message);
+            app.screen = Screen::Settings;
+            app.settings_jump = Some(SettingsSection::About);
         }
 
         app.refresh_history();
@@ -546,6 +592,221 @@ impl DeryxenApp {
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Software updates
+    // ------------------------------------------------------------------
+
+    /// True while a check or download is running. Used to block repeated requests.
+    pub(crate) fn update_busy(&self) -> bool {
+        self.update_check_rx.is_some()
+            || self.update_download_rx.is_some()
+            || matches!(
+                self.update_phase,
+                UpdatePhase::Checking
+                    | UpdatePhase::Downloading { .. }
+                    | UpdatePhase::Verifying
+                    | UpdatePhase::Installing
+            )
+    }
+
+    /// True when the last check found a newer stable release.
+    pub(crate) fn update_available(&self) -> bool {
+        self.update_phase == UpdatePhase::Available && self.update_release.is_some()
+    }
+
+    /// Start one manual or automatic release check. Does nothing when a check or
+    /// download is already running.
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_busy() {
+            return;
+        }
+        self.update_phase = UpdatePhase::Checking;
+        self.update_release = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("deryxen-update-check".to_string())
+            .spawn(move || {
+                let result = updater::check_latest();
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+        self.update_check_rx = Some(rx);
+    }
+
+    /// Called by the Check for Updates button in Settings -> About.
+    pub(crate) fn request_update_check(&mut self, ctx: &egui::Context) {
+        self.start_update_check(ctx);
+    }
+
+    /// Download, verify and install the release found by the last check.
+    pub(crate) fn start_update_download(&mut self, ctx: &egui::Context) {
+        if self.update_busy() {
+            return;
+        }
+        let Some(release) = self.update_release.clone() else {
+            return;
+        };
+        if release.version.is_prerelease()
+            || !deryxen_core::update::is_update_available(deryxen_core::VERSION, &release)
+        {
+            return;
+        }
+        let total = release.installer.size;
+        self.update_phase = UpdatePhase::Downloading { received: 0, total };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx_worker = ctx.clone();
+        let _ = std::thread::Builder::new()
+            .name("deryxen-update-download".to_string())
+            .spawn(move || {
+                let mut progress = |event: DownloadEvent| {
+                    let _ = tx.send(event);
+                    ctx_worker.request_repaint();
+                };
+                let result = updater::download_update(&release, &mut progress);
+                let _ = tx.send(DownloadEvent::Done(result));
+                ctx_worker.request_repaint();
+            });
+        self.update_download_rx = Some(rx);
+    }
+
+    fn handle_update_check_result(&mut self, result: Result<ReleaseInfo, String>) {
+        self.update_check_rx = None;
+        match result {
+            Ok(release) => {
+                // Only a successful check moves the stored timestamp.
+                self.settings.updates.last_checked = Some(now_ts());
+                self.save_settings();
+                let available =
+                    deryxen_core::update::is_update_available(deryxen_core::VERSION, &release);
+                self.update_phase = if available {
+                    UpdatePhase::Available
+                } else {
+                    UpdatePhase::UpToDate
+                };
+                self.update_release = Some(release);
+            }
+            Err(err) => {
+                self.update_phase = UpdatePhase::CheckFailed(err);
+                self.update_release = None;
+            }
+        }
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.update_check_rx {
+            match rx.try_recv() {
+                Ok(result) => self.handle_update_check_result(result),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.update_check_rx = None;
+                    self.update_phase = UpdatePhase::CheckFailed(
+                        "The update check stopped before it finished.".to_string(),
+                    );
+                }
+            }
+        }
+
+        // Drain download progress so the bar follows the real byte count.
+        loop {
+            let event = match &self.update_download_rx {
+                Some(rx) => match rx.try_recv() {
+                    Ok(event) => Some(event),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.update_download_rx = None;
+                        self.update_phase = UpdatePhase::DownloadFailed(
+                            "The update download stopped before it finished.".to_string(),
+                        );
+                        break;
+                    }
+                },
+                None => break,
+            };
+            match event {
+                Some(DownloadEvent::Progress { received, total }) => {
+                    self.update_phase = UpdatePhase::Downloading { received, total };
+                }
+                Some(DownloadEvent::Verifying) => {
+                    self.update_phase = UpdatePhase::Verifying;
+                }
+                Some(DownloadEvent::Done(Ok(path))) => {
+                    self.update_download_rx = None;
+                    let version = self
+                        .update_release
+                        .as_ref()
+                        .map(|release| release.version.to_string())
+                        .unwrap_or_default();
+                    // The helper waits for this process to exit, runs the verified
+                    // installer and reopens Deryxen afterwards, even on failure.
+                    match updater::start_update_handoff(&path, &version) {
+                        Ok(()) => {
+                            self.update_phase = UpdatePhase::Installing;
+                            self.quit_requested = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(err) => {
+                            let _ = std::fs::remove_file(&path);
+                            self.update_phase = UpdatePhase::InstallFailed(err);
+                        }
+                    }
+                    break;
+                }
+                Some(DownloadEvent::Done(Err(err))) => {
+                    self.update_download_rx = None;
+                    self.update_phase = UpdatePhase::DownloadFailed(err);
+                    break;
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// One automatic check at startup (after a short delay) and then at most
+    /// once per interval after the last successful check. Failed automatic
+    /// checks wait six hours before another attempt, so no request loop starts.
+    fn maybe_auto_update_check(&mut self, ctx: &egui::Context) {
+        if !self.settings.updates.auto_check || self.update_busy() {
+            return;
+        }
+        if let Some(last) = self.update_last_auto_attempt {
+            if last.elapsed() < Duration::from_secs(6 * 3600) {
+                return;
+            }
+        }
+        let now = now_ts();
+        if !deryxen_core::update::auto_check_due(
+            true,
+            self.settings.updates.last_checked,
+            now,
+            self.started.elapsed().as_secs(),
+        ) {
+            return;
+        }
+        self.update_last_auto_attempt = Some(Instant::now());
+        self.start_update_check(ctx);
+    }
+
+    /// Cached About logo texture from the bundled application icon.
+    pub(crate) fn about_logo(&mut self, ctx: &egui::Context) -> Option<TextureHandle> {
+        let key = "__about_logo".to_string();
+        if let Some(cached) = self.icons.get(&key) {
+            return cached.clone();
+        }
+        let texture = platform::decode_rgba(include_bytes!("../assets/icon-64.png")).and_then(
+            |(w, h, rgba)| {
+                if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize {
+                    return None;
+                }
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                Some(ctx.load_texture("deryxen_about_logo", image, egui::TextureOptions::LINEAR))
+            },
+        );
+        self.icons.insert(key, texture.clone());
+        texture
     }
 
     // ------------------------------------------------------------------
@@ -869,9 +1130,37 @@ impl DeryxenApp {
                 ui.painter().circle_filled(dot.center(), 3.5, color);
                 widgets::label(ui, text, theme::font_medium(12.0), color);
             });
-            let _ = (fill, p);
+            let _ = fill;
             ui.add_space(6.0);
             ui.separator();
+            // Unobtrusive update hint. A click opens Settings -> About.
+            if self.update_available() {
+                if let Some(release) = &self.update_release {
+                    let label = format!("Update v{} available", release.version);
+                    ui.add_space(8.0);
+                    let response = ui.add(
+                        egui::Button::new(
+                            RichText::new(label)
+                                .font(theme::font_medium(12.0))
+                                .color(p.accent_text),
+                        )
+                        .fill(p.accent_soft)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(9))
+                        .min_size(egui::vec2(ui.available_width(), 32.0)),
+                    );
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(
+                            "Open Settings > About for release notes and the update action",
+                        )
+                        .clicked()
+                    {
+                        self.screen = Screen::Settings;
+                        self.settings_jump = Some(SettingsSection::About);
+                    }
+                }
+            }
         });
     }
 
@@ -1114,6 +1403,8 @@ impl eframe::App for DeryxenApp {
         }
 
         self.handle_events(ctx);
+        self.poll_updates(ctx);
+        self.maybe_auto_update_check(ctx);
         self.tick_notice();
 
         if self.running_refreshed.elapsed() >= Duration::from_secs(2) {
@@ -1136,6 +1427,8 @@ impl eframe::App for DeryxenApp {
 
         let repaint_ms = if self.notice.is_some() {
             16
+        } else if self.update_busy() {
+            100
         } else if self.settings.dock.enabled && self.settings.dock.auto_hide {
             70
         } else if self.cleaning || !self.toasts.is_empty() {

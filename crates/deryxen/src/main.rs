@@ -7,6 +7,7 @@ mod dock_window;
 mod platform;
 mod screens;
 mod theme;
+mod updater;
 mod widgets;
 mod worker;
 
@@ -57,7 +58,32 @@ fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let args: Vec<String> = std::env::args().collect();
+
+    // Update helper mode: no window, no single-instance mutex. The helper waits
+    // for the main Deryxen process, runs the verified installer, and starts
+    // Deryxen again with or without an error message.
+    if let Some(index) = args.iter().position(|a| a == "--apply-update") {
+        let parent_pid = args
+            .get(index + 1)
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(0);
+        let installer = args.get(index + 2).cloned().unwrap_or_default();
+        let version = args.get(index + 3).cloned().unwrap_or_default();
+        let app_exe = args.get(index + 4).cloned().unwrap_or_default();
+        updater::run_update_helper(
+            parent_pid,
+            std::path::Path::new(&installer),
+            &version,
+            std::path::Path::new(&app_exe),
+        );
+        return Ok(());
+    }
+
     let force_minimized = args.iter().any(|a| a == "--minimized");
+    let update_failed = args
+        .iter()
+        .position(|a| a == "--update-failed")
+        .and_then(|index| args.get(index + 1).cloned());
 
     #[cfg(windows)]
     {
@@ -68,7 +94,8 @@ fn main() -> eframe::Result<()> {
 
     // Read start_minimized before creating the window so it can start hidden.
     let (settings, _) = Settings::load(&AppPaths::discover().settings_file);
-    let start_hidden = force_minimized || settings.start_minimized;
+    // A failed update always shows the window so the error is visible.
+    let start_hidden = (force_minimized || settings.start_minimized) && update_failed.is_none();
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Deryxen")
@@ -88,7 +115,7 @@ fn main() -> eframe::Result<()> {
         "Deryxen",
         options,
         Box::new(move |cc| {
-            let app = DeryxenApp::new(cc, start_hidden);
+            let app = DeryxenApp::new(cc, start_hidden, update_failed.clone());
             if start_hidden {
                 cc.egui_ctx
                     .send_viewport_cmd(egui::ViewportCommand::Visible(false));
