@@ -12,9 +12,22 @@ pub mod memory;
 pub mod process;
 pub mod settings;
 pub mod startup;
+pub mod update;
 
 /// App version, taken from the workspace package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Product name used in UI and notifications.
 pub const PRODUCT: &str = "Deryxen";
+
+/// Author list from the workspace package.
+pub const AUTHORS: &str = env!("CARGO_PKG_AUTHORS");
+
+/// Project URL from the workspace package.
+pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+/// Licence identifier from the workspace package.
+pub const LICENSE: &str = env!("CARGO_PKG_LICENSE");
+
+/// Copyright line from the LICENSE file.
+pub const COPYRIGHT: &str = "© 2026 Ayush";

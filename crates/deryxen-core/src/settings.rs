@@ -237,6 +237,24 @@ impl Default for BatterySettings {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct UpdateSettings {
+    /// Check GitHub Releases at startup and about once a day.
+    pub auto_check: bool,
+    /// Unix timestamp of the last successful update check.
+    pub last_checked: Option<i64>,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            last_checked: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub schema_version: u32,
     pub theme: ThemeMode,
@@ -248,6 +266,7 @@ pub struct Settings {
     pub cleaner: CleanerSettings,
     pub dock: DockSettings,
     pub battery: BatterySettings,
+    pub updates: UpdateSettings,
 }
 
 impl Default for Settings {
@@ -263,6 +282,7 @@ impl Default for Settings {
             cleaner: CleanerSettings::default(),
             dock: DockSettings::default(),
             battery: BatterySettings::default(),
+            updates: UpdateSettings::default(),
         }
     }
 }
@@ -315,6 +335,9 @@ impl Settings {
         self.battery.sample_seconds = self.battery.sample_seconds.clamp(15, 3600);
         self.battery.retention_days = self.battery.retention_days.clamp(1, 3650);
         self.battery.low_battery_percent = self.battery.low_battery_percent.clamp(5, 50);
+        if matches!(self.updates.last_checked, Some(ts) if ts <= 0) {
+            self.updates.last_checked = None;
+        }
         for app in &mut self.dock.pinned {
             app.name = app.name.trim().to_string();
             app.path = app.path.trim().to_string();
@@ -754,6 +777,31 @@ mod tests {
         assert_eq!(parse_hotkey("Alt+Up").unwrap().key, "Up");
         assert!(parse_hotkey("Ctrl+Ctrl").is_none());
         assert!(parse_hotkey("Ctrl+Shift+M+N").is_none());
+    }
+
+    #[test]
+    fn update_preferences_persist_and_old_files_get_defaults() {
+        let s = Settings::default();
+        assert!(s.updates.auto_check);
+        assert_eq!(s.updates.last_checked, None);
+
+        // A settings file from before the updates section loads with defaults.
+        let old = r#"{"theme":"light","hotkey":"Ctrl+Alt+M"}"#;
+        let parsed: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.theme, ThemeMode::Light);
+        assert!(parsed.updates.auto_check);
+
+        let dir = std::env::temp_dir().join(format!("deryxen-test-upd-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut saved = Settings::default();
+        saved.updates.auto_check = false;
+        saved.updates.last_checked = Some(1_800_000_000);
+        saved.save(&file).unwrap();
+        let (loaded, warning) = Settings::load(&file);
+        assert!(warning.is_none());
+        assert!(!loaded.updates.auto_check);
+        assert_eq!(loaded.updates.last_checked, Some(1_800_000_000));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
