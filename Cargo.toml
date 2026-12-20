@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/deryxen-core", "crates/deryxen"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["Ayush"]
+repository = "https://github.com/ayusharyaneth/Loml"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

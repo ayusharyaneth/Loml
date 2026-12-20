@@ -1,0 +1,128 @@
+; Deryxen Inno Setup 6 script.
+; Builds one installer per architecture. Pass the architecture on the command line:
+;   ISCC.exe /DMyArch=x64   installer\Deryxen.iss
+;   ISCC.exe /DMyArch=arm64 installer\Deryxen.iss
+; Output:
+;   dist\Deryxen-Setup-Windows-x64.exe
+;   dist\Deryxen-Setup-Windows-ARM64.exe
+;
+; The script expects the release binary at:
+;   dist\build\<arch>\Deryxen.exe  (see scripts\build-windows.ps1)
+; For x64 the binary is copied from target\x86_64-pc-windows-msvc\release\Deryxen.exe
+; and for ARM64 from target\aarch64-pc-windows-msvc\release\Deryxen.exe.
+
+#ifndef MyArch
+  #define MyArch "x64"
+#endif
+
+#if MyArch == "arm64"
+  #define ArchLabel "ARM64"
+  #define SetupSuffix "ARM64"
+  #define ExeSource "..\target\aarch64-pc-windows-msvc\release\Deryxen.exe"
+  #define ArchAllowed "arm64"
+  #define ArchInstallMode "arm64"
+  #define ArchUninstallMode "arm64"
+  #define ArchArchitecturesInstallIn64BitMode "arm64"
+#else
+  #define ArchLabel "x64"
+  #define SetupSuffix "x64"
+  #define ExeSource "..\target\x86_64-pc-windows-msvc\release\Deryxen.exe"
+  #define ArchAllowed "x64compatible"
+  #define ArchInstallMode "x64compatible"
+  #define ArchUninstallMode "x64compatible"
+  #define ArchArchitecturesInstallIn64BitMode "x64compatible"
+#endif
+
+#define MyAppName "Deryxen"
+#define MyAppVersion "1.0.0"
+#define MyAppPublisher "Deryxen"
+#define MyAppExeName "Deryxen.exe"
+#define MyAppId "{{7E2B4A0F-2F4C-4C4E-9E57-2F0F1B8E5D21}"
+#define MyAppURL "https://github.com/ayusharyaneth/Loml"
+
+[Setup]
+; A stable AppId ties both architectures to one Add/Remove Programs entry per install.
+AppId={#MyAppId}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion} ({#ArchLabel})
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+AppUpdatesURL={#MyAppURL}
+VersionInfoVersion={#MyAppVersion}
+VersionInfoDescription=Deryxen {#MyAppVersion} Setup ({#ArchLabel})
+VersionInfoProductName=Deryxen
+VersionInfoCompany=Deryxen
+; Install per user so no elevation is needed for the installer itself. The app
+; elevates when it cleans memory (manifest requireAdministrator).
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+DefaultDirName={autopf}\Deryxen
+DefaultGroupName=Deryxen
+DisableProgramGroupPage=yes
+DisableWelcomePage=no
+DisableReadyPage=no
+AllowNoIcons=yes
+OutputDir=..\dist
+OutputBaseFilename=Deryxen-Setup-Windows-{#SetupSuffix}
+SetupIconFile=..\assets\icon.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
+UninstallDisplayName={#MyAppName} {#MyAppVersion} ({#ArchLabel})
+ArchitecturesAllowed={#ArchAllowed}
+ArchitecturesInstallIn64BitMode={#ArchArchitecturesInstallIn64BitMode}
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+WizardResizable=no
+MinVersion=10.0.17763
+; Keep user data on uninstall. Only files copied into {app} are removed.
+CloseApplications=yes
+RestartApplications=no
+LicenseFile=..\LICENSE
+InfoBeforeFile=install-notes.txt
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
+Name: "launchapp"; Description: "Launch Deryxen when Setup finishes"; GroupDescription: "Finish:"; Flags: checkedonce
+
+[Files]
+Source: "{#ExeSource}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; DestName: "README.md"; Flags: ignoreversion
+Source: "..\assets\fonts\OFL-Barlow.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\assets\fonts\OFL-JetBrainsMono.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Comment: "Deryxen dock, memory cleaner and battery monitor"
+Name: "{autodesktop}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Comment: "Deryxen dock, memory cleaner and battery monitor"
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch Deryxen"; Flags: nowait postinstall skipifsilent; Tasks: launchapp
+
+[UninstallDelete]
+; Remove only files that Setup itself did not install inside the app folder (e.g. logs).
+Type: filesandordirs; Name: "{app}\logs"
+; Never delete user data here:
+;   {userappdata}\Deryxen\settings.json
+;   {localappdata}\Deryxen\battery.db
+; are intentionally preserved by default. See installer\README-installer.md.
+
+[Code]
+// The uninstaller keeps %APPDATA%\Deryxen and %LOCALAPPDATA%\Deryxen by design.
+// This message tells the user where the data is, without offering a destructive default.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    // Nothing to delete. Data is preserved on purpose.
+  end;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+end;

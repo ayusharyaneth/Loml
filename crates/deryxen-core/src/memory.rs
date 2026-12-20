@@ -1,0 +1,687 @@
+//! Physical memory statistics and the native memory cleaner.
+//!
+//! On Windows the cleaner uses documented and well-known native APIs:
+//! - `NtSetSystemInformation(SystemMemoryListInformation=80, cmd)` for
+//!   modified page list, standby list and low-priority standby list.
+//! - `NtSetSystemInformation(SystemCombinePhysicalMemoryInformation=130)` for
+//!   page combining.
+//! - `SetSystemFileCacheSize(-1, -1, 0)` for the system file cache working set.
+//! - `EmptyWorkingSet` for each non-excluded user process.
+//!
+//! Cleaning needs administrator rights (SeProfileSingleProcessPrivilege and
+//! SeIncreaseQuotaPrivilege). On other platforms every function is a safe stub.
+
+use crate::settings::CleanAreas;
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanArea {
+    CombinedPageList,
+    ModifiedPageList,
+    ProcessesWorkingSet,
+    SystemWorkingSet,
+    StandbyList,
+    StandbyListLowPriority,
+}
+
+impl CleanArea {
+    pub const ALL: [CleanArea; 6] = [
+        CleanArea::CombinedPageList,
+        CleanArea::ModifiedPageList,
+        CleanArea::ProcessesWorkingSet,
+        CleanArea::SystemWorkingSet,
+        CleanArea::StandbyList,
+        CleanArea::StandbyListLowPriority,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CleanArea::CombinedPageList => "Combined Page List",
+            CleanArea::ModifiedPageList => "Modified Page List",
+            CleanArea::ProcessesWorkingSet => "Processes Working Set",
+            CleanArea::SystemWorkingSet => "System File Cache",
+            CleanArea::StandbyList => "Standby List",
+            CleanArea::StandbyListLowPriority => "Standby List (Low Priority)",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            CleanArea::CombinedPageList => {
+                "Asks Windows to combine identical physical pages. Uses memory combining, class 130."
+            }
+            CleanArea::ModifiedPageList => {
+                "Writes unsaved pages to disk so they can move to the standby list."
+            }
+            CleanArea::ProcessesWorkingSet => {
+                "Trims unused pages from user processes. Excluded processes are skipped."
+            }
+            CleanArea::SystemWorkingSet => {
+                "Flushes the system file cache working set back to the standby list."
+            }
+            CleanArea::StandbyList => {
+                "Purges the whole standby list. Aggressive: apps must read cached data again."
+            }
+            CleanArea::StandbyListLowPriority => {
+                "Purges only priority-0 standby pages. The gentlest cache trim."
+            }
+        }
+    }
+
+    pub fn risk(self) -> &'static str {
+        match self {
+            CleanArea::CombinedPageList => "Safe",
+            CleanArea::ModifiedPageList => "Safe",
+            CleanArea::ProcessesWorkingSet => "Moderate",
+            CleanArea::SystemWorkingSet => "Moderate",
+            CleanArea::StandbyList => "Aggressive",
+            CleanArea::StandbyListLowPriority => "Gentle",
+        }
+    }
+
+    pub fn is_enabled(self, areas: &CleanAreas) -> bool {
+        match self {
+            CleanArea::CombinedPageList => areas.combined_page_list,
+            CleanArea::ModifiedPageList => areas.modified_page_list,
+            CleanArea::ProcessesWorkingSet => areas.processes_working_set,
+            CleanArea::SystemWorkingSet => areas.system_working_set,
+            CleanArea::StandbyList => areas.standby_list,
+            CleanArea::StandbyListLowPriority => areas.standby_list_low_priority,
+        }
+    }
+
+    pub fn enabled_list(areas: &CleanAreas) -> Vec<CleanArea> {
+        CleanArea::ALL
+            .iter()
+            .copied()
+            .filter(|a| a.is_enabled(areas))
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryStats {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub used_bytes: u64,
+    pub used_percent: f32,
+    /// Commit charge in use.
+    pub commit_used_bytes: u64,
+    /// Commit limit (RAM plus page file).
+    pub commit_limit_bytes: u64,
+    pub system_cache_bytes: u64,
+    pub process_count: u32,
+}
+
+impl MemoryStats {
+    pub fn free_percent(&self) -> f32 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            (self.available_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AreaResult {
+    pub area: CleanArea,
+    pub ok: bool,
+    pub freed_bytes: u64,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CleanReport {
+    pub requested_at: i64,
+    pub duration_ms: u64,
+    pub before: MemoryStats,
+    pub after: MemoryStats,
+    /// Available physical memory gained by the operation. Never negative.
+    pub freed_bytes: u64,
+    pub areas: Vec<AreaResult>,
+    pub trigger: String,
+    pub elevated: bool,
+    pub ok: bool,
+    pub summary: String,
+}
+
+impl CleanReport {
+    /// Text for the `areas` column in history.
+    pub fn areas_label(&self) -> String {
+        self.areas
+            .iter()
+            .map(|a| a.area.label().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+#[cfg(not(windows))]
+pub fn memory_stats() -> MemoryStats {
+    MemoryStats::default()
+}
+
+#[cfg(not(windows))]
+pub fn is_elevated() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn clean_memory(areas: &CleanAreas, _exclusions: &[String], trigger: &str) -> CleanReport {
+    let now = Utc::now().timestamp();
+    let list = CleanArea::enabled_list(areas);
+    let results: Vec<AreaResult> = if list.is_empty() {
+        Vec::new()
+    } else {
+        vec![AreaResult {
+            area: list[0],
+            ok: false,
+            freed_bytes: 0,
+            detail: "Memory cleaning is only available on Windows.".to_string(),
+        }]
+    };
+    CleanReport {
+        requested_at: now,
+        duration_ms: 0,
+        before: MemoryStats::default(),
+        after: MemoryStats::default(),
+        freed_bytes: 0,
+        areas: results,
+        trigger: trigger.to_string(),
+        elevated: false,
+        ok: false,
+        summary: "Memory cleaning is only available on Windows.".to_string(),
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use crate::settings::is_excluded;
+    use std::ffi::c_void;
+    use std::time::Instant;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_NOT_ALL_ASSIGNED, HANDLE, LUID,
+    };
+    use windows_sys::Win32::Security::{
+        AdjustTokenPrivileges, GetTokenInformation, LookupPrivilegeValueW, TokenElevation,
+        LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION,
+        TOKEN_PRIVILEGES, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LoadLibraryW,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{
+        EmptyWorkingSet, EnumProcesses, GetPerformanceInfo, PERFORMANCE_INFORMATION,
+    };
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
+        QueryFullProcessImageNameW, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
+    };
+
+    const SYSTEM_MEMORY_LIST_INFORMATION: u32 = 80;
+    const SYSTEM_COMBINE_PHYSICAL_MEMORY_INFORMATION: u32 = 130;
+    const MEMORY_FLUSH_MODIFIED_LIST: u32 = 3;
+    const MEMORY_PURGE_STANDBY_LIST: u32 = 4;
+    const MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST: u32 = 5;
+
+    #[repr(C)]
+    struct MemoryCombineInformationEx {
+        event_handle: HANDLE,
+        pages_combined: usize,
+        flags: u32,
+    }
+
+    unsafe fn wide(name: &str) -> Vec<u16> {
+        name.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    unsafe fn enable_privilege(name: &str) -> bool {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        ) == 0
+        {
+            return false;
+        }
+        let wname = wide(name);
+        let mut luid = LUID {
+            LowPart: 0,
+            HighPart: 0,
+        };
+        let mut ok = false;
+        if LookupPrivilegeValueW(std::ptr::null(), wname.as_ptr(), &mut luid) != 0 {
+            let tp = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            let adjusted =
+                AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut());
+            ok = adjusted != 0 && GetLastError() != ERROR_NOT_ALL_ASSIGNED;
+        }
+        CloseHandle(token);
+        ok
+    }
+
+    unsafe fn enable_cleaner_privileges() -> bool {
+        let a = enable_privilege("SeProfileSingleProcessPrivilege");
+        let b = enable_privilege("SeIncreaseQuotaPrivilege");
+        let _ = enable_privilege("SeDebugPrivilege");
+        a || b
+    }
+
+    unsafe fn nt_set_system_information(class: u32, buffer: *const c_void, len: u32) -> i32 {
+        let module = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+        if module.is_null() {
+            return i32::MIN;
+        }
+        let Some(proc) = GetProcAddress(module, b"NtSetSystemInformation\0".as_ptr()) else {
+            return i32::MIN;
+        };
+        let func: unsafe extern "system" fn(u32, *const c_void, u32) -> i32 =
+            std::mem::transmute(proc);
+        func(class, buffer, len)
+    }
+
+    unsafe fn memory_list_command(command: u32) -> i32 {
+        nt_set_system_information(
+            SYSTEM_MEMORY_LIST_INFORMATION,
+            &command as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        )
+    }
+
+    /// Ask the kernel to combine identical physical pages. Returns the number of pages combined.
+    unsafe fn combine_pages() -> (i32, usize) {
+        let info = MemoryCombineInformationEx {
+            event_handle: std::ptr::null_mut(),
+            pages_combined: 0,
+            flags: 0,
+        };
+        let status = nt_set_system_information(
+            SYSTEM_COMBINE_PHYSICAL_MEMORY_INFORMATION,
+            &info as *const _ as *const c_void,
+            std::mem::size_of::<MemoryCombineInformationEx>() as u32,
+        );
+        (status, info.pages_combined)
+    }
+
+    unsafe fn trim_system_file_cache() -> (bool, u32) {
+        let module = LoadLibraryW(wide("kernel32.dll").as_ptr());
+        if module.is_null() {
+            return (false, 0);
+        }
+        let Some(proc) = GetProcAddress(module, b"SetSystemFileCacheSize\0".as_ptr()) else {
+            return (false, 0);
+        };
+        let func: unsafe extern "system" fn(usize, usize, u32) -> i32 = std::mem::transmute(proc);
+        // (SIZE_T)-1 for both limits flushes the cache working set.
+        let ok = func(usize::MAX, usize::MAX, 0);
+        (ok != 0, GetLastError())
+    }
+
+    fn nt_detail(status: i32) -> String {
+        if status >= 0 {
+            "Completed.".to_string()
+        } else {
+            format!("Windows returned NTSTATUS 0x{:08X}.", status as u32)
+        }
+    }
+
+    fn win_error_detail(prefix: &str, err: u32) -> String {
+        format!("{prefix} (Windows error {err}).")
+    }
+
+    /// Trim working sets of all accessible, non-excluded processes.
+    /// Returns (trimmed, skipped, failed).
+    unsafe fn trim_process_working_sets(exclusions: &[String]) -> (u32, u32, u32) {
+        let mut trimmed = 0u32;
+        let mut skipped = 0u32;
+        let mut failed = 0u32;
+        let me = GetCurrentProcessId();
+
+        let mut capacity = 2048usize;
+        let mut pids: Vec<u32> = Vec::new();
+        for _ in 0..6 {
+            pids.resize(capacity, 0);
+            let mut needed = 0u32;
+            let bytes = capacity * std::mem::size_of::<u32>();
+            if EnumProcesses(pids.as_mut_ptr(), bytes as u32, &mut needed) == 0 {
+                break;
+            }
+            let count = (needed as usize / std::mem::size_of::<u32>()).min(capacity);
+            if count < capacity {
+                pids.truncate(count);
+                break;
+            }
+            capacity *= 2;
+        }
+        if pids.is_empty() {
+            return (0, 0, 0);
+        }
+
+        let mut name_buf = [0u16; 1024];
+        for pid in pids {
+            if pid == 0 || pid == me {
+                continue;
+            }
+            let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
+            if handle.is_null() {
+                failed += 1;
+                continue;
+            }
+            let mut len = name_buf.len() as u32;
+            let have_name =
+                QueryFullProcessImageNameW(handle, 0, name_buf.as_mut_ptr(), &mut len) != 0;
+            if have_name {
+                let full = String::from_utf16_lossy(&name_buf[..len as usize]);
+                let file = full.rsplit(['\\', '/']).next().unwrap_or(&full);
+                if is_excluded(file, exclusions) {
+                    skipped += 1;
+                    CloseHandle(handle);
+                    continue;
+                }
+            }
+            if EmptyWorkingSet(handle) != 0 {
+                trimmed += 1;
+            } else {
+                failed += 1;
+            }
+            CloseHandle(handle);
+        }
+        (trimmed, skipped, failed)
+    }
+
+    fn run_area(area: CleanArea, exclusions: &[String]) -> AreaResult {
+        unsafe {
+            match area {
+                CleanArea::CombinedPageList => {
+                    let (status, pages) = combine_pages();
+                    AreaResult {
+                        area,
+                        ok: status >= 0,
+                        freed_bytes: 0,
+                        detail: if status >= 0 {
+                            format!(
+                                "Combined {pages} pages ({:.1} MB).",
+                                pages as f64 * 4096.0 / (1024.0 * 1024.0)
+                            )
+                        } else {
+                            nt_detail(status)
+                        },
+                    }
+                }
+                CleanArea::ModifiedPageList => {
+                    let status = memory_list_command(MEMORY_FLUSH_MODIFIED_LIST);
+                    AreaResult {
+                        area,
+                        ok: status >= 0,
+                        freed_bytes: 0,
+                        detail: if status >= 0 {
+                            "Modified pages were written to disk.".to_string()
+                        } else {
+                            nt_detail(status)
+                        },
+                    }
+                }
+                CleanArea::ProcessesWorkingSet => {
+                    let (trimmed, skipped, failed) = trim_process_working_sets(exclusions);
+                    let ok = trimmed > 0 || (failed == 0 && skipped > 0);
+                    AreaResult {
+                        area,
+                        ok,
+                        freed_bytes: 0,
+                        detail: format!(
+                            "Trimmed {trimmed} processes. Skipped {skipped} excluded, {failed} could not be opened or trimmed."
+                        ),
+                    }
+                }
+                CleanArea::SystemWorkingSet => {
+                    let (ok, err) = trim_system_file_cache();
+                    AreaResult {
+                        area,
+                        ok,
+                        freed_bytes: 0,
+                        detail: if ok {
+                            "System file cache working set was flushed.".to_string()
+                        } else {
+                            win_error_detail("Could not flush the system file cache", err)
+                        },
+                    }
+                }
+                CleanArea::StandbyList => {
+                    let status = memory_list_command(MEMORY_PURGE_STANDBY_LIST);
+                    AreaResult {
+                        area,
+                        ok: status >= 0,
+                        freed_bytes: 0,
+                        detail: if status >= 0 {
+                            "Standby list purge requested.".to_string()
+                        } else {
+                            nt_detail(status)
+                        },
+                    }
+                }
+                CleanArea::StandbyListLowPriority => {
+                    let status = memory_list_command(MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST);
+                    AreaResult {
+                        area,
+                        ok: status >= 0,
+                        freed_bytes: 0,
+                        detail: if status >= 0 {
+                            "Low-priority standby purge requested.".to_string()
+                        } else {
+                            nt_detail(status)
+                        },
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn memory_stats() -> MemoryStats {
+        unsafe {
+            let mut ms = MEMORYSTATUSEX {
+                dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+                ..std::mem::zeroed()
+            };
+            let have_mem = GlobalMemoryStatusEx(&mut ms) != 0;
+            let mut perf: PERFORMANCE_INFORMATION = std::mem::zeroed();
+            perf.cb = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+            let have_perf = GetPerformanceInfo(&mut perf, perf.cb) != 0;
+            let page = if have_perf && perf.PageSize > 0 {
+                perf.PageSize as u64
+            } else {
+                4096
+            };
+            let total = if have_mem { ms.ullTotalPhys } else { 0 };
+            let available = if have_mem { ms.ullAvailPhys } else { 0 };
+            let used = total.saturating_sub(available);
+            let (commit_used, commit_limit, cache, processes) = if have_perf {
+                (
+                    perf.CommitTotal as u64 * page,
+                    perf.CommitLimit as u64 * page,
+                    perf.SystemCache as u64 * page,
+                    perf.ProcessCount,
+                )
+            } else if have_mem {
+                (
+                    ms.ullTotalPageFile.saturating_sub(ms.ullAvailPageFile),
+                    ms.ullTotalPageFile,
+                    0,
+                    perf.ProcessCount,
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
+            MemoryStats {
+                total_bytes: total,
+                available_bytes: available,
+                used_bytes: used,
+                used_percent: if total > 0 {
+                    (used as f64 / total as f64 * 100.0) as f32
+                } else {
+                    0.0
+                },
+                commit_used_bytes: commit_used,
+                commit_limit_bytes: commit_limit,
+                system_cache_bytes: cache,
+                process_count: processes,
+            }
+        }
+    }
+
+    pub fn is_elevated() -> bool {
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return false;
+            }
+            let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+            let mut returned = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                &mut elevation as *mut _ as *mut c_void,
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut returned,
+            );
+            CloseHandle(token);
+            ok != 0 && elevation.TokenIsElevated != 0
+        }
+    }
+
+    pub fn clean_memory(areas: &CleanAreas, exclusions: &[String], trigger: &str) -> CleanReport {
+        let started = Instant::now();
+        let requested_at = Utc::now().timestamp();
+        let before = memory_stats();
+        let elevated = is_elevated();
+        let list = CleanArea::enabled_list(areas);
+
+        if list.is_empty() {
+            return CleanReport {
+                requested_at,
+                duration_ms: started.elapsed().as_millis() as u64,
+                before,
+                after: before,
+                freed_bytes: 0,
+                areas: Vec::new(),
+                trigger: trigger.to_string(),
+                elevated,
+                ok: false,
+                summary:
+                    "No memory areas are selected. Select at least one area in Memory Cleaner."
+                        .to_string(),
+            };
+        }
+
+        unsafe {
+            enable_cleaner_privileges();
+        }
+
+        let mut results = Vec::with_capacity(list.len());
+        for area in list {
+            let available_before = memory_stats().available_bytes;
+            let mut result = run_area(area, exclusions);
+            // Give the memory manager a moment to move pages before measuring.
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            let available_after = memory_stats().available_bytes;
+            result.freed_bytes = available_after.saturating_sub(available_before);
+            results.push(result);
+        }
+
+        let after = memory_stats();
+        let freed = after.available_bytes.saturating_sub(before.available_bytes);
+        let succeeded = results.iter().filter(|r| r.ok).count();
+        let ok = succeeded > 0;
+        let summary = if !elevated && !ok {
+            "Administrator rights are required. Restart Deryxen as administrator and try again."
+                .to_string()
+        } else if ok {
+            format!(
+                "{} of {} areas completed. Available memory changed from {} to {}.",
+                succeeded,
+                results.len(),
+                crate::format::bytes(before.available_bytes),
+                crate::format::bytes(after.available_bytes)
+            )
+        } else {
+            "No area completed. Check the result details below.".to_string()
+        };
+
+        CleanReport {
+            requested_at,
+            duration_ms: started.elapsed().as_millis() as u64,
+            before,
+            after,
+            freed_bytes: freed,
+            areas: results,
+            trigger: trigger.to_string(),
+            elevated,
+            ok,
+            summary,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use win::{clean_memory, is_elevated, memory_stats};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn area_lists_follow_toggles() {
+        let areas = CleanAreas::default();
+        let list = CleanArea::enabled_list(&areas);
+        assert!(list.contains(&CleanArea::CombinedPageList));
+        assert!(list.contains(&CleanArea::StandbyListLowPriority));
+        assert!(list.contains(&CleanArea::SystemWorkingSet));
+        assert!(list.contains(&CleanArea::ProcessesWorkingSet));
+        assert!(!list.contains(&CleanArea::StandbyList));
+        assert_eq!(list.len(), areas.count());
+
+        let none = CleanAreas {
+            combined_page_list: false,
+            modified_page_list: false,
+            processes_working_set: false,
+            system_working_set: false,
+            standby_list: false,
+            standby_list_low_priority: false,
+        };
+        assert!(!none.any());
+        assert!(CleanArea::enabled_list(&none).is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn non_windows_clean_is_a_honest_stub() {
+        let report = clean_memory(&CleanAreas::default(), &[], "Manual");
+        assert!(!report.ok);
+        assert!(!report.elevated);
+        assert_eq!(report.freed_bytes, 0);
+        assert!(report.summary.contains("only available on Windows"));
+    }
+
+    #[test]
+    fn free_percent_handles_zero_total() {
+        let s = MemoryStats::default();
+        assert_eq!(s.free_percent(), 0.0);
+        let s = MemoryStats {
+            total_bytes: 1000,
+            available_bytes: 250,
+            ..Default::default()
+        };
+        assert!((s.free_percent() - 25.0).abs() < 0.01);
+    }
+}
