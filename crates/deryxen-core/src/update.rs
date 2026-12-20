@@ -371,10 +371,7 @@ pub fn auto_check_due(
     if !enabled || startup_elapsed_secs < AUTO_CHECK_DELAY_SECS {
         return false;
     }
-    match last_checked {
-        Some(ts) if ts > 0 && now >= ts && now - ts < AUTO_CHECK_INTERVAL_SECS => false,
-        _ => true,
-    }
+    !matches!(last_checked, Some(ts) if ts > 0 && now >= ts && now - ts < AUTO_CHECK_INTERVAL_SECS)
 }
 
 /// Short release date such as `20 Dec 2026` from an RFC 3339 timestamp.

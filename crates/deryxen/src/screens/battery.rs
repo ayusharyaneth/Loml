@@ -35,7 +35,7 @@ impl DeryxenApp {
                 }
                 if bat.present {
                     let low = bat.power_source == PowerSource::Battery
-                        && bat.percent.map_or(false, |v| v <= 20);
+                        && bat.percent.is_some_and(|v| v <= 20);
                     widgets::status_pill(
                         ui,
                         bat.status_label(),
@@ -93,7 +93,7 @@ impl DeryxenApp {
             let left_w = (avail * 0.42).clamp(330.0, 470.0);
             let right_w = (avail - left_w - 14.0).max(330.0);
             let pct = bat.percent;
-            let low = pct.map_or(false, |v| v <= 20);
+            let low = pct.is_some_and(|v| v <= 20);
             let gauge_color = if bat.charging {
                 p.accent
             } else if low && bat.power_source == PowerSource::Battery {
@@ -193,7 +193,7 @@ impl DeryxenApp {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 widgets::label(
                                     ui,
-                                    &bat.health_percent.map(|h| format!("{h:.1}%")).unwrap_or_else(|| "Unavailable".to_string()),
+                                    bat.health_percent.map(|h| format!("{h:.1}%")).unwrap_or_else(|| "Unavailable".to_string()),
                                     font_mono_medium(12.5),
                                     p.text,
                                 );

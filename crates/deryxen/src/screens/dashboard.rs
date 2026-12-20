@@ -219,7 +219,7 @@ impl DeryxenApp {
                                 } else if bat.charging {
                                     widgets::status_pill(ui, "Charging", Tone::Success, &p);
                                 } else if bat.power_source == PowerSource::Battery {
-                                    let low = bat.percent.map_or(false, |v| v <= 20);
+                                    let low = bat.percent.is_some_and(|v| v <= 20);
                                     widgets::status_pill(
                                         ui,
                                         if low { "Low" } else { "On battery" },

@@ -695,6 +695,7 @@ impl DeryxenApp {
         }
     }
 
+    #[allow(clippy::while_let_loop)]
     fn poll_updates(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.update_check_rx {
             match rx.try_recv() {
@@ -1195,7 +1196,7 @@ impl DeryxenApp {
             let tone = if self.battery.charging {
                 Tone::Success
             } else if self.battery.power_source == deryxen_core::battery::PowerSource::Battery
-                && self.battery.percent.map_or(false, |v| v <= 20)
+                && self.battery.percent.is_some_and(|v| v <= 20)
             {
                 Tone::Danger
             } else {
@@ -1628,7 +1629,7 @@ fn render_optimize_notice(
             }
 
             let pointer = vctx.input(|i| i.pointer.latest_pos());
-            outcome.hovered = pointer.map_or(false, |pos| toast.contains(pos));
+            outcome.hovered = pointer.is_some_and(|pos| toast.contains(pos));
             if close_resp.clicked() {
                 outcome.dismiss = true;
             } else if more_resp.clicked() {

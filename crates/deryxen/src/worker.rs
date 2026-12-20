@@ -217,7 +217,7 @@ impl Worker {
                 let low = snapshot.power_source == PowerSource::Battery
                     && snapshot
                         .percent
-                        .map_or(false, |p| p <= cfg.low_battery_percent)
+                        .is_some_and(|p| p <= cfg.low_battery_percent)
                     && !snapshot.charging;
                 if low && !self.low_notified {
                     self.low_notified = true;
@@ -227,7 +227,7 @@ impl Worker {
                         || snapshot.charging
                         || snapshot
                             .percent
-                            .map_or(true, |p| p > cfg.low_battery_percent.saturating_add(5));
+                            .is_none_or(|p| p > cfg.low_battery_percent.saturating_add(5));
                     if recovered {
                         self.low_notified = false;
                     }
