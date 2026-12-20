@@ -1,0 +1,172 @@
+name: Build, test and release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core-tests:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: core-linux
+      - name: Run platform-independent tests
+        run: cargo test -p deryxen-core
+
+  build-windows:
+    name: Windows ${{ matrix.arch }} (${{ matrix.target }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            installer: Deryxen-Setup-Windows-x64.exe
+            raw: Deryxen-Windows-x64.exe
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            installer: Deryxen-Setup-Windows-ARM64.exe
+            raw: Deryxen-Windows-ARM64.exe
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-${{ matrix.arch }}
+
+      - name: Run core tests
+        run: cargo test -p deryxen-core
+
+      - name: Build native ${{ matrix.arch }} release
+        run: cargo build --release --locked -p deryxen --target ${{ matrix.target }}
+
+      - name: Stage raw executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/Deryxen.exe" "dist/${{ matrix.raw }}" -Force
+          $info = Get-Item "dist/${{ matrix.raw }}"
+          $info.VersionInfo | Format-List FileDescription, ProductName, FileVersion, ProductVersion, OriginalFilename
+          if ($env:RUNNER_ARCH -eq "X64") {
+            # Confirm the PE machine type, so an emulated or wrong-architecture build fails loudly.
+            $bytes = [System.IO.File]::ReadAllBytes($info.FullName)
+            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+            Write-Host ("PE machine: 0x{0:X4}" -f $machine)
+            if ("${{ matrix.arch }}" -eq "x64" -and $machine -ne 0x8664) { throw "Expected x64 PE (0x8664)" }
+            if ("${{ matrix.arch }}" -eq "arm64" -and $machine -ne 0xAA64) { throw "Expected ARM64 PE (0xAA64)" }
+          }
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}", "$env:ProgramFiles" -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after installing Inno Setup" }
+          Write-Host "ISCC: $iscc"
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build ${{ matrix.arch }} installer
+        shell: pwsh
+        run: |
+          & $env:ISCC "/DMyArch=${{ matrix.arch }}" "installer\Deryxen.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $path = "dist/${{ matrix.installer }}"
+          if (-not (Test-Path $path)) { throw "Missing installer: $path" }
+          Get-Item $path | Format-List Name, Length, VersionInfo
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-FileHash "dist/${{ matrix.installer }}", "dist/${{ matrix.raw }}" -Algorithm SHA256 |
+            ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } |
+            Tee-Object -FilePath "dist/SHA256SUMS-${{ matrix.arch }}.txt" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload ${{ matrix.arch }} artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Deryxen-Windows-${{ matrix.arch }}
+          path: |
+            dist/${{ matrix.installer }}
+            dist/${{ matrix.raw }}
+            dist/SHA256SUMS-${{ matrix.arch }}.txt
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [core-tests, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download x64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Deryxen-Windows-x64
+          path: release-assets
+
+      - name: Download ARM64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: Deryxen-Windows-ARM64
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## Deryxen ${{ github.ref_name }}
+
+            Native Windows 11 desktop utility: dock, memory cleaner and battery monitor.
+
+            | Asset | Architecture | Notes |
+            | --- | --- | --- |
+            | `Deryxen-Setup-Windows-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
+            | `Deryxen-Setup-Windows-ARM64.exe` | ARM64 | Native ARM64 installer (no x64 emulation) |
+            | `Deryxen-Windows-x64.exe` | x64 | Standalone executable |
+            | `Deryxen-Windows-ARM64.exe` | ARM64 | Standalone executable |
+
+            The uninstaller keeps user data in `%APPDATA%\Deryxen` and `%LOCALAPPDATA%\Deryxen` by default.
+            SHA-256 checksums are included in `SHA256SUMS-*.txt`.
+
+            The executables and installers are not code-signed, so Windows SmartScreen may show a warning on first run.
+          files: |
+            release-assets/Deryxen-Setup-Windows-x64.exe
+            release-assets/Deryxen-Setup-Windows-ARM64.exe
+            release-assets/Deryxen-Windows-x64.exe
+            release-assets/Deryxen-Windows-ARM64.exe
+            release-assets/SHA256SUMS-x64.txt
+            release-assets/SHA256SUMS-arm64.txt
+          fail_on_unmatched_files: true

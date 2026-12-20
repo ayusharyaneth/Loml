@@ -1,0 +1,1001 @@
+//! Application state, event loop and the main window frame.
+
+use crate::platform;
+use crate::theme::{self, Palette, ThemeMode};
+use crate::widgets::{self, Icon, Tone};
+use crate::worker::{self, AppEvent, RuntimeConfig, WorkerCmd};
+use chrono::Utc;
+use deryxen_core::battery::{
+    build_chart, compute_stats, BatterySample, BatterySnapshot, BatteryStats, ChartPoint,
+    HistoryRange,
+};
+use deryxen_core::battery_win::{read_battery_snapshot, BatteryDetails};
+use deryxen_core::dock::{self, RunningApp};
+use deryxen_core::format;
+use deryxen_core::history::{CleanEventRow, HistoryStore};
+use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
+use deryxen_core::process::ProcessInfo;
+#[cfg(windows)]
+use deryxen_core::settings::parse_hotkey;
+use deryxen_core::settings::{AppPaths, PinnedApp, Settings};
+use deryxen_core::startup::apply_autostart;
+use eframe::egui::{
+    self, Align, Align2, CornerRadius, Frame, Layout, Margin, RichText, Stroke, TextureHandle,
+};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub fn now_ts() -> i64 {
+    Utc::now().timestamp()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Dashboard,
+    Dock,
+    Memory,
+    Battery,
+    History,
+    Settings,
+}
+
+impl Screen {
+    pub const ALL: [Screen; 6] = [
+        Screen::Dashboard,
+        Screen::Dock,
+        Screen::Memory,
+        Screen::Battery,
+        Screen::History,
+        Screen::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Screen::Dashboard => "Overview",
+            Screen::Dock => "Dock",
+            Screen::Memory => "Memory Cleaner",
+            Screen::Battery => "Battery Monitor",
+            Screen::History => "Activity History",
+            Screen::Settings => "Settings",
+        }
+    }
+
+    pub fn nav_label(self) -> &'static str {
+        match self {
+            Screen::Dashboard => "Overview",
+            Screen::Dock => "Dock",
+            Screen::Memory => "Memory Cleaner",
+            Screen::Battery => "Battery Monitor",
+            Screen::History => "Activity History",
+            Screen::Settings => "Settings",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Screen::Dashboard => Icon::Dashboard,
+            Screen::Dock => Icon::Dock,
+            Screen::Memory => Icon::Memory,
+            Screen::Battery => Icon::Battery,
+            Screen::History => Icon::History,
+            Screen::Settings => Icon::Settings,
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Screen::Dashboard => "A calm overview of memory, battery and the dock.",
+            Screen::Dock => "Pin your apps and keep the ones you use within reach.",
+            Screen::Memory => "Release cached and unused pages with native Windows APIs.",
+            Screen::Battery => "Live battery status, health details and recorded history.",
+            Screen::History => "Stored battery samples and memory optimizations on this PC.",
+            Screen::Settings => "Appearance, startup, battery history and local data.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryTab {
+    Battery,
+    Cleanup,
+}
+
+#[derive(Clone)]
+pub struct Toast {
+    pub text: String,
+    pub tone: Tone,
+    pub created: Instant,
+    pub ttl: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct PinPopup {
+    pub name: String,
+    pub pinned_path: String,
+    pub hwnds: Vec<isize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinAction {
+    Cancel,
+    Unpin,
+    Close,
+}
+
+pub const PINNED_POPUP_TEXT: &str = "App is pinned. Unpin it first to close the app.";
+
+pub struct DeryxenApp {
+    pub(crate) paths: AppPaths,
+    pub(crate) settings: Settings,
+    pub(crate) runtime: Arc<Mutex<RuntimeConfig>>,
+    pub(crate) db: Arc<Mutex<HistoryStore>>,
+    pub(crate) screen: Screen,
+    pub(crate) dark: bool,
+    pub(crate) palette: Palette,
+
+    pub(crate) memory: MemoryStats,
+    pub(crate) battery: BatterySnapshot,
+    pub(crate) processes: Vec<ProcessInfo>,
+    pub(crate) running: Vec<RunningApp>,
+    pub(crate) running_refreshed: Instant,
+    pub(crate) elevated: bool,
+
+    pub(crate) tx: Sender<WorkerCmd>,
+    pub(crate) rx: Receiver<AppEvent>,
+    pub(crate) last_report: Option<CleanReport>,
+    pub(crate) last_clean_event: Option<CleanEventRow>,
+    pub(crate) clean_events: Vec<CleanEventRow>,
+    pub(crate) chart_samples: Vec<BatterySample>,
+    pub(crate) chart_points: Vec<ChartPoint>,
+    pub(crate) chart_stats: BatteryStats,
+    pub(crate) chart_range: HistoryRange,
+    pub(crate) history_tab: HistoryTab,
+    pub(crate) monitoring_started_at: Option<i64>,
+    pub(crate) sample_count: i64,
+    pub(crate) cleaning: bool,
+    pub(crate) cleaning_started: Option<Instant>,
+
+    pub(crate) toasts: Vec<Toast>,
+    pub(crate) pin_popup: Option<PinPopup>,
+    pub(crate) new_exclusion: String,
+    pub(crate) new_pin_name: String,
+    pub(crate) new_pin_path: String,
+    pub(crate) hotkey_input: String,
+    pub(crate) hotkey_error: Option<String>,
+    pub(crate) quit_requested: bool,
+    pub(crate) icons: HashMap<String, Option<TextureHandle>>,
+    pub(crate) started: Instant,
+
+    #[cfg(windows)]
+    tray: Option<platform::TrayState>,
+    #[cfg(windows)]
+    pub(crate) hotkey_state: Option<platform::HotkeyState>,
+}
+
+impl DeryxenApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, force_minimized: bool) -> Self {
+        let ctx = &cc.egui_ctx;
+        let paths = AppPaths::discover();
+        let (settings, settings_warning) = Settings::load(&paths.settings_file);
+        let system_dark = platform::system_prefers_dark();
+        let palette = Palette::for_mode(settings.theme, system_dark);
+        theme::install_fonts(ctx);
+        theme::apply_style(ctx, &palette);
+
+        let (db, db_error) = match HistoryStore::open(&paths.database_file) {
+            Ok(db) => (db, None),
+            Err(err) => match HistoryStore::open_in_memory() {
+                Ok(db) => (
+                    db,
+                    Some(format!(
+                        "Battery history file could not be opened ({err}). History is kept in memory for this session."
+                    )),
+                ),
+                Err(_) => (
+                    HistoryStore::open_in_memory().expect("in-memory SQLite must open"),
+                    Some("Battery history is unavailable for this session.".to_string()),
+                ),
+            },
+        };
+        let db = Arc::new(Mutex::new(db));
+
+        let runtime = Arc::new(Mutex::new(RuntimeConfig::from(&settings)));
+        let (tx, rx) = worker::spawn_worker(ctx.clone(), db.clone(), runtime.clone());
+
+        let memory = memory_stats();
+        let battery = read_battery_snapshot(&BatteryDetails::default());
+        let elevated = is_elevated();
+        let hotkey_input = settings.hotkey.clone();
+
+        let mut app = Self {
+            paths,
+            settings,
+            runtime,
+            db,
+            screen: Screen::Dashboard,
+            dark: palette.is_dark,
+            palette,
+            memory,
+            battery,
+            processes: Vec::new(),
+            running: Vec::new(),
+            running_refreshed: Instant::now() - Duration::from_secs(10),
+            elevated,
+            tx,
+            rx,
+            last_report: None,
+            last_clean_event: None,
+            clean_events: Vec::new(),
+            chart_samples: Vec::new(),
+            chart_points: Vec::new(),
+            chart_stats: BatteryStats::default(),
+            chart_range: HistoryRange::Day,
+            history_tab: HistoryTab::Battery,
+            monitoring_started_at: None,
+            sample_count: 0,
+            cleaning: false,
+            cleaning_started: None,
+            toasts: Vec::new(),
+            pin_popup: None,
+            new_exclusion: String::new(),
+            new_pin_name: String::new(),
+            new_pin_path: String::new(),
+            hotkey_input,
+            hotkey_error: None,
+            quit_requested: false,
+            icons: HashMap::new(),
+            started: Instant::now(),
+            #[cfg(windows)]
+            tray: None,
+            #[cfg(windows)]
+            hotkey_state: None,
+        };
+
+        if let Some(warning) = settings_warning {
+            app.toast(warning, Tone::Warning);
+        }
+        if let Some(err) = db_error {
+            app.toast(err, Tone::Warning);
+        }
+
+        #[cfg(windows)]
+        {
+            match platform::init_tray() {
+                Some(tray) => app.tray = Some(tray),
+                None => app.toast(
+                    "The notification-area icon could not be created. Deryxen still runs normally.",
+                    Tone::Warning,
+                ),
+            }
+            if let Some(spec) = parse_hotkey(&app.settings.hotkey) {
+                match platform::register_hotkey(&spec) {
+                    Ok(state) => app.hotkey_state = Some(state),
+                    Err(err) => {
+                        app.hotkey_error = Some(err.clone());
+                        app.toast(format!("Global hotkey is not active: {err}"), Tone::Warning);
+                    }
+                }
+            }
+        }
+
+        if app.settings.run_at_startup {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Err(err) = apply_autostart(true, &exe) {
+                    app.toast(err, Tone::Warning);
+                }
+            }
+        }
+
+        if force_minimized {
+            // The window starts hidden via NativeOptions; nothing else to do.
+        }
+
+        app.refresh_history();
+        app.refresh_running();
+        app
+    }
+
+    // ------------------------------------------------------------------
+    // Notifications and persistence
+    // ------------------------------------------------------------------
+
+    pub(crate) fn toast(&mut self, text: impl Into<String>, tone: Tone) {
+        self.toasts.push(Toast {
+            text: text.into(),
+            tone,
+            created: Instant::now(),
+            ttl: if tone == Tone::Danger || tone == Tone::Warning {
+                7.5
+            } else {
+                5.0
+            },
+        });
+        if self.toasts.len() > 4 {
+            let overflow = self.toasts.len() - 4;
+            self.toasts.drain(0..overflow);
+        }
+    }
+
+    pub(crate) fn save_settings(&mut self) {
+        self.settings.sanitize();
+        if let Err(err) = self.settings.save(&self.paths.settings_file) {
+            self.toast(format!("Settings could not be saved: {err}"), Tone::Danger);
+            return;
+        }
+        if let Ok(mut runtime) = self.runtime.lock() {
+            *runtime = RuntimeConfig::from(&self.settings);
+        }
+    }
+
+    pub(crate) fn refresh_history(&mut self) {
+        let now = now_ts();
+        let from = self.chart_range.from_ts(now);
+        let bucket = self.chart_range.bucket_seconds();
+        let Ok(db) = self.db.lock() else {
+            return;
+        };
+        let samples = db.battery_samples_since(from).unwrap_or_default();
+        let count = db.battery_sample_count().unwrap_or(0);
+        let started = db.monitoring_started_at().ok().flatten();
+        let events = db.clean_events(60).unwrap_or_default();
+        let last_event = db.last_clean_event().ok().flatten();
+        drop(db);
+
+        self.chart_stats = compute_stats(&samples, from, now, 900);
+        self.chart_points = build_chart(&samples, from, now, bucket);
+        self.chart_samples = samples;
+        self.sample_count = count;
+        self.monitoring_started_at = started;
+        self.clean_events = events;
+        self.last_clean_event = last_event;
+    }
+
+    pub(crate) fn refresh_running(&mut self) {
+        self.running = dock::running_apps();
+        self.running_refreshed = Instant::now();
+    }
+
+    pub(crate) fn set_history_range(&mut self, range: HistoryRange) {
+        if self.chart_range != range {
+            self.chart_range = range;
+            self.refresh_history();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Cleaning
+    // ------------------------------------------------------------------
+
+    pub(crate) fn request_clean(&mut self, trigger: &str) {
+        if self.cleaning {
+            return;
+        }
+        if !self.settings.cleaner.areas.any() {
+            self.toast(
+                "No memory areas are selected. Choose at least one in Memory Cleaner.",
+                Tone::Warning,
+            );
+            if self.screen != Screen::Memory {
+                self.screen = Screen::Memory;
+            }
+            return;
+        }
+        if !self.elevated {
+            self.toast(
+                "Administrator rights are required to clean memory. Restart Deryxen as administrator.",
+                Tone::Warning,
+            );
+            return;
+        }
+        self.cleaning = true;
+        self.cleaning_started = Some(Instant::now());
+        let _ = self.tx.send(WorkerCmd::Clean {
+            areas: self.settings.cleaner.areas,
+            exclusions: self.settings.cleaner.exclusions.clone(),
+            trigger: trigger.to_string(),
+        });
+    }
+
+    pub(crate) fn handle_events(&mut self, _ctx: &egui::Context) {
+        loop {
+            match self.rx.try_recv() {
+                Ok(AppEvent::Memory(stats)) => self.memory = stats,
+                Ok(AppEvent::Battery(snapshot)) => self.battery = snapshot,
+                Ok(AppEvent::Processes(list)) => self.processes = list,
+                Ok(AppEvent::CleanStarted) => {
+                    self.cleaning = true;
+                    self.cleaning_started = Some(Instant::now());
+                }
+                Ok(AppEvent::CleanFinished(report)) => {
+                    self.cleaning = false;
+                    self.cleaning_started = None;
+                    let completed = report.areas.iter().filter(|a| a.ok).count();
+                    let total = report.areas.len();
+                    let (text, tone) = if report.ok {
+                        if report.freed_bytes > 0 {
+                            (
+                                format!(
+                                    "{} freed · {completed}/{total} areas · {} ms",
+                                    format::bytes(report.freed_bytes),
+                                    report.duration_ms
+                                ),
+                                Tone::Success,
+                            )
+                        } else {
+                            (
+                                format!(
+                                    "Run complete · {completed}/{total} areas · no extra free memory this time"
+                                ),
+                                Tone::Info,
+                            )
+                        }
+                    } else {
+                        (report.summary.clone(), Tone::Warning)
+                    };
+                    self.toast(text, tone);
+                    self.last_report = Some(report);
+                    self.refresh_running();
+                    self.refresh_history();
+                }
+                Ok(AppEvent::HistoryUpdated) => self.refresh_history(),
+                Ok(AppEvent::LowBattery(snapshot)) => {
+                    let text = match snapshot.percent {
+                        Some(p) => format!("Battery is low at {p}%. Connect your charger."),
+                        None => "Battery is low. Connect your charger.".to_string(),
+                    };
+                    self.toast(text, Tone::Warning);
+                }
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Theme
+    // ------------------------------------------------------------------
+
+    pub(crate) fn apply_theme(&mut self, ctx: &egui::Context) {
+        let dark = match self.settings.theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => platform::system_prefers_dark(),
+        };
+        if dark != self.dark {
+            self.dark = dark;
+            self.palette = if dark {
+                Palette::dark()
+            } else {
+                Palette::light()
+            };
+            theme::apply_style(ctx, &self.palette);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Dock data helpers
+    // ------------------------------------------------------------------
+
+    pub(crate) fn icon_for_path(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        icon_path: Option<&str>,
+    ) -> Option<TextureHandle> {
+        let key = format!(
+            "{}|{}",
+            path.to_ascii_lowercase(),
+            icon_path.unwrap_or("").to_ascii_lowercase()
+        );
+        if let Some(cached) = self.icons.get(&key) {
+            return cached.clone();
+        }
+        let pixels: Option<(u32, u32, Vec<u8>)> = if let Some(custom) = icon_path {
+            load_icon_file(custom)
+        } else {
+            dock::extract_icon_rgba(path).map(|i| (i.width, i.height, i.rgba))
+        };
+        let texture = pixels.and_then(|(w, h, rgba)| {
+            if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize {
+                return None;
+            }
+            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            Some(ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR))
+        });
+        self.icons.insert(key, texture.clone());
+        texture
+    }
+
+    pub(crate) fn pin_running(&mut self, app: &RunningApp) {
+        if self
+            .settings
+            .dock
+            .pinned
+            .iter()
+            .any(|p| dock::paths_match(&app.process_path, &p.path))
+        {
+            return;
+        }
+        self.settings.dock.pinned.push(PinnedApp::new(
+            app.display_name.clone(),
+            app.process_path.clone(),
+        ));
+        self.save_settings();
+        self.toast(
+            format!("{} pinned to the dock.", app.display_name),
+            Tone::Success,
+        );
+    }
+
+    pub(crate) fn pin_manual(&mut self) {
+        let path = self.new_pin_path.trim().to_string();
+        if path.is_empty() {
+            self.toast("Enter an app path first, or use Browse.", Tone::Warning);
+            return;
+        }
+        let expanded = deryxen_core::settings::expand_env_vars(&path);
+        if !Path::new(&expanded).exists() {
+            self.toast(
+                format!("Deryxen could not find \"{expanded}\". Check the path and try again."),
+                Tone::Warning,
+            );
+            return;
+        }
+        if self
+            .settings
+            .dock
+            .pinned
+            .iter()
+            .any(|p| dock::paths_match(&expanded, &p.path))
+        {
+            self.toast("That app is already pinned.", Tone::Info);
+            return;
+        }
+        let name = if self.new_pin_name.trim().is_empty() {
+            dock::friendly_name(
+                Path::new(&expanded)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .as_deref()
+                    .unwrap_or("App"),
+            )
+        } else {
+            self.new_pin_name.trim().to_string()
+        };
+        self.settings
+            .dock
+            .pinned
+            .push(PinnedApp::new(name.clone(), path));
+        self.new_pin_name.clear();
+        self.new_pin_path.clear();
+        self.save_settings();
+        self.toast(format!("{name} pinned to the dock."), Tone::Success);
+    }
+
+    pub(crate) fn remove_pinned_exact(&mut self, pinned_path: &str, name: &str) {
+        self.settings
+            .dock
+            .pinned
+            .retain(|p| !(p.path == pinned_path && p.name == name));
+        self.save_settings();
+    }
+
+    pub(crate) fn unpin_by_index(&mut self, index: usize) {
+        if index < self.settings.dock.pinned.len() {
+            let removed = self.settings.dock.pinned.remove(index);
+            self.save_settings();
+            self.toast(format!("{} unpinned.", removed.name), Tone::Info);
+        }
+    }
+
+    pub(crate) fn move_pinned(&mut self, index: usize, delta: isize) {
+        let len = self.settings.dock.pinned.len();
+        if index >= len {
+            return;
+        }
+        let target = index as isize + delta;
+        if target < 0 || target >= len as isize {
+            return;
+        }
+        self.settings.dock.pinned.swap(index, target as usize);
+        self.save_settings();
+    }
+
+    pub(crate) fn close_app_windows(&mut self, name: &str, hwnds: &[isize]) {
+        let sent = dock::close_windows(hwnds);
+        self.refresh_running();
+        if sent > 0 {
+            self.toast(
+                format!("Asked {name} to close ({sent} window(s))."),
+                Tone::Info,
+            );
+        } else {
+            self.toast(
+                format!("{name} did not accept a close request."),
+                Tone::Warning,
+            );
+        }
+    }
+
+    pub(crate) fn resolve_pin_popup(&mut self, action: PinAction) {
+        let Some(popup) = self.pin_popup.take() else {
+            return;
+        };
+        match action {
+            PinAction::Cancel => {}
+            PinAction::Unpin => {
+                self.remove_pinned_exact(&popup.pinned_path, &popup.name);
+                self.toast(format!("{} was unpinned.", popup.name), Tone::Info);
+            }
+            PinAction::Close => {
+                self.remove_pinned_exact(&popup.pinned_path, &popup.name);
+                self.close_app_windows(&popup.name, &popup.hwnds);
+            }
+        }
+    }
+
+    pub(crate) fn elevate_and_restart(&mut self, ctx: &egui::Context) {
+        if platform::restart_as_admin() {
+            self.quit_requested = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            self.toast(
+                "Windows could not start an elevated copy. Close Deryxen and run it as administrator.",
+                Tone::Danger,
+            );
+        }
+    }
+
+    pub(crate) fn open_data_folder(&mut self) {
+        let dir = self.paths.data_dir.clone();
+        if !platform::open_in_explorer(&dir) {
+            self.toast(
+                format!("Could not open the data folder. It is at {}", dir.display()),
+                Tone::Warning,
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Frame
+    // ------------------------------------------------------------------
+
+    fn main_ui(&mut self, ctx: &egui::Context) {
+        let p = self.palette.clone();
+        egui::SidePanel::left("deryxen_sidebar")
+            .exact_width(212.0)
+            .resizable(false)
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar)
+                    .inner_margin(Margin::symmetric(14, 16)),
+            )
+            .show(ctx, |ui| self.sidebar_ui(ui));
+
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(p.bg)
+                    .inner_margin(Margin::symmetric(26, 14)),
+            )
+            .show(ctx, |ui| {
+                self.topbar_ui(ui);
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .id_salt("deryxen_page_scroll")
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        match self.screen {
+                            Screen::Dashboard => self.dashboard_ui(ui),
+                            Screen::Dock => self.dock_screen_ui(ui),
+                            Screen::Memory => self.memory_screen_ui(ui),
+                            Screen::Battery => self.battery_screen_ui(ui),
+                            Screen::History => self.history_screen_ui(ui),
+                            Screen::Settings => self.settings_screen_ui(ui),
+                        }
+                        ui.add_space(18.0);
+                    });
+            });
+    }
+
+    fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette.clone();
+        // Brand mark.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(36.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(10), p.accent);
+            ui.painter().text(
+                rect.center() + egui::vec2(0.0, -1.0),
+                Align2::CENTER_CENTER,
+                "D",
+                theme::font_bold(22.0),
+                p.on_accent,
+            );
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                widgets::label(ui, "Deryxen", theme::font_semibold(19.0), p.text);
+                widgets::label(ui, "SYSTEM UTILITY", theme::font_mono(9.0), p.text_faint);
+            });
+        });
+        ui.add_space(22.0);
+
+        let mut navigate_to: Option<Screen> = None;
+        for screen in Screen::ALL {
+            if widgets::nav_item(
+                ui,
+                screen.nav_label(),
+                screen.icon(),
+                self.screen == screen,
+                &p,
+            )
+            .clicked()
+            {
+                navigate_to = Some(screen);
+            }
+            ui.add_space(2.0);
+        }
+        if let Some(target) = navigate_to {
+            self.screen = target;
+            match target {
+                Screen::Dock => self.refresh_running(),
+                Screen::Battery | Screen::History => self.refresh_history(),
+                _ => {}
+            }
+        }
+
+        // Bottom block.
+        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+            widgets::label(
+                ui,
+                format!("Version {}", deryxen_core::VERSION),
+                theme::font_mono(10.5),
+                p.text_faint,
+            );
+            ui.add_space(2.0);
+            widgets::label(
+                ui,
+                "Native Windows 11 build",
+                theme::font_regular(11.5),
+                p.text_faint,
+            );
+            ui.add_space(10.0);
+            let (fill, color, text) = if self.elevated {
+                (p.success_soft, p.success, "Administrator")
+            } else {
+                (p.warning_soft, p.warning, "Standard user")
+            };
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.5, color);
+                widgets::label(ui, text, theme::font_medium(12.0), color);
+            });
+            let _ = (fill, p);
+            ui.add_space(6.0);
+            ui.separator();
+        });
+    }
+
+    fn topbar_ui(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette.clone();
+        let mem_pct = self.memory.used_percent;
+        let mem_tone = if mem_pct >= 90.0 {
+            Tone::Danger
+        } else if mem_pct >= 75.0 {
+            Tone::Warning
+        } else {
+            Tone::Accent
+        };
+        let (_, ram_color) = widgets::tone_colors(mem_tone, &p);
+        let ram_text = if self.memory.total_bytes > 0 {
+            format!(
+                "RAM {:.0}% · {} free",
+                mem_pct,
+                format::bytes(self.memory.available_bytes)
+            )
+        } else {
+            "RAM Unavailable".to_string()
+        };
+
+        let (bat_tone, bat_text) = if !self.battery.present {
+            (Tone::Neutral, "Battery Unavailable".to_string())
+        } else {
+            let text = match self.battery.percent {
+                Some(pct) => format!("Battery {pct}% · {}", self.battery.status_label()),
+                None => "Battery Unavailable".to_string(),
+            };
+            let tone = if self.battery.charging {
+                Tone::Success
+            } else if self.battery.power_source == deryxen_core::battery::PowerSource::Battery
+                && self.battery.percent.map_or(false, |v| v <= 20)
+            {
+                Tone::Danger
+            } else {
+                Tone::Info
+            };
+            (tone, text)
+        };
+
+        ui.horizontal(|ui| {
+            widgets::label(
+                ui,
+                format!("Deryxen  /  {}", self.screen.label()),
+                theme::font_mono(11.0),
+                p.text_faint,
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                widgets::status_pill(ui, &bat_text, bat_tone, &p);
+                widgets::status_pill(ui, &ram_text, mem_tone, &p);
+                if self.elevated {
+                    widgets::status_pill(ui, "Admin", Tone::Success, &p);
+                }
+                if self.cleaning {
+                    ui.spinner();
+                    widgets::label(ui, "Optimizing", theme::font_medium(12.0), p.accent_text);
+                }
+                let _ = ram_color;
+            });
+        });
+        ui.add_space(6.0);
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, p.divider);
+    }
+
+    fn show_toasts(&mut self, ctx: &egui::Context) {
+        let p = self.palette.clone();
+        let now = Instant::now();
+        self.toasts
+            .retain(|t| now.duration_since(t.created).as_secs_f32() < t.ttl);
+        if self.toasts.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("deryxen_toasts"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, [-18.0, -18.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.set_width(370.0);
+                ui.with_layout(Layout::bottom_up(Align::RIGHT), |ui| {
+                    for toast in self.toasts.iter().rev() {
+                        let (dot_bg, dot_fg) = widgets::tone_colors(toast.tone, &p);
+                        let _ = dot_bg;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(370.0, 0.0),
+                            Layout::top_down(Align::Max),
+                            |ui| {
+                                Frame::new()
+                                    .fill(p.surface)
+                                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(Margin::symmetric(14, 11))
+                                    .show(ui, |ui| {
+                                        ui.set_max_width(340.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 9.0;
+                                            let (r, _) = ui.allocate_exact_size(
+                                                egui::Vec2::splat(10.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().circle_filled(r.center(), 4.0, dot_fg);
+                                            widgets::label(
+                                                ui,
+                                                toast.text.clone(),
+                                                theme::font_regular(13.0),
+                                                p.text,
+                                            );
+                                        });
+                                    });
+                            },
+                        );
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+    }
+
+    fn show_pin_popup_modal(&mut self, ctx: &egui::Context) {
+        let Some(popup) = self.pin_popup.clone() else {
+            return;
+        };
+        let p = self.palette.clone();
+        let mut action = None;
+        egui::Area::new(egui::Id::new("deryxen_pin_modal"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::same(22))
+                    .show(ui, |ui| {
+                        ui.set_width(360.0);
+                        action = crate::dock_window::pin_popup_body(ui, &p, &popup);
+                    });
+            });
+        if let Some(a) = action {
+            self.resolve_pin_popup(a);
+        }
+    }
+
+    fn handle_window_close(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.settings.close_to_tray
+            && !self.quit_requested
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+}
+
+impl eframe::App for DeryxenApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.apply_theme(ctx);
+
+        #[cfg(windows)]
+        {
+            if let Some(action) = platform::poll_tray_action(&self.tray) {
+                match action {
+                    platform::TrayAction::Open => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    platform::TrayAction::Optimize => self.request_clean("Tray"),
+                    platform::TrayAction::Quit => {
+                        self.quit_requested = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+            if platform::hotkey_pressed(&self.hotkey_state) {
+                self.request_clean("Hotkey");
+            }
+        }
+
+        self.handle_events(ctx);
+
+        if self.running_refreshed.elapsed() >= Duration::from_secs(2) {
+            self.refresh_running();
+        }
+
+        self.handle_window_close(ctx);
+
+        self.main_ui(ctx);
+        self.show_toasts(ctx);
+
+        let dock_visible = self.settings.dock.enabled && self.dock_supported();
+        if !dock_visible && self.pin_popup.is_some() {
+            self.show_pin_popup_modal(ctx);
+        }
+        if self.dock_supported() {
+            self.show_dock(ctx);
+        }
+
+        let repaint_ms = if self.settings.dock.enabled && self.settings.dock.auto_hide {
+            70
+        } else if self.cleaning || !self.toasts.is_empty() {
+            100
+        } else {
+            350
+        };
+        ctx.request_repaint_after(Duration::from_millis(repaint_ms));
+        let _ = (&self.started, &self.paths, RichText::new(""));
+    }
+}
+
+fn load_icon_file(path: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let expanded = deryxen_core::settings::expand_env_vars(path);
+    let image = image::open(&expanded).ok()?;
+    let resized = image
+        .resize(64, 64, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let (w, h) = resized.dimensions();
+    Some((w, h, resized.into_raw()))
+}

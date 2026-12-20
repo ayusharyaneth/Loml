@@ -1,0 +1,39 @@
+Deryxen 1.0.0
+=============
+
+Deryxen is a native Windows 11 desktop utility with three parts:
+
+  * Dock          Pin and launch apps, and see apps that have open windows.
+  * Memory Cleaner Release cached and unused memory pages with Windows APIs.
+  * Battery Monitor Live battery status, health details and recorded history.
+
+What Setup installs
+-------------------
+  * Deryxen.exe for this installer's architecture (x64 or ARM64).
+  * Start menu shortcut.
+  * Optional desktop shortcut.
+
+Run at sign-in is turned on in the app: Settings > Startup & window >
+Run at Windows sign-in. Deryxen then creates a Task Scheduler logon task named
+Deryxen for your account. Task Scheduler starts it elevated without a UAC prompt.
+
+What Setup does not install
+---------------------------
+  * No service, driver, browser extension or background updater.
+  * No scheduled task unless you turn on Run at Windows sign-in in Settings.
+  * No telemetry. Deryxen sends no data anywhere.
+
+Administrator rights
+--------------------
+Windows memory cleaning needs administrator rights. Deryxen requests elevation
+when it starts. The installer itself installs for your user account and does not
+need administrator rights unless you choose a protected folder.
+
+Your data
+---------
+  * Settings: %APPDATA%\Deryxen\settings.json
+  * History:  %LOCALAPPDATA%\Deryxen\battery.db
+
+The uninstaller removes the installed program and its shortcuts. It keeps your
+settings and history by default. Delete those two folders yourself if you want
+a clean removal.
