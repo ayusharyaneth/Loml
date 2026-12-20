@@ -284,7 +284,7 @@ mod win {
         if module.is_null() {
             return i32::MIN;
         }
-        let Some(proc) = GetProcAddress(module, b"NtSetSystemInformation\0".as_ptr()) else {
+        let Some(proc) = GetProcAddress(module, c"NtSetSystemInformation".as_ptr()) else {
             return i32::MIN;
         };
         let func: unsafe extern "system" fn(u32, *const c_void, u32) -> i32 =
@@ -320,7 +320,7 @@ mod win {
         if module.is_null() {
             return (false, 0);
         }
-        let Some(proc) = GetProcAddress(module, b"SetSystemFileCacheSize\0".as_ptr()) else {
+        let Some(proc) = GetProcAddress(module, c"SetSystemFileCacheSize".as_ptr()) else {
             return (false, 0);
         };
         let func: unsafe extern "system" fn(usize, usize, u32) -> i32 = std::mem::transmute(proc);

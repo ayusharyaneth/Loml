@@ -92,7 +92,7 @@ pub fn open_in_explorer(path: &Path) -> bool {
                 SW_SHOWNORMAL,
             )
         };
-        result as isize > 32
+        result > 32
     }
     #[cfg(not(windows))]
     {
@@ -122,7 +122,7 @@ pub fn open_url(url: &str) -> bool {
                 SW_SHOWNORMAL,
             )
         };
-        result as isize > 32
+        result > 32
     }
     #[cfg(not(windows))]
     {
@@ -156,7 +156,7 @@ pub fn restart_as_admin() -> bool {
                 SW_SHOWNORMAL,
             )
         };
-        result as isize > 32
+        result > 32
     }
     #[cfg(not(windows))]
     {
@@ -249,7 +249,7 @@ pub fn hotkey_is_active(
     state: &Option<HotkeyState>,
     spec: &deryxen_core::settings::HotkeySpec,
 ) -> bool {
-    state.as_ref().map_or(false, |s| s.spec == *spec)
+    state.as_ref().is_some_and(|s| s.spec == *spec)
 }
 
 /// Register `spec` and make it the active hotkey. The old hotkey stays active
