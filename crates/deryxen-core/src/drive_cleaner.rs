@@ -1320,6 +1320,7 @@ fn clear_dir_contents(dir: &Path) -> Result<(), std::io::Error> {
 
 #[cfg(windows)]
 pub fn recycle_path(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{
         SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
     };
@@ -1327,11 +1328,11 @@ pub fn recycle_path(path: &Path) -> Result<(), String> {
     buf.push(0);
     buf.push(0);
     let mut op = SHFILEOPSTRUCTW {
-        hwnd: 0,
+        hwnd: std::ptr::null_mut(),
         wFunc: FO_DELETE,
         pFrom: buf.as_mut_ptr(),
         pTo: std::ptr::null_mut(),
-        fFlags: FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT,
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT) as u16,
         fAnyOperationsAborted: 0,
         hNameMappings: std::ptr::null_mut(),
         lpszProgressTitle: std::ptr::null(),

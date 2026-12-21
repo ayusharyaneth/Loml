@@ -74,18 +74,7 @@ jobs:
           key: windows-${{ matrix.arch }}
 
       - name: Run core tests
-        shell: pwsh
-        run: |
-          cargo test -p deryxen-core 2>&1 | Tee-Object -FilePath core-test-output.txt
-          $exit = $LASTEXITCODE
-          if ($exit -ne 0) {
-            $content = Get-Content core-test-output.txt -Raw
-            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($content))
-            $body = @{ message = "ci test output"; content = $b64 } | ConvertTo-Json -Depth 5
-            $fname = "ci-test-output-${{ github.run_id }}-${{ matrix.arch }}.txt"
-            Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/contents/$fname" -Method Put -Headers @{ Authorization = "Bearer ${{ secrets.GITHUB_TOKEN }}"; "User-Agent" = "ci" } -Body $body -ContentType "application/json"
-          }
-          exit $exit
+        run: cargo test -p deryxen-core
 
       - name: Run clippy
         run: cargo clippy -p deryxen --target ${{ matrix.target }} -- -D warnings
