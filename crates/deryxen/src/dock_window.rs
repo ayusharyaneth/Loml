@@ -41,9 +41,9 @@ enum DockChoice {
 /// Body of the "pinned app" popup. Used by both the dock viewport and the main window.
 pub fn pin_popup_body(ui: &mut Ui, p: &Palette, popup: &PinPopup) -> Option<PinAction> {
     let mut action = None;
-    widgets::label(ui, "Pinned app", theme::font_semibold(17.0), p.text);
-    ui.add_space(8.0);
-    widgets::label(ui, PINNED_POPUP_TEXT, theme::font_regular(15.0), p.text);
+    widgets::label(ui, "Pinned app", theme::font_semibold(15.0), p.text);
+    ui.add_space(6.0);
+    widgets::label(ui, PINNED_POPUP_TEXT, theme::font_regular(14.0), p.text);
     ui.add_space(4.0);
     widgets::label(
         ui,
@@ -349,8 +349,8 @@ impl DeryxenApp {
                                 Frame::new()
                                     .fill(p.surface)
                                     .stroke(Stroke::new(1.0_f32, p.border_strong))
-                                    .corner_radius(CornerRadius::same(16))
-                                    .inner_margin(Margin::same(20))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_LG))
+                                    .inner_margin(Margin::same(18))
                                     .show(ui, |ui| {
                                         ui.set_width(360.0);
                                         popup_action = pin_popup_body(ui, &p, popup);
@@ -367,33 +367,26 @@ impl DeryxenApp {
                         Vec2::new(bar_w, bar_h),
                     );
                     let bar_painter = ui.painter().with_clip_rect(full);
-                    // Shadow, body, border.
+                    // Shadow, body, border. One flat Fluent surface, no glass gloss.
                     bar_painter.rect_filled(
-                        bar_rect.translate(Vec2::new(0.0, 4.0)).expand(1.0),
-                        CornerRadius::same(22),
+                        bar_rect.translate(Vec2::new(0.0, 2.0)).expand(1.0),
+                        CornerRadius::same(theme::RADIUS_MD + 5),
                         p.shadow,
                     );
-                    bar_painter.rect_filled(bar_rect, CornerRadius::same(22), p.dock_bar);
+                    bar_painter.rect_filled(
+                        bar_rect,
+                        CornerRadius::same(theme::RADIUS_MD + 4),
+                        p.dock_bar,
+                    );
                     bar_painter.rect_stroke(
                         bar_rect,
-                        CornerRadius::same(22),
+                        CornerRadius::same(theme::RADIUS_MD + 4),
                         Stroke::new(1.0_f32, p.border_strong),
                         StrokeKind::Inside,
                     );
-                    // Top highlight line for a subtle glass edge.
-                    bar_painter.line_segment(
-                        [
-                            Pos2::new(bar_rect.left() + 18.0, bar_rect.top() + 1.0),
-                            Pos2::new(bar_rect.right() - 18.0, bar_rect.top() + 1.0),
-                        ],
-                        Stroke::new(
-                            1.0_f32,
-                            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 22),
-                        ),
-                    );
 
                     if items_for_render.is_empty() {
-                        let hint = "No pinned apps · click to open Deryxen";
+                        let hint = "No pinned apps. Click to open Deryxen.";
                         bar_painter.text(
                             bar_rect.center(),
                             Align2::CENTER_CENTER,
@@ -434,19 +427,21 @@ impl DeryxenApp {
                         let id = ui.id().with(("dock_item", i));
                         let resp = ui.interact(base.expand(3.0), id, Sense::click());
                         let hovered = resp.hovered();
-                        let t = ui
-                            .ctx()
-                            .animate_bool_with_time(id.with("hover"), hovered, 0.12);
-                        let tile = base.translate(Vec2::new(0.0, -2.5 * t));
+                        let t = ui.ctx().animate_bool_with_time(
+                            id.with("hover"),
+                            hovered,
+                            theme::MOTION_FAST,
+                        );
+                        let tile = base.translate(Vec2::new(0.0, -1.5 * t));
                         let painter = ui.painter().with_clip_rect(full);
                         let radius =
-                            CornerRadius::same((icon_size * 0.27).round().clamp(6.0, 20.0) as u8);
-                        let fill = if hovered {
-                            p.dock_tile_hover
-                        } else {
-                            p.dock_tile
-                        };
-                        painter.rect_filled(tile, radius, fill);
+                            CornerRadius::same((icon_size * 0.22).round().clamp(6.0, 14.0) as u8);
+                        // Taskbar-style tiles stay quiet until hovered.
+                        if hovered {
+                            painter.rect_filled(tile, radius, p.dock_tile_hover);
+                        } else if item.icon.is_none() {
+                            painter.rect_filled(tile, radius, p.dock_tile);
+                        }
                         if hovered {
                             painter.rect_stroke(
                                 tile,
@@ -495,27 +490,31 @@ impl DeryxenApp {
                                 tone,
                             );
                         }
-                        // Running indicator dot.
-                        let dot_color = if item.running_index.is_some() {
-                            p.accent
+                        // Windows 11 taskbar style: a short pill under a running
+                        // app, a small quiet dot for a pinned app that is not open.
+                        if item.running_index.is_some() {
+                            let pill = Rect::from_center_size(
+                                Pos2::new(base.center().x, bar_rect.bottom() - 7.0),
+                                Vec2::new((icon_size * 0.32).clamp(10.0, 18.0), 3.0),
+                            );
+                            painter.rect_filled(pill, CornerRadius::same(2), p.accent);
                         } else {
-                            egui::Color32::from_rgba_unmultiplied(
-                                p.accent.r(),
-                                p.accent.g(),
-                                p.accent.b(),
-                                90,
-                            )
-                        };
-                        painter.circle_filled(
-                            Pos2::new(base.center().x, bar_rect.bottom() - 7.5),
-                            2.6,
-                            dot_color,
-                        );
+                            painter.circle_filled(
+                                Pos2::new(base.center().x, bar_rect.bottom() - 7.0),
+                                1.6,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    p.text_muted.r(),
+                                    p.text_muted.g(),
+                                    p.text_muted.b(),
+                                    150,
+                                ),
+                            );
+                        }
 
                         let status =
                             match (item.pinned_index.is_some(), item.running_index.is_some()) {
-                                (true, true) => "Pinned · Running",
-                                (true, false) => "Pinned · Not running",
+                                (true, true) => "Pinned, running",
+                                (true, false) => "Pinned, not running",
                                 (false, true) => "Running",
                                 (false, false) => "",
                             };
@@ -524,7 +523,7 @@ impl DeryxenApp {
 
                         let mut menu_action: Option<DockMenu> = None;
                         resp.context_menu(|ui| {
-                            ui.set_min_width(178.0);
+                            ui.set_min_width(170.0);
                             let open_label = if item.running_index.is_some() {
                                 "Bring to front"
                             } else {

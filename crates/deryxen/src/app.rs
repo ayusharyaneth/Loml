@@ -551,10 +551,10 @@ impl DeryxenApp {
         let now = Instant::now();
         let reason = notice_reason(&report.trigger);
         let (headline, detail) = if report.ok {
-            ("MEMORY OPTIMIZED", String::new())
+            ("Memory optimized", String::new())
         } else {
             (
-                "OPTIMIZATION FAILED",
+                "Optimization failed",
                 crate::screens::shorten(&report.summary, 96),
             )
         };
@@ -607,7 +607,7 @@ impl DeryxenApp {
                         if report.freed_bytes > 0 {
                             (
                                 format!(
-                                    "{} freed · {completed}/{total} areas · {} ms",
+                                    "{} freed, {completed} of {total} areas, {} ms",
                                     format::bytes(report.freed_bytes),
                                     report.duration_ms
                                 ),
@@ -616,7 +616,7 @@ impl DeryxenApp {
                         } else {
                             (
                                 format!(
-                                    "Run complete · {completed}/{total} areas · no extra free memory this time"
+                                    "Run complete, {completed} of {total} areas, no extra free memory this time"
                                 ),
                                 Tone::Info,
                             )
@@ -1096,7 +1096,8 @@ impl DeryxenApp {
                         ui.set_width(ui.available_width());
                         // Calm fade-in for section changes, instant when motion is disabled.
                         let fade = if platform::animations_enabled() {
-                            (self.screen_started.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0)
+                            (self.screen_started.elapsed().as_secs_f32() / theme::MOTION_PAGE)
+                                .clamp(0.0, 1.0)
                         } else {
                             1.0
                         };
@@ -1136,23 +1137,28 @@ impl DeryxenApp {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 widgets::label(ui, "Deryxen", theme::font_semibold(19.0), p.text);
-                widgets::label(ui, "SYSTEM UTILITY", theme::font_mono(9.0), p.text_faint);
+                widgets::label(
+                    ui,
+                    "Windows companion",
+                    theme::font_regular(11.5),
+                    p.text_faint,
+                );
             });
         });
         ui.add_space(22.0);
 
         let mut navigate_to: Option<Screen> = None;
         let groups: [(&str, &[Screen]); 3] = [
-            ("WORKSPACE", &[Screen::Dashboard, Screen::Dock]),
+            ("Workspace", &[Screen::Dashboard, Screen::Dock]),
             (
-                "MONITOR",
+                "Monitor",
                 &[Screen::Memory, Screen::Battery, Screen::DriveCleaner],
             ),
-            ("SYSTEM", &[Screen::Settings]),
+            ("System", &[Screen::Settings]),
         ];
         for (label, screens) in groups {
-            widgets::label(ui, label, theme::font_mono(9.5), p.text_faint);
-            ui.add_space(6.0);
+            widgets::label(ui, label, theme::font_regular(11.5), p.text_faint);
+            ui.add_space(4.0);
             for screen in screens {
                 if widgets::nav_item(
                     ui,
@@ -1186,8 +1192,8 @@ impl DeryxenApp {
             widgets::label(
                 ui,
                 format!("Version {}", deryxen_core::VERSION),
-                theme::font_mono(10.5),
-                p.text_faint,
+                theme::font_regular(11.5),
+                p.text_muted,
             );
             ui.add_space(2.0);
             widgets::label(
@@ -1254,7 +1260,7 @@ impl DeryxenApp {
         let (_, ram_color) = widgets::tone_colors(mem_tone, &p);
         let ram_text = if self.memory.total_bytes > 0 {
             format!(
-                "RAM {:.0}% · {} free",
+                "RAM {:.0}%, {} free",
                 mem_pct,
                 format::bytes(self.memory.available_bytes)
             )
@@ -1266,7 +1272,7 @@ impl DeryxenApp {
             (Tone::Neutral, "Battery Unavailable".to_string())
         } else {
             let text = match self.battery.percent {
-                Some(pct) => format!("Battery {pct}% · {}", self.battery.status_label()),
+                Some(pct) => format!("Battery {pct}%, {}", self.battery.status_label()),
                 None => "Battery Unavailable".to_string(),
             };
             let tone = if self.battery.charging {
@@ -1285,8 +1291,8 @@ impl DeryxenApp {
             widgets::label(
                 ui,
                 format!("Deryxen  /  {}", self.screen.label()),
-                theme::font_mono(11.0),
-                p.text_faint,
+                theme::font_medium(12.0),
+                p.text_muted,
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::status_pill(ui, &bat_text, bat_tone, &p);
@@ -1335,12 +1341,12 @@ impl DeryxenApp {
                                     .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                     .inner_margin(Margin::symmetric(14, 11))
                                     .shadow(egui::Shadow {
-                                        offset: [0, 4],
-                                        blur: 18,
+                                        offset: [0, 2],
+                                        blur: 10,
                                         spread: 0,
                                         color: theme::alpha(
                                             p.shadow,
-                                            if p.is_dark { 60 } else { 26 },
+                                            if p.is_dark { 50 } else { 22 },
                                         ),
                                     })
                                     .show(ui, |ui| {
@@ -1359,7 +1365,7 @@ impl DeryxenApp {
                                             );
                                             ui.painter().rect_filled(
                                                 r,
-                                                egui::CornerRadius::same(8),
+                                                egui::CornerRadius::same(theme::RADIUS_SM),
                                                 dot_bg,
                                             );
                                             widgets::paint_icon(
@@ -1452,12 +1458,12 @@ impl DeryxenApp {
                     .fill(p.surface)
                     .stroke(Stroke::new(1.0_f32, p.border_strong))
                     .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-                    .inner_margin(Margin::same(22))
+                    .inner_margin(Margin::same(20))
                     .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 28,
+                        offset: [0, 4],
+                        blur: 16,
                         spread: 0,
-                        color: theme::alpha(p.shadow, if p.is_dark { 90 } else { 40 }),
+                        color: theme::alpha(p.shadow, if p.is_dark { 70 } else { 32 }),
                     })
                     .show(ui, |ui| {
                         ui.set_width(360.0);
@@ -1619,18 +1625,18 @@ fn render_optimize_notice(
 
             // Shadow, body and edge.
             painter.rect_filled(
-                toast.translate(egui::vec2(0.0, 3.0)).expand(1.0),
-                CornerRadius::same(13),
+                toast.translate(egui::vec2(0.0, 2.0)).expand(1.0),
+                CornerRadius::same(theme::RADIUS_LG + 1),
                 fade_color(p.shadow, opacity),
             );
             painter.rect_filled(
                 toast,
-                CornerRadius::same(12),
+                CornerRadius::same(theme::RADIUS_LG),
                 fade_color(p.surface, opacity),
             );
             painter.rect_stroke(
                 toast,
-                CornerRadius::same(12),
+                CornerRadius::same(theme::RADIUS_LG),
                 Stroke::new(1.0_f32, fade_color(p.border_strong, opacity)),
                 egui::StrokeKind::Inside,
             );

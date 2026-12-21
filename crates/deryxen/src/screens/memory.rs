@@ -30,8 +30,8 @@ fn area_row(ui: &mut Ui, area: CleanArea, enabled: &mut bool, p: &Palette) -> bo
             .stroke(Stroke::new(1.0_f32, p.divider))
     };
     frame
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(12, 9))
+        .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+        .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -55,7 +55,7 @@ fn area_row(ui: &mut Ui, area: CleanArea, enabled: &mut bool, p: &Palette) -> bo
                 );
             });
         });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     changed
 }
 
@@ -137,7 +137,7 @@ impl DeryxenApp {
                             gauge_color,
                             &p,
                             GaugeText {
-                                eyebrow: "PHYSICAL MEMORY",
+                                eyebrow: "Physical memory",
                                 value: &gauge_value,
                                 sub: &gauge_sub,
                             },
@@ -207,7 +207,7 @@ impl DeryxenApp {
                         widgets::label(
                             ui,
                             format!(
-                                "{} → {} available · {} ms",
+                                "Available {} to {} in {} ms",
                                 format::bytes(report.before.available_bytes),
                                 format::bytes(report.after.available_bytes),
                                 report.duration_ms
@@ -218,7 +218,7 @@ impl DeryxenApp {
                         ui.add_space(2.0);
                         widgets::label(
                             ui,
-                            format!("{} · {}", report.trigger, format::relative(report.requested_at, now_ts())),
+                            format!("{}, {}", report.trigger, format::relative(report.requested_at, now_ts())),
                             font_regular(11.5),
                             p.text_faint,
                         );
@@ -259,7 +259,7 @@ impl DeryxenApp {
                         widgets::label(
                             ui,
                             format!(
-                                "{} → {} available · {} ms",
+                                "Available {} to {} in {} ms",
                                 format::bytes(event.before_available_bytes),
                                 format::bytes(event.after_available_bytes),
                                 event.duration_ms
@@ -270,7 +270,7 @@ impl DeryxenApp {
                         ui.add_space(4.0);
                         widgets::label(
                             ui,
-                            format!("{} · {}", event.trigger, format::relative(event.timestamp, now_ts())),
+                            format!("{}, {}", event.trigger, format::relative(event.timestamp, now_ts())),
                             font_regular(12.0),
                             p.text_muted,
                         );
@@ -436,12 +436,12 @@ impl DeryxenApp {
                                 Frame::new()
                                     .fill(p.surface_alt)
                                     .stroke(Stroke::new(1.0_f32, p.border))
-                                    .corner_radius(egui::CornerRadius::same(9))
-                                    .inner_margin(Margin::symmetric(9, 4))
+                                    .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+                                    .inner_margin(Margin::symmetric(8, 4))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;
-                                            widgets::label(ui, name.clone(), font_mono(11.5), p.text);
+                                            widgets::label(ui, name.clone(), font_regular(12.0), p.text);
                                             if widgets::icon_button(ui, Icon::Close, "Remove exclusion", &p, true, Tone::Danger).clicked() {
                                                 remove_idx = Some(i);
                                             }
@@ -532,12 +532,12 @@ impl DeryxenApp {
                     .spacing([18.0, 9.0])
                     .striped(true)
                     .show(ui, |ui| {
-                        super::cell(ui, "TIME", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "TRIGGER", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "AREAS", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "FREE MEMORY", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "RESULT", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "FREED / TIME", font_medium(11.0), p.text_faint);
+                        super::cell(ui, "Time", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Trigger", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Areas", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Free memory", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Result", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Freed / time", font_medium(11.5), p.text_faint);
                         ui.end_row();
 
                         for ev in events.iter().take(30) {
@@ -547,7 +547,7 @@ impl DeryxenApp {
                             super::cell(
                                 ui,
                                 &format!(
-                                    "{} → {}",
+                                    "{} to {}",
                                     format::bytes(ev.before_available_bytes),
                                     format::bytes(ev.after_available_bytes)
                                 ),
@@ -569,7 +569,7 @@ impl DeryxenApp {
                             };
                             super::cell(
                                 ui,
-                                &format!("{} · {} ms", freed, ev.duration_ms),
+                                &format!("{}, {} ms", freed, ev.duration_ms),
                                 font_mono(11.0),
                                 if ev.ok && ev.freed_bytes > 0 { p.success } else { p.text_muted },
                             );

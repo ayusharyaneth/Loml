@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.1.0"
+  APP_VERSION: "2.2.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.1.0-x64.exe
+            installer: Deryxen-v2.2.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.1.0-ARM64.exe
+            installer: Deryxen-v2.2.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -167,6 +167,18 @@ jobs:
             ## Deryxen ${{ github.ref_name }}
 
             Native Windows 11 desktop utility: dock, memory cleaner and battery monitor.
+
+            ### What's new in 2.2.0
+
+            - New Windows 11 Fluent design system across the whole app: neutral layered surfaces, one system-blue accent, hairline borders and small corner radii.
+            - Redesigned Dock: flat bar, taskbar-style running indicators, quiet tiles that reveal on hover and a calmer pinned-app popup.
+            - Redesigned Settings: clearer grouping, denser rows, keycap-style shortcut chips and a live theme colour preview.
+            - Every feature screen updated to the same language: Overview, Memory Cleaner, Battery Monitor, Drive Cleaner, About and Updates.
+            - Light and dark themes rebuilt from the same tokens, with removed all-caps labels and cleaner wording.
+            - Motion now uses short, consistent timings and respects the Windows reduced-motion setting.
+            - No changes to stored settings, history data or feature behaviour.
+
+            Full notes: `docs/release-notes-v2.2.0.md` in the repository.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

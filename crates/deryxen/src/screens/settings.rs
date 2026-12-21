@@ -31,8 +31,8 @@ fn setting_row(
         let text_w = (ui.available_width() - control_w - 20.0).max(180.0);
         ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(text_w);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            widgets::label(ui, title, font_medium(14.0), p.text);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            widgets::label(ui, title, font_medium(13.5), p.text);
             if !description.is_empty() {
                 widgets::label(ui, description, font_regular(12.5), p.text_muted);
             }
@@ -128,12 +128,12 @@ fn keycap(ui: &mut Ui, text: &str, p: &Palette, highlight: bool) {
         rect.min + egui::vec2(0.0, 2.0),
         Vec2::new(rect.width(), rect.height() - 2.0),
     );
-    painter.rect_filled(lip, CornerRadius::same(7), p.border);
+    painter.rect_filled(lip, CornerRadius::same(4), p.border_strong);
     let face = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height() - 2.0));
-    painter.rect_filled(face, CornerRadius::same(7), fill);
+    painter.rect_filled(face, CornerRadius::same(4), fill);
     painter.rect_stroke(
         face,
-        CornerRadius::same(7),
+        CornerRadius::same(4),
         Stroke::new(1.0_f32, edge),
         egui::StrokeKind::Inside,
     );
@@ -385,7 +385,7 @@ impl DeryxenApp {
         Frame::new()
             .fill(fill)
             .stroke(Stroke::new(stroke_w, edge))
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(CornerRadius::same(RADIUS_MD))
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -562,12 +562,16 @@ impl DeryxenApp {
                 |ui| {
                     ui.set_width(content_w);
                     // Fade the new category in for a short, calm transition.
-                    let fade = (self
-                        .settings_section_started
-                        .elapsed()
-                        .as_secs_f32()
-                        / 0.16)
-                        .clamp(0.0, 1.0);
+                    let fade = if crate::platform::animations_enabled() {
+                        (self
+                            .settings_section_started
+                            .elapsed()
+                            .as_secs_f32()
+                            / MOTION_PAGE)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
                     let fade = 1.0 - (1.0 - fade).powi(2);
                     if fade < 1.0 {
                         ui.ctx().request_repaint();
@@ -609,6 +613,53 @@ impl DeryxenApp {
                         );
                     },
                 );
+                widgets::row_divider(ui, &p);
+                widgets::label(
+                    ui,
+                    "Theme colors",
+                    font_medium(13.5),
+                    p.text,
+                );
+                ui.add_space(2.0);
+                widgets::label(
+                    ui,
+                    "The four colors every screen uses. They follow the theme you pick.",
+                    font_regular(12.5),
+                    p.text_muted,
+                );
+                ui.add_space(10.0);
+                let swatches: [(&str, Color32, Color32); 4] = [
+                    ("Window", p.bg, p.text_muted),
+                    ("Card", p.surface, p.text_muted),
+                    ("Text", p.text, p.text_muted),
+                    ("Accent", p.accent, p.text_muted),
+                ];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for (name, color, caption) in swatches {
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(96.0, 44.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(RADIUS_SM), color);
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(RADIUS_SM),
+                            Stroke::new(1.0_f32, p.border_strong),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            egui::Pos2::new(rect.left(), rect.bottom() + 5.0),
+                            Align2::LEFT_TOP,
+                            name,
+                            font_regular(11.5),
+                            caption,
+                        );
+                        ui.add_space(0.0);
+                    }
+                });
+                ui.add_space(22.0);
             },
         );
         if theme_changed {
@@ -948,8 +999,8 @@ impl DeryxenApp {
                         widgets::label(ui, deryxen_core::PRODUCT, font_semibold(24.0), p.text);
                         widgets::label(
                             ui,
-                            format!("Version {} · {}", deryxen_core::VERSION, build_target),
-                            font_mono(11.5),
+                            format!("Version {}, {}", deryxen_core::VERSION, build_target),
+                            font_regular(12.5),
                             p.text_muted,
                         );
                     });
@@ -997,7 +1048,7 @@ impl DeryxenApp {
     }
     /// Update status, Check for Updates, release notes and the automatic check toggle.
     fn about_updates_ui(&mut self, ui: &mut Ui, p: &Palette) {
-        widgets::label(ui, "Updates", font_semibold(16.0), p.text);
+        widgets::label(ui, "Updates", font_semibold(15.0), p.text);
         ui.add_space(2.0);
         widgets::label(
             ui,
@@ -1162,7 +1213,7 @@ impl DeryxenApp {
                 widgets::label(
                     ui,
                     format!(
-                        "{} of {} · {:.0}%",
+                        "{} of {} ({:.0}%)",
                         deryxen_core::format::bytes(*received),
                         deryxen_core::format::bytes(*total),
                         fraction * 100.0
