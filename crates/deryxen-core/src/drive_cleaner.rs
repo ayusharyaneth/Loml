@@ -1327,7 +1327,7 @@ pub fn recycle_path(path: &Path) -> Result<(), String> {
     buf.push(0);
     buf.push(0);
     let mut op = SHFILEOPSTRUCTW {
-        hwnd: std::ptr::null_mut(),
+        hwnd: 0,
         wFunc: FO_DELETE,
         pFrom: buf.as_mut_ptr(),
         pTo: std::ptr::null_mut(),
