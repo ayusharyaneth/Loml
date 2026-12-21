@@ -963,6 +963,11 @@ impl DeviceTracker {
     /// never disconnects it).
     pub const MISS_GRACE_SECS: i64 = 45;
 
+    /// Disconnected entries are removed after this many seconds, so stale
+    /// hardware does not stay in the list forever. Reconnects create a fresh
+    /// connected entry with the same stable id.
+    pub const DISCONNECTED_KEEP_SECS: i64 = 3600;
+
     /// Merge one poll result into the tracked list.
     pub fn update(&mut self, mut fresh: Vec<WirelessDevice>, now: i64) -> Vec<WirelessDevice> {
         // Drop duplicates inside one poll (same stable id), preferring a
@@ -1036,6 +1041,9 @@ impl DeviceTracker {
             }
         }
 
+        merged.retain(|d| {
+            d.connected || now.saturating_sub(d.last_seen_ts) <= Self::DISCONNECTED_KEEP_SECS
+        });
         merged.sort_by(|a, b| {
             b.connected
                 .cmp(&a.connected)
@@ -1600,6 +1608,103 @@ mod tests {
             1000,
         );
         assert_eq!(out.len(), 2);
+    }
+
+    #[test]
+    fn several_devices_update_connect_and_disconnect_independently() {
+        let mut tracker = DeviceTracker::default();
+        let a = WirelessDevice {
+            id: "logi:unit:AAAA".into(),
+            name: "Mouse".into(),
+            kind: WirelessKind::Mouse,
+            percent: Some(80),
+            connection: ConnectionType::WirelessReceiver,
+            ..Default::default()
+        };
+        let b = WirelessDevice {
+            id: "bt:keyboard".into(),
+            name: "Keyboard".into(),
+            kind: WirelessKind::Keyboard,
+            percent: Some(55),
+            connection: ConnectionType::Bluetooth,
+            ..Default::default()
+        };
+        let first = tracker.update(vec![a.clone(), b.clone()], 1000);
+        assert_eq!(first.len(), 2);
+        assert_eq!(
+            first.iter().find(|d| d.id == a.id).unwrap().percent,
+            Some(80)
+        );
+        assert_eq!(
+            first.iter().find(|d| d.id == b.id).unwrap().percent,
+            Some(55)
+        );
+
+        // Mouse battery changes and a third device connects.
+        let mut a2 = a.clone();
+        a2.percent = Some(78);
+        let c = WirelessDevice {
+            id: "bt:headset".into(),
+            name: "Headset".into(),
+            kind: WirelessKind::Headset,
+            percent: Some(92),
+            connection: ConnectionType::Bluetooth,
+            ..Default::default()
+        };
+        let second = tracker.update(vec![a2, b.clone(), c.clone()], 1015);
+        assert_eq!(second.len(), 3);
+        assert_eq!(
+            second.iter().find(|d| d.id == a.id).unwrap().percent,
+            Some(78)
+        );
+        assert_eq!(
+            second.iter().find(|d| d.id == c.id).unwrap().percent,
+            Some(92)
+        );
+
+        // Keyboard disconnects after the grace window, the other two stay live.
+        let third = tracker.update(vec![a.clone(), c.clone()], 1100);
+        let kb = third.iter().find(|d| d.id == b.id).unwrap();
+        assert!(!kb.connected);
+        assert!(third.iter().find(|d| d.id == a.id).unwrap().connected);
+        assert!(third.iter().find(|d| d.id == c.id).unwrap().connected);
+
+        // The keyboard reconnects with a fresh reading and no duplicate entry.
+        let b2 = WirelessDevice {
+            percent: Some(54),
+            last_reading_ts: None,
+            ..b.clone()
+        };
+        let fourth = tracker.update(vec![a, b2, c], 1120);
+        assert_eq!(fourth.len(), 3);
+        assert_eq!(fourth.iter().filter(|d| d.id == b.id).count(), 1);
+        let kb = fourth.iter().find(|d| d.id == b.id).unwrap();
+        assert!(kb.connected);
+        assert_eq!(kb.percent, Some(54));
+    }
+
+    #[test]
+    fn long_disconnected_devices_are_pruned_then_reconnect_cleanly() {
+        let mut tracker = DeviceTracker::default();
+        let a = WirelessDevice {
+            id: "bt:phone".into(),
+            name: "Phone".into(),
+            percent: Some(60),
+            connection: ConnectionType::Bluetooth,
+            ..Default::default()
+        };
+        tracker.update(vec![a.clone()], 1000);
+        // Disconnected after the grace window.
+        let gone = tracker.update(vec![], 1100);
+        assert_eq!(gone.len(), 1);
+        assert!(!gone[0].connected);
+        // Removed after the retention window, so stale hardware is not kept.
+        let pruned = tracker.update(vec![], 1100 + DeviceTracker::DISCONNECTED_KEEP_SECS + 1);
+        assert!(pruned.is_empty());
+        // Reconnecting later adds one fresh entry.
+        let back = tracker.update(vec![a], 9000);
+        assert_eq!(back.len(), 1);
+        assert!(back[0].connected);
     }
 
     #[test]

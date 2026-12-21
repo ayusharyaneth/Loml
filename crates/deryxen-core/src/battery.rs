@@ -421,9 +421,11 @@ mod tests {
 
     #[test]
     fn unknown_percent_stays_unavailable() {
-        let mut s = BatterySnapshot::default();
-        s.present = true;
-        s.source = BatterySource::WindowsPowerApi;
+        let mut s = BatterySnapshot {
+            present: true,
+            source: BatterySource::WindowsPowerApi,
+            ..Default::default()
+        };
         assert!(s.percent_unavailable());
         assert_eq!(s.status_label(), "Unavailable");
         s.percent = Some(0);

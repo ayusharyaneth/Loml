@@ -4,12 +4,15 @@
 //! The dock is Windows-only. On other platforms `dock_supported` is false.
 
 use crate::app::{DeryxenApp, PinAction, PinPopup, PINNED_POPUP_TEXT};
+use crate::dock_widgets;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind};
-use chrono::{Datelike, Timelike};
+use chrono::Timelike;
+use deryxen_core::clock::{self, ClockText};
 use deryxen_core::dock;
 use deryxen_core::format;
 use deryxen_core::memory::MemoryStats;
+use deryxen_core::settings::{DockComponent, DockSettings};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextureHandle, Ui, Vec2,
@@ -43,25 +46,21 @@ enum DockChoice {
     OpenMain,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClockMode {
-    Full,
-    TimeOnly,
-    None,
-}
-
-/// Local time and date for the dock, using the system clock format (12/24 hour).
-pub(crate) fn clock_texts(now: &chrono::DateTime<chrono::Local>) -> (String, String) {
-    let time = if dock::system_uses_24_hour_time() {
-        format!("{:02}:{:02}", now.hour(), now.minute())
-    } else {
-        let hour = now.hour() % 12;
-        let hour = if hour == 0 { 12 } else { hour };
-        let suffix = if now.hour() < 12 { "AM" } else { "PM" };
-        format!("{}:{:02} {}", hour, now.minute(), suffix)
-    };
-    let date = format!("{}, {} {}", now.format("%A"), now.day(), now.format("%B"));
-    (time, date)
+/// Local date and time for the dock, formatted from the user's preferences.
+/// Date and time can be hidden and formatted independently.
+pub(crate) fn clock_texts(
+    now: &chrono::DateTime<chrono::Local>,
+    dock_settings: &DockSettings,
+) -> ClockText {
+    clock::format_clock(
+        now.naive_local(),
+        dock_settings.date_format,
+        dock_settings.time_format,
+        dock::system_uses_24_hour_time(),
+        dock_settings.show_date,
+        dock_settings.show_clock,
+        dock_settings.show_seconds,
+    )
 }
 
 fn draw_arc(
@@ -98,9 +97,9 @@ pub(crate) fn draw_memory_ring(
     p: &Palette,
     mem: MemoryStats,
     flash: f32,
-) {
+) -> egui::Response {
     let mem_id = ui.id().with("dock_mem_ring");
-    let resp = ui.interact(rect.expand(4.0), mem_id, Sense::hover());
+    let resp = ui.interact(rect.expand(4.0), mem_id, Sense::click());
     let hovered = resp.hovered();
     let hover_t =
         ui.ctx()
@@ -164,16 +163,17 @@ pub(crate) fn draw_memory_ring(
     }
     let tooltip = if valid {
         format!(
-            "Memory usage\nUsed: {}\nAvailable: {}\nTotal: {}\nUtilization: {:.1}%",
+            "Memory Cleaner\nUsed: {}\nAvailable: {}\nTotal: {}\nUtilization: {:.1}%\nClick to optimize memory",
             format::bytes(mem.used_bytes),
             format::bytes(mem.available_bytes),
             format::bytes(mem.total_bytes),
             mem.used_percent
         )
     } else {
-        "Memory statistics are not available right now.".to_string()
+        "Memory Cleaner\nMemory statistics are not available right now.".to_string()
     };
-    let _ = resp.on_hover_text(tooltip);
+    resp.on_hover_text(tooltip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Body of the "pinned app" popup. Used by both the dock viewport and the main window.
@@ -390,17 +390,16 @@ impl DeryxenApp {
         };
         let max_bar_w = (work_w - 32.0).max(icon_size + pad * 2.0);
 
-        // Right-side cluster: memory ring plus local date and time.
-        let show_memory = self.settings.dock.show_memory;
-        let show_clock = self.settings.dock.show_clock;
-        let mem_d = if show_memory {
-            (icon_size * 0.68).clamp(24.0, 44.0)
-        } else {
-            0.0
-        };
+        // Dock component preferences. The right-side cluster order, visibility,
+        // clock formats, battery and network options all come from settings.
+        let dock_cfg = self.settings.dock.clone();
+        let settings_wireless = self.settings.wireless.clone();
+        let network_cfg = self.settings.network.clone();
+        let battery = self.battery.clone();
+        let network_speed = self.network;
         let mem = self.memory;
         let now = chrono::Local::now();
-        let (time_text, date_text) = clock_texts(&now);
+        let clock_display = clock_texts(&now, &dock_cfg);
         let time_font = theme::font_semibold(13.0);
         let date_font = theme::font_regular(11.0);
         let measure_text = |text: &str, font: &egui::FontId| -> f32 {
@@ -410,9 +409,23 @@ impl DeryxenApp {
                     .x
             })
         };
-        let time_w = measure_text(&time_text, &time_font);
-        let date_w = measure_text(&date_text, &date_font);
-        let full_text_w = time_w.max(date_w);
+        let time_w = clock_display
+            .time
+            .as_deref()
+            .map(|text| measure_text(text, &time_font))
+            .unwrap_or(0.0);
+        let date_w = clock_display
+            .date
+            .as_deref()
+            .map(|text| measure_text(text, &date_font))
+            .unwrap_or(0.0);
+        let clock_w = if clock_display.time.is_some() && clock_display.date.is_some() {
+            time_w.max(date_w)
+        } else if clock_display.time.is_some() {
+            time_w
+        } else {
+            date_w
+        };
         let flash = self
             .memory_flash_until
             .map(|until| {
@@ -423,10 +436,13 @@ impl DeryxenApp {
                     .clamp(0.0, 1.0)
             })
             .unwrap_or(0.0);
-        let seconds_left = 60u64.saturating_sub(now.second() as u64);
+        let seconds_left = if dock_cfg.show_seconds {
+            1
+        } else {
+            60u64.saturating_sub(now.second() as u64).max(1)
+        };
 
-        // Wireless device indicators, placed left of the memory ring cluster.
-        let settings_wireless = self.settings.wireless.clone();
+        // Wireless device indicators: all connected devices are considered.
         let now_epoch = now.timestamp();
         let dock_devs: Vec<deryxen_core::wireless::WirelessDevice> =
             crate::wireless_ui::dock_devices(&self.wireless, &settings_wireless)
@@ -458,6 +474,17 @@ impl DeryxenApp {
             })
             .collect();
 
+        let mem_d = if dock_cfg.show_memory {
+            (icon_size * 0.68).clamp(24.0, 44.0)
+        } else {
+            0.0
+        };
+        let battery_icon_d = (icon_size * 0.58).clamp(18.0, 30.0);
+        let battery_w =
+            dock_widgets::battery_indicator_width(ctx, &battery, &dock_cfg, battery_icon_d);
+        let network_w = dock_widgets::network_indicator_width(ctx, &network_speed, &network_cfg);
+        let tray_d = dock_widgets::tray_button_size(icon_size);
+
         let mut items = self.build_dock_items(ctx);
         let first_unpinned = items.iter().position(|it| it.pinned_index.is_none());
 
@@ -481,62 +508,92 @@ impl DeryxenApp {
             (content, xs, first_extra_visible)
         };
 
-        let cluster_width = |text_w: f32| -> f32 {
-            let mut w = 0.0f32;
-            if show_memory {
-                w += mem_d;
-            }
-            if text_w > 0.0 {
-                if show_memory {
-                    w += gap;
+        // Which right-side components are visible this frame?
+        let slots: Vec<DockComponent> = dock_cfg
+            .component_order
+            .iter()
+            .copied()
+            .filter(|component| match component {
+                DockComponent::Wireless => {
+                    dock_cfg.component_enabled(*component, &settings_wireless, &network_cfg)
+                        && !dock_devs.is_empty()
                 }
-                w += text_w;
+                DockComponent::Network => network_w > 0.0,
+                DockComponent::Tray => dock_cfg.show_tray_button,
+                DockComponent::Memory => dock_cfg.show_memory,
+                DockComponent::Battery => {
+                    dock_cfg.show_battery && battery.present && battery_w > 0.0
+                }
+                DockComponent::Clock => clock_w > 0.0,
+            })
+            .collect();
+        let has_wireless = slots.contains(&DockComponent::Wireless);
+        let component_gap = dock_widgets::COMPONENT_GAP;
+        let gaps_for = |count: usize| -> f32 {
+            if count > 1 {
+                component_gap * (count.saturating_sub(1)) as f32
+            } else {
+                0.0
             }
-            w
         };
-        // Fit device indicators into the space left by the full right cluster
-        // and one app icon. Extra devices collapse into a +N chip.
-        let right_full_w = cluster_width(full_text_w);
-        let right_sep_full = if right_full_w > 0.0 { sep_extra } else { 0.0 };
+        let fixed_width_for = |component: DockComponent| -> f32 {
+            match component {
+                DockComponent::Wireless => 0.0,
+                DockComponent::Network => network_w,
+                DockComponent::Tray => tray_d,
+                DockComponent::Memory => mem_d,
+                DockComponent::Battery => battery_w,
+                DockComponent::Clock => clock_w,
+            }
+        };
+        let fixed_width: f32 = slots
+            .iter()
+            .copied()
+            .filter(|c| *c != DockComponent::Wireless)
+            .map(fixed_width_for)
+            .sum();
+        let fixed_count = slots
+            .iter()
+            .filter(|c| **c != DockComponent::Wireless)
+            .count();
+        let sep_reserve = if slots.is_empty() { 0.0 } else { sep_extra };
+        // Fit wireless indicators into the width left after fixed components,
+        // the separator and at least one app tile. All devices show when they fit.
+        let min_app_need = if items.is_empty() { 230.0 } else { icon_size };
+        let other_space = fixed_width
+            + gaps_for(fixed_count)
+            + if has_wireless && fixed_count > 0 {
+                component_gap
+            } else {
+                0.0
+            };
         let max_dev_budget =
-            (max_bar_w - pad * 2.0 - right_sep_full - right_full_w - icon_size - sep_extra)
-                .max(0.0);
-        let fit = crate::wireless_ui::fit_indicators(
-            max_dev_budget,
-            &wireless_widths,
-            wireless_gap,
-            overflow_w,
-        );
-        let dev_cluster_w = fit.total_width;
-        let dev_sep = if dev_cluster_w > 0.0 { sep_extra } else { 0.0 };
-        // Pick the richest clock layout that still leaves room for device
-        // indicators and app icons.
-        let mut clock_mode = ClockMode::None;
-        if show_clock {
-            for (mode, tw) in [
-                (ClockMode::Full, full_text_w),
-                (ClockMode::TimeOnly, time_w),
-                (ClockMode::None, 0.0f32),
-            ] {
-                let cw = cluster_width(tw);
-                let sep = if cw > 0.0 { sep_extra } else { 0.0 };
-                let budget = max_bar_w - pad * 2.0 - sep - cw - dev_sep - dev_cluster_w;
-                let need = if items.is_empty() { 230.0 } else { icon_size };
-                if budget >= need {
-                    clock_mode = mode;
-                    break;
-                }
-            }
-        }
-        let clock_text_w = match clock_mode {
-            ClockMode::Full => full_text_w,
-            ClockMode::TimeOnly => time_w,
-            ClockMode::None => 0.0,
+            (max_bar_w - pad * 2.0 - sep_reserve - other_space - min_app_need).max(0.0);
+        let fit = if has_wireless {
+            crate::wireless_ui::fit_indicators(
+                max_dev_budget,
+                &wireless_widths,
+                wireless_gap,
+                overflow_w,
+            )
+        } else {
+            crate::wireless_ui::fit_indicators(0.0, &wireless_widths, wireless_gap, overflow_w)
         };
-        let cluster_w = cluster_width(clock_text_w);
-        let sep_reserve = if cluster_w > 0.0 { sep_extra } else { 0.0 };
-        let items_budget =
-            (max_bar_w - pad * 2.0 - sep_reserve - cluster_w - dev_sep - dev_cluster_w).max(0.0);
+        let slot_width = |component: DockComponent| -> f32 {
+            match component {
+                DockComponent::Wireless => {
+                    if has_wireless {
+                        fit.total_width
+                    } else {
+                        0.0
+                    }
+                }
+                other => fixed_width_for(other),
+            }
+        };
+        let right_w: f32 =
+            slots.iter().copied().map(slot_width).sum::<f32>() + gaps_for(slots.len());
+        let items_budget = (max_bar_w - pad * 2.0 - sep_reserve - right_w).max(0.0);
         let had_items = !items.is_empty();
         if !items.is_empty() {
             // Show as many app icons as fit beside the right-side cluster.
@@ -557,7 +614,7 @@ impl DeryxenApp {
         } else {
             items_content_w
         };
-        let content_w = items_part_w + dev_sep + dev_cluster_w + sep_reserve + cluster_w;
+        let content_w = items_part_w + sep_reserve + right_w;
         let bar_w = content_w.min(max_bar_w).max(120.0);
 
         let bar_x = work_left + ((work_w - bar_w) / 2.0).max(0.0);
@@ -612,8 +669,15 @@ impl DeryxenApp {
         let mut chosen: Option<DockChoice> = None;
         let mut popup_action: Option<PinAction> = None;
         let items_for_render = items.clone();
-        let mut hover_next: Option<String> = self.wireless_hover.clone();
+        let mut hover_next: Option<String> = if has_wireless {
+            self.wireless_hover.clone()
+        } else {
+            None
+        };
         let mut clicked_wireless: Option<String> = None;
+        let mut clicked_tray = false;
+        let mut clicked_clean = false;
+        let mut clicked_battery = false;
 
         ctx.show_viewport_immediate(dock_id, builder, |vctx, _class| {
             egui::CentralPanel::default()
@@ -673,122 +737,12 @@ impl DeryxenApp {
                         StrokeKind::Inside,
                     );
 
-                    // Wireless indicators left of the memory ring, then the
-                    // right-side cluster: memory ring and local date/time.
+                    // Right-side dock components, rendered in the user's order.
                     let mut paint_side_cluster = |ui: &Ui, painter: &egui::Painter| {
-                        if dev_cluster_w > 0.0 {
-                            let dev_left =
-                                bar_rect.right() - pad - cluster_w - sep_reserve - dev_cluster_w;
-                            let mut x = dev_left;
-                            let mut hovered_idx: Option<usize> = None;
-                            for (i, dev) in dock_devs.iter().enumerate() {
-                                if i >= fit.shown {
-                                    break;
-                                }
-                                let r = Rect::from_min_size(
-                                    Pos2::new(x, bar_rect.top() + 4.0),
-                                    Vec2::new(wireless_widths[i].max(1.0), bar_rect.height() - 8.0),
-                                );
-                                let resp = ui
-                                    .interact(r, ui.id().with(("dock_wireless", i)), Sense::click())
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if resp.hovered() || resp.clicked() {
-                                    hovered_idx = Some(i);
-                                }
-                                if resp.clicked() {
-                                    clicked_wireless = Some(dev.id.clone());
-                                }
-                                let hov = resp.hovered()
-                                    || hover_next.as_deref() == Some(dev.id.as_str());
-                                crate::wireless_ui::paint_indicator(
-                                    painter,
-                                    r,
-                                    dev,
-                                    &settings_wireless,
-                                    now_epoch,
-                                    wireless_icon_d,
-                                    &p,
-                                    hov,
-                                );
-                                x += wireless_widths[i] + wireless_gap;
-                            }
-                            if fit.overflow_shown {
-                                let r = Rect::from_min_size(
-                                    Pos2::new(x, bar_rect.center().y - 11.0),
-                                    Vec2::new(overflow_w, 22.0),
-                                );
-                                crate::wireless_ui::paint_overflow_chip(
-                                    painter,
-                                    r,
-                                    fit.overflow,
-                                    &p,
-                                );
-                                let resp = ui.interact(
-                                    r,
-                                    ui.id().with("dock_wireless_more"),
-                                    Sense::hover(),
-                                );
-                                let names: Vec<String> = dock_devs
-                                    .iter()
-                                    .skip(fit.shown)
-                                    .map(|d| {
-                                        crate::wireless_ui::display_name(&settings_wireless, d)
-                                    })
-                                    .collect();
-                                let _ = resp
-                                    .on_hover_text(format!("More devices:\n{}", names.join("\n")));
-                            }
-                            let sep_x = dev_left - (gap + sep_extra) / 2.0;
-                            if sep_x > bar_rect.left() + 8.0 {
-                                painter.line_segment(
-                                    [
-                                        Pos2::new(sep_x, bar_rect.top() + 14.0),
-                                        Pos2::new(sep_x, bar_rect.bottom() - 14.0),
-                                    ],
-                                    Stroke::new(1.0_f32, p.border_strong),
-                                );
-                            }
-                            let full_rect = ui.max_rect();
-                            let card_rect = Rect::from_min_size(
-                                Pos2::new(full_rect.center().x - 150.0, full_rect.top() + 2.0),
-                                Vec2::new(300.0, 104.0),
-                            );
-                            let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
-                            let card_hovered = hover_next.is_some()
-                                && pointer.is_some_and(|pos| card_rect.contains(pos));
-                            let keep = hover_next
-                                .clone()
-                                .filter(|id| dock_devs.iter().any(|d| &d.id == id));
-                            hover_next = match hovered_idx {
-                                Some(i) => Some(dock_devs[i].id.clone()),
-                                None if card_hovered => keep,
-                                None => None,
-                            };
-                            if let Some(id) = &hover_next {
-                                if let Some(dev) = dock_devs.iter().find(|d| &d.id == id) {
-                                    let samples =
-                                        hover_history.get(id).map(Vec::as_slice).unwrap_or(&[]);
-                                    let sessions =
-                                        hover_sessions.get(id).map(Vec::as_slice).unwrap_or(&[]);
-                                    crate::wireless_ui::paint_hover_card(
-                                        painter,
-                                        card_rect,
-                                        dev,
-                                        &settings_wireless,
-                                        samples,
-                                        sessions,
-                                        hover_estimate.get(id).cloned(),
-                                        now_epoch,
-                                        &p,
-                                    );
-                                }
-                            }
-                        }
-                        if cluster_w <= 0.0 {
+                        if right_w <= 0.0 {
                             return;
                         }
-                        let cluster_right = bar_rect.right() - pad;
-                        let cluster_left = cluster_right - cluster_w;
+                        let cluster_left = bar_rect.right() - pad - right_w;
                         let sep_x = cluster_left - (gap + sep_extra) / 2.0;
                         if sep_x > bar_rect.left() + 8.0 {
                             painter.line_segment(
@@ -799,45 +753,261 @@ impl DeryxenApp {
                                 Stroke::new(1.0_f32, p.border_strong),
                             );
                         }
-                        if show_memory {
-                            let mem_rect = Rect::from_center_size(
-                                Pos2::new(cluster_left + mem_d / 2.0, bar_rect.center().y),
-                                Vec2::splat(mem_d),
-                            );
-                            draw_memory_ring(ui, painter, &mem_rect, &p, mem, flash);
-                        }
-
-                        if clock_text_w > 0.0 {
-                            let cy = bar_rect.center().y;
-                            if clock_mode == ClockMode::Full {
-                                painter.text(
-                                    Pos2::new(cluster_right, cy - 6.5),
-                                    Align2::RIGHT_CENTER,
-                                    &time_text,
-                                    time_font.clone(),
-                                    p.text,
-                                );
-                                painter.text(
-                                    Pos2::new(cluster_right, cy + 7.5),
-                                    Align2::RIGHT_CENTER,
-                                    &date_text,
-                                    date_font.clone(),
-                                    p.text_muted,
-                                );
-                            } else {
-                                painter.text(
-                                    Pos2::new(cluster_right, cy),
-                                    Align2::RIGHT_CENTER,
-                                    &time_text,
-                                    time_font.clone(),
-                                    p.text,
-                                );
+                        let mut x = cluster_left;
+                        for component in slots.iter().copied() {
+                            let w = slot_width(component);
+                            let slot_start = x;
+                            match component {
+                                DockComponent::Wireless => {
+                                    let mut wx = slot_start;
+                                    let mut hovered_idx: Option<usize> = None;
+                                    for (i, dev) in dock_devs.iter().enumerate() {
+                                        if i >= fit.shown {
+                                            break;
+                                        }
+                                        let r = Rect::from_min_size(
+                                            Pos2::new(wx, bar_rect.top() + 4.0),
+                                            Vec2::new(
+                                                wireless_widths[i].max(1.0),
+                                                bar_rect.height() - 8.0,
+                                            ),
+                                        );
+                                        let resp = ui
+                                            .interact(
+                                                r,
+                                                ui.id().with(("dock_wireless", i)),
+                                                Sense::click(),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if resp.hovered() || resp.clicked() {
+                                            hovered_idx = Some(i);
+                                        }
+                                        if resp.clicked() {
+                                            clicked_wireless = Some(dev.id.clone());
+                                        }
+                                        let hov = resp.hovered()
+                                            || hover_next.as_deref() == Some(dev.id.as_str());
+                                        crate::wireless_ui::paint_indicator(
+                                            painter,
+                                            r,
+                                            dev,
+                                            &settings_wireless,
+                                            now_epoch,
+                                            wireless_icon_d,
+                                            &p,
+                                            hov,
+                                        );
+                                        wx += wireless_widths[i] + wireless_gap;
+                                    }
+                                    if fit.overflow_shown {
+                                        let r = Rect::from_min_size(
+                                            Pos2::new(wx, bar_rect.center().y - 11.0),
+                                            Vec2::new(overflow_w, 22.0),
+                                        );
+                                        crate::wireless_ui::paint_overflow_chip(
+                                            painter,
+                                            r,
+                                            fit.overflow,
+                                            &p,
+                                        );
+                                        let resp = ui.interact(
+                                            r,
+                                            ui.id().with("dock_wireless_more"),
+                                            Sense::hover(),
+                                        );
+                                        let names: Vec<String> = dock_devs
+                                            .iter()
+                                            .skip(fit.shown)
+                                            .map(|d| {
+                                                crate::wireless_ui::display_name(
+                                                    &settings_wireless,
+                                                    d,
+                                                )
+                                            })
+                                            .collect();
+                                        let _ = resp.on_hover_text(format!(
+                                            "More devices:\n{}",
+                                            names.join("\n")
+                                        ));
+                                    }
+                                    let full_rect = ui.max_rect();
+                                    let card_rect = Rect::from_min_size(
+                                        Pos2::new(
+                                            full_rect.center().x - 150.0,
+                                            full_rect.top() + 2.0,
+                                        ),
+                                        Vec2::new(300.0, 104.0),
+                                    );
+                                    let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
+                                    let card_hovered = hover_next.is_some()
+                                        && pointer.is_some_and(|pos| card_rect.contains(pos));
+                                    let keep = hover_next
+                                        .clone()
+                                        .filter(|id| dock_devs.iter().any(|d| &d.id == id));
+                                    hover_next = match hovered_idx {
+                                        Some(i) => Some(dock_devs[i].id.clone()),
+                                        None if card_hovered => keep,
+                                        None => None,
+                                    };
+                                    if let Some(id) = &hover_next {
+                                        if let Some(dev) = dock_devs.iter().find(|d| &d.id == id) {
+                                            let samples = hover_history
+                                                .get(id)
+                                                .map(Vec::as_slice)
+                                                .unwrap_or(&[]);
+                                            let sessions = hover_sessions
+                                                .get(id)
+                                                .map(Vec::as_slice)
+                                                .unwrap_or(&[]);
+                                            crate::wireless_ui::paint_hover_card(
+                                                painter,
+                                                card_rect,
+                                                dev,
+                                                &settings_wireless,
+                                                samples,
+                                                sessions,
+                                                hover_estimate.get(id).cloned(),
+                                                now_epoch,
+                                                &p,
+                                            );
+                                        }
+                                    }
+                                }
+                                DockComponent::Network => {
+                                    let r = Rect::from_min_size(
+                                        Pos2::new(x, bar_rect.top() + 4.0),
+                                        Vec2::new(w.max(1.0), bar_rect.height() - 8.0),
+                                    );
+                                    let resp = ui.interact(
+                                        r,
+                                        ui.id().with("dock_network"),
+                                        Sense::hover(),
+                                    );
+                                    dock_widgets::paint_network_indicator(
+                                        painter,
+                                        r,
+                                        &network_speed,
+                                        &network_cfg,
+                                        &p,
+                                        resp.hovered(),
+                                    );
+                                    let _ = resp.on_hover_text(dock_widgets::network_hover_text(
+                                        &network_speed,
+                                        &network_cfg,
+                                    ));
+                                }
+                                DockComponent::Tray => {
+                                    let r = Rect::from_center_size(
+                                        Pos2::new(x + w / 2.0, bar_rect.center().y),
+                                        Vec2::splat(tray_d),
+                                    );
+                                    let resp = ui
+                                        .interact(r, ui.id().with("dock_tray"), Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    dock_widgets::paint_tray_button(painter, r, &p, resp.hovered());
+                                    if resp.clicked() {
+                                        clicked_tray = true;
+                                    }
+                                    let _ = resp.on_hover_text(
+                                        "Notification area\nOpen Windows hidden tray icons",
+                                    );
+                                }
+                                DockComponent::Memory => {
+                                    let mem_rect = Rect::from_center_size(
+                                        Pos2::new(x + mem_d / 2.0, bar_rect.center().y),
+                                        Vec2::splat(mem_d),
+                                    );
+                                    let resp =
+                                        draw_memory_ring(ui, painter, &mem_rect, &p, mem, flash);
+                                    if resp.clicked() {
+                                        clicked_clean = true;
+                                    }
+                                }
+                                DockComponent::Battery => {
+                                    let r = Rect::from_min_size(
+                                        Pos2::new(x, bar_rect.top() + 4.0),
+                                        Vec2::new(w.max(1.0), bar_rect.height() - 8.0),
+                                    );
+                                    let resp = ui
+                                        .interact(r, ui.id().with("dock_battery"), Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    dock_widgets::paint_battery_indicator(
+                                        painter,
+                                        r,
+                                        &battery,
+                                        &dock_cfg,
+                                        &p,
+                                        resp.hovered(),
+                                    );
+                                    if resp.clicked() {
+                                        clicked_battery = true;
+                                    }
+                                    let _ = resp
+                                        .on_hover_text(dock_widgets::battery_hover_text(&battery));
+                                }
+                                DockComponent::Clock => {
+                                    let cy = bar_rect.center().y;
+                                    if let (Some(time), Some(date)) = (
+                                        clock_display.time.as_deref(),
+                                        clock_display.date.as_deref(),
+                                    ) {
+                                        painter.text(
+                                            Pos2::new(x, cy - 6.5),
+                                            Align2::LEFT_CENTER,
+                                            time,
+                                            time_font.clone(),
+                                            p.text,
+                                        );
+                                        painter.text(
+                                            Pos2::new(x, cy + 7.5),
+                                            Align2::LEFT_CENTER,
+                                            date,
+                                            date_font.clone(),
+                                            p.text_muted,
+                                        );
+                                    } else if let Some(time) = clock_display.time.as_deref() {
+                                        painter.text(
+                                            Pos2::new(x, cy),
+                                            Align2::LEFT_CENTER,
+                                            time,
+                                            time_font.clone(),
+                                            p.text,
+                                        );
+                                    } else if let Some(date) = clock_display.date.as_deref() {
+                                        painter.text(
+                                            Pos2::new(x, cy),
+                                            Align2::LEFT_CENTER,
+                                            date,
+                                            date_font.clone(),
+                                            p.text_muted,
+                                        );
+                                    }
+                                    let r = Rect::from_min_size(
+                                        Pos2::new(x, bar_rect.top() + 4.0),
+                                        Vec2::new(w.max(1.0), bar_rect.height() - 8.0),
+                                    );
+                                    let resp =
+                                        ui.interact(r, ui.id().with("dock_clock"), Sense::hover());
+                                    let tip = match (
+                                        clock_display.time.as_deref(),
+                                        clock_display.date.as_deref(),
+                                    ) {
+                                        (Some(t), Some(d)) => format!("{t}\n{d}"),
+                                        (Some(t), None) => t.to_string(),
+                                        (None, Some(d)) => d.to_string(),
+                                        (None, None) => String::new(),
+                                    };
+                                    if !tip.is_empty() {
+                                        let _ = resp.on_hover_text(tip);
+                                    }
+                                    // Wake up at the next second or minute so the
+                                    // clock stays accurate without polling every frame.
+                                    ui.ctx().request_repaint_after(Duration::from_millis(
+                                        seconds_left * 1000 + 100,
+                                    ));
+                                }
                             }
-                            // Wake up at the next minute so the clock stays accurate
-                            // without polling every frame.
-                            ui.ctx().request_repaint_after(Duration::from_millis(
-                                seconds_left * 1000 + 100,
-                            ));
+                            x = slot_start + w + component_gap;
                         }
                     };
 
@@ -850,12 +1020,7 @@ impl DeryxenApp {
                         let hint_area = Rect::from_min_max(
                             Pos2::new(bar_rect.left() + pad, bar_rect.top()),
                             Pos2::new(
-                                (bar_rect.right()
-                                    - pad
-                                    - cluster_w
-                                    - sep_reserve
-                                    - dev_sep
-                                    - dev_cluster_w)
+                                (bar_rect.right() - pad - sep_reserve - right_w)
                                     .max(bar_rect.left() + pad + 1.0),
                                 bar_rect.bottom(),
                             ),
@@ -1046,6 +1211,22 @@ impl DeryxenApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         } else if hover_changed {
             ctx.request_repaint();
+        }
+        if clicked_tray && !dock::open_system_tray() {
+            self.toast(
+                "Windows did not open the notification area. Use the taskbar arrow.",
+                crate::widgets::Tone::Warning,
+            );
+        }
+        if clicked_clean {
+            self.request_clean("Dock");
+        }
+        if clicked_battery {
+            self.screen = crate::app::Screen::Battery;
+            self.refresh_history();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
         if let Some(action) = popup_action {

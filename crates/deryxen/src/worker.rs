@@ -1,13 +1,16 @@
 //! Background worker: polls live memory/battery/process data, records battery
 //! history, runs optimizations and auto-optimization, and posts events to the UI.
 
+use crate::platform::{self, TrayStatus};
 use chrono::Utc;
 use deryxen_core::battery::{BatterySnapshot, PowerSource};
 use deryxen_core::battery_win::read_battery_snapshot;
 use deryxen_core::battery_win::{read_battery_details, BatteryDetails};
+use deryxen_core::format;
 use deryxen_core::history::HistoryStore;
 use deryxen_core::history::WirelessSample;
 use deryxen_core::memory::{clean_memory, memory_stats, CleanReport, MemoryStats};
+use deryxen_core::network::{self, NetworkSpeed, SpeedTracker};
 use deryxen_core::process::{top_processes, ProcessInfo};
 use deryxen_core::settings::CleanAreas;
 use deryxen_core::settings::{AutoMode, Settings};
@@ -16,6 +19,7 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
@@ -38,6 +42,8 @@ pub struct RuntimeConfig {
     pub wireless_poll_seconds: u64,
     pub wireless_record_history: bool,
     pub wireless_retention_days: i64,
+    pub network_enabled: bool,
+    pub network_poll_ms: u64,
 }
 
 impl From<&Settings> for RuntimeConfig {
@@ -61,6 +67,8 @@ impl From<&Settings> for RuntimeConfig {
             wireless_poll_seconds: s.wireless.poll_seconds.clamp(5, 300) as u64,
             wireless_record_history: s.wireless.record_history,
             wireless_retention_days: s.wireless.history_retention_days.clamp(1, 3650) as i64,
+            network_enabled: s.network.enabled,
+            network_poll_ms: s.network.interval_ms.clamp(500, 5000) as u64,
         }
     }
 }
@@ -73,6 +81,8 @@ pub enum WorkerCmd {
     },
     /// Poll wireless devices now (used by the Refresh button).
     RefreshWireless,
+    /// Stop the worker at application exit.
+    Shutdown,
 }
 
 pub enum AppEvent {
@@ -85,22 +95,26 @@ pub enum AppEvent {
     LowBattery(BatterySnapshot),
     /// Fresh wireless device list (empty after monitoring is turned off).
     Wireless(Vec<WirelessDevice>),
+    /// Fresh live network throughput reading.
+    Network(NetworkSpeed),
 }
 
 pub fn spawn_worker(
     ctx: egui::Context,
     db: Arc<Mutex<HistoryStore>>,
     config: Arc<Mutex<RuntimeConfig>>,
-) -> (Sender<WorkerCmd>, Receiver<AppEvent>) {
+    status: Arc<Mutex<TrayStatus>>,
+) -> (Sender<WorkerCmd>, Receiver<AppEvent>, JoinHandle<()>) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
     let (evt_tx, evt_rx) = mpsc::channel::<AppEvent>();
-    let _ = std::thread::Builder::new()
+    let handle = match std::thread::Builder::new()
         .name("deryxen-worker".to_string())
         .spawn(move || {
             let mut worker = Worker {
                 ctx,
                 db,
                 config,
+                status,
                 cmd_rx,
                 tx: evt_tx,
                 details: None,
@@ -115,16 +129,25 @@ pub fn spawn_worker(
                 last_wireless_prune_epoch: 0,
                 last_wireless_saved: HashMap::new(),
                 wireless_was_enabled: true,
+                network_tracker: SpeedTracker::default(),
+                network_was_enabled: true,
             };
             worker.run();
-        });
-    (cmd_tx, evt_rx)
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            eprintln!("Deryxen worker thread could not start: {err}");
+            return (cmd_tx, evt_rx, std::thread::spawn(|| {}));
+        }
+    };
+    (cmd_tx, evt_rx, handle)
 }
 
 struct Worker {
     ctx: egui::Context,
     db: Arc<Mutex<HistoryStore>>,
     config: Arc<Mutex<RuntimeConfig>>,
+    status: Arc<Mutex<TrayStatus>>,
     cmd_rx: Receiver<WorkerCmd>,
     tx: Sender<AppEvent>,
     details: Option<BatteryDetails>,
@@ -139,6 +162,8 @@ struct Worker {
     last_wireless_prune_epoch: i64,
     last_wireless_saved: HashMap<String, (i64, Option<u8>, bool, bool)>,
     wireless_was_enabled: bool,
+    network_tracker: SpeedTracker,
+    network_was_enabled: bool,
 }
 
 impl Worker {
@@ -160,13 +185,18 @@ impl Worker {
         let mut next_processes = now;
         let mut next_memory = now;
         let mut next_wireless = now;
+        let mut next_network = now;
         self.last_auto_epoch = Utc::now().timestamp();
         loop {
             let now = Instant::now();
             // Memory is cheap to read and feeds the dock ring, so refresh it
             // more often than the battery poll. Two seconds stays light.
             if now >= next_memory {
-                self.send(AppEvent::Memory(memory_stats()));
+                let memory = memory_stats();
+                if let Ok(mut status) = self.status.lock() {
+                    status.memory = memory;
+                }
+                self.send(AppEvent::Memory(memory));
                 next_memory = Instant::now() + Duration::from_secs(2);
             }
             if now >= next_poll {
@@ -185,6 +215,12 @@ impl Worker {
                 next_wireless =
                     Instant::now() + Duration::from_secs(cfg.wireless_poll_seconds.clamp(5, 300));
             }
+            if now >= next_network {
+                self.poll_network();
+                let cfg = self.cfg();
+                next_network =
+                    Instant::now() + Duration::from_millis(cfg.network_poll_ms.clamp(500, 5000));
+            }
             match self.cmd_rx.recv_timeout(Duration::from_millis(150)) {
                 Ok(WorkerCmd::Clean {
                     areas,
@@ -198,10 +234,12 @@ impl Worker {
                     next_processes = Instant::now();
                     next_memory = Instant::now();
                     next_wireless = Instant::now();
+                    next_network = Instant::now();
                 }
                 Ok(WorkerCmd::RefreshWireless) => {
                     self.poll_wireless();
                 }
+                Ok(WorkerCmd::Shutdown) => break,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -229,6 +267,9 @@ impl Worker {
         }
         let details = self.details.clone().unwrap_or_default();
         let snapshot = read_battery_snapshot(&details);
+        if let Ok(mut status) = self.status.lock() {
+            status.battery = snapshot.clone();
+        }
 
         if snapshot.present {
             // Record history only while monitoring is enabled. Never before.
@@ -387,6 +428,32 @@ impl Worker {
         self.send(AppEvent::Wireless(devices));
     }
 
+    /// Measure real interface throughput on one shared worker thread. When the
+    /// feature is off, no counters are read and the UI receives an empty value.
+    fn poll_network(&mut self) {
+        let cfg = self.cfg();
+        if !cfg.network_enabled {
+            if self.network_was_enabled {
+                self.network_was_enabled = false;
+                let reading = self.network_tracker.mark_unavailable();
+                if let Ok(mut status) = self.status.lock() {
+                    status.network = reading;
+                }
+                self.send(AppEvent::Network(reading));
+            }
+            return;
+        }
+        self.network_was_enabled = true;
+        let reading = match network::read_interface_totals() {
+            Some(totals) => self.network_tracker.update(totals),
+            None => self.network_tracker.mark_unavailable(),
+        };
+        if let Ok(mut status) = self.status.lock() {
+            status.network = reading;
+        }
+        self.send(AppEvent::Network(reading));
+    }
+
     fn execute_clean(
         &mut self,
         areas: CleanAreas,
@@ -394,6 +461,9 @@ impl Worker {
         trigger: &str,
         low_priority: bool,
     ) {
+        if let Ok(mut status) = self.status.lock() {
+            status.cleaning = true;
+        }
         self.send(AppEvent::CleanStarted);
         if low_priority {
             set_priority_low(true);
@@ -401,6 +471,43 @@ impl Worker {
         let report = clean_memory(&areas, &exclusions, trigger);
         if low_priority {
             set_priority_low(false);
+        }
+        if let Ok(mut status) = self.status.lock() {
+            status.cleaning = false;
+            status.memory = report.after;
+        }
+        // When the main window is hidden, eframe does not repaint, so show the
+        // real result through a native tray notification instead.
+        if !platform::main_window_shown() {
+            let (title, body, warning) = if report.ok {
+                if report.freed_bytes > 0 {
+                    (
+                        "Memory optimized".to_string(),
+                        format!(
+                            "{} freed · {}% of memory in use",
+                            format::bytes(report.freed_bytes),
+                            report.after.used_percent.clamp(0.0, 100.0).round()
+                        ),
+                        false,
+                    )
+                } else {
+                    (
+                        "Memory optimized".to_string(),
+                        format!(
+                            "Run complete · {} available",
+                            format::bytes(report.after.available_bytes)
+                        ),
+                        false,
+                    )
+                }
+            } else {
+                (
+                    "Memory optimization failed".to_string(),
+                    report.summary.clone(),
+                    true,
+                )
+            };
+            platform::notify_tray_status(self.status.as_ref(), &title, &body, warning);
         }
         let areas_label = report.areas_label();
         let inserted = self

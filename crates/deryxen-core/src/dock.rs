@@ -255,6 +255,20 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     }
 }
 
+/// Open the real Windows notification area (the hidden tray icons flyout).
+/// Uses UI Automation on Windows 11, then older Win32 tray controls, then the
+/// standard Win+B, Space keyboard path. Returns false when Windows refused.
+pub fn open_system_tray() -> bool {
+    #[cfg(windows)]
+    {
+        imp::open_system_tray()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// True when the Windows regional format uses a 24-hour clock.
 pub fn system_uses_24_hour_time() -> bool {
     #[cfg(windows)]
@@ -272,6 +286,7 @@ mod imp {
     use super::*;
     use std::collections::HashMap;
     use std::ffi::c_void;
+    use std::time::Duration;
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
     use windows_sys::Win32::Globalization::GetLocaleInfoEx;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -285,10 +300,11 @@ mod imp {
         SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DestroyIcon, DrawIconEx, EnumWindows, GetCursorPos, GetIconInfo, GetWindowLongW,
-        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        PostMessageW, SetForegroundWindow, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE,
-        ICONINFO, SPI_GETWORKAREA, SW_RESTORE, WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        DestroyIcon, DrawIconEx, EnumWindows, FindWindowExW, FindWindowW, GetCursorPos,
+        GetIconInfo, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SendMessageW,
+        SetForegroundWindow, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, ICONINFO,
+        SPI_GETWORKAREA, SW_RESTORE, WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
     fn wide(s: &str) -> Vec<u16> {
@@ -629,6 +645,224 @@ mod imp {
             Some((point.x, point.y))
         }
     }
+
+    // -- System tray access ------------------------------------------------
+
+    /// Read one COM vtable slot from an interface pointer.
+    unsafe fn vtable_fn<F: Copy>(obj: *mut c_void, index: usize) -> F {
+        let table = *(obj as *const *const *const c_void);
+        std::mem::transmute_copy(&*table.add(index))
+    }
+
+    unsafe fn release_com(obj: *mut c_void) {
+        if !obj.is_null() {
+            let release: extern "system" fn(*mut c_void) -> u32 = vtable_fn(obj, 2);
+            release(obj);
+        }
+    }
+
+    /// Windows 11: invoke the taskbar "Show hidden icons" button through UI
+    /// Automation. This opens the same flyout as a user click, with the right
+    /// position and focus. Falls back to nothing when UIA is unavailable.
+    unsafe fn invoke_tray_button_uia() -> bool {
+        use std::mem::zeroed;
+        use windows_sys::core::GUID;
+        use windows_sys::Win32::Foundation::SysAllocString;
+        use windows_sys::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        };
+        use windows_sys::Win32::System::Variant::{VARIANT, VT_BSTR};
+
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        let co_init = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED);
+        let should_uninit = co_init == 0 || co_init == 1; // S_OK or S_FALSE
+
+        let clsid: GUID = GUID::from_u128(0xff48dba4_60ef_4201_aa87_54103eef594e);
+        let iid: GUID = GUID::from_u128(0x30cbe57d_d9d0_452a_ab13_7ac5ac4825ee);
+        let mut uia: *mut c_void = std::ptr::null_mut();
+        let hr = CoCreateInstance(
+            &clsid,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &iid,
+            &mut uia,
+        );
+        if hr < 0 || uia.is_null() {
+            if should_uninit {
+                CoUninitialize();
+            }
+            return false;
+        }
+
+        let mut ok = false;
+        let tray_class = wide("Shell_TrayWnd");
+        let tray = FindWindowW(tray_class.as_ptr(), std::ptr::null());
+        if !tray.is_null() {
+            let element_from_handle: extern "system" fn(
+                *mut c_void,
+                HWND,
+                *mut *mut c_void,
+            ) -> i32 = vtable_fn(uia, 6);
+            let create_prop: extern "system" fn(
+                *mut c_void,
+                i32,
+                VARIANT,
+                *mut *mut c_void,
+            ) -> i32 = vtable_fn(uia, 23);
+            let mut root: *mut c_void = std::ptr::null_mut();
+            if element_from_handle(uia, tray, &mut root) >= 0 && !root.is_null() {
+                // Name property is localized; AutomationId is tried as well.
+                let attempts: [(i32, &str); 3] = [
+                    (30005, "Show hidden icons"),
+                    (30011, "ShowHiddenIconsButton"),
+                    (30011, "ShowHiddenIcons"),
+                ];
+                for (prop_id, value) in attempts {
+                    let wtext = wide(value);
+                    let bstr = SysAllocString(wtext.as_ptr());
+                    if bstr.is_null() {
+                        continue;
+                    }
+                    let mut variant: VARIANT = zeroed();
+                    variant.Anonymous.Anonymous.vt = VT_BSTR;
+                    variant.Anonymous.Anonymous.wReserved1 = 0;
+                    variant.Anonymous.Anonymous.wReserved2 = 0;
+                    variant.Anonymous.Anonymous.wReserved3 = 0;
+                    variant.Anonymous.Anonymous.Anonymous.bstrVal = bstr;
+                    let mut cond: *mut c_void = std::ptr::null_mut();
+                    let chr = create_prop(uia, prop_id, variant, &mut cond);
+                    windows_sys::Win32::Foundation::SysFreeString(bstr);
+                    if chr < 0 || cond.is_null() {
+                        continue;
+                    }
+                    let find_first: extern "system" fn(
+                        *mut c_void,
+                        i32,
+                        *mut c_void,
+                        *mut *mut c_void,
+                    ) -> i32 = vtable_fn(root, 5);
+                    let mut button: *mut c_void = std::ptr::null_mut();
+                    // TreeScope_Descendants = 4.
+                    let fhr = find_first(root, 4, cond, &mut button);
+                    release_com(cond);
+                    if fhr < 0 || button.is_null() {
+                        continue;
+                    }
+                    let get_pattern: extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> i32 =
+                        vtable_fn(button, 16);
+                    let mut pattern: *mut c_void = std::ptr::null_mut();
+                    // UIA_InvokePatternId = 10000.
+                    let phr = get_pattern(button, 10000, &mut pattern);
+                    release_com(button);
+                    if phr < 0 || pattern.is_null() {
+                        continue;
+                    }
+                    let invoke: extern "system" fn(*mut c_void) -> i32 = vtable_fn(pattern, 3);
+                    let ihr = invoke(pattern);
+                    release_com(pattern);
+                    if ihr >= 0 {
+                        ok = true;
+                        break;
+                    }
+                }
+                release_com(root);
+            }
+        }
+        release_com(uia);
+        if should_uninit {
+            CoUninitialize();
+        }
+        ok
+    }
+
+    /// Windows 10 style fallback: click the tray chevron button directly.
+    unsafe fn click_tray_chevron() -> bool {
+        let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+        if tray.is_null() {
+            return false;
+        }
+        let notify = FindWindowExW(
+            tray,
+            std::ptr::null_mut(),
+            wide("TrayNotifyWnd").as_ptr(),
+            std::ptr::null(),
+        );
+        if notify.is_null() {
+            return false;
+        }
+        let button = FindWindowExW(
+            notify,
+            std::ptr::null_mut(),
+            wide("Button").as_ptr(),
+            std::ptr::null(),
+        );
+        if button.is_null() {
+            return false;
+        }
+        // BM_CLICK = 0x00F5.
+        SendMessageW(button, 0x00F5, 0, 0);
+        true
+    }
+
+    /// Keyboard fallback: Win+B focuses the notification area, then Space opens
+    /// the hidden icons flyout.
+    unsafe fn open_tray_with_keyboard() -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_LWIN,
+            VK_SPACE,
+        };
+        fn key_event(vk: u16, up: bool) -> INPUT {
+            let mut input: INPUT = unsafe { std::mem::zeroed() };
+            input.r#type = INPUT_KEYBOARD;
+            input.Anonymous = INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            };
+            input
+        }
+        let win_b = [
+            key_event(VK_LWIN, false),
+            key_event(b'B' as u16, false),
+            key_event(b'B' as u16, true),
+            key_event(VK_LWIN, true),
+        ];
+        let sent = SendInput(
+            win_b.len() as u32,
+            win_b.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        );
+        if sent != win_b.len() as u32 {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(90));
+        let space = [key_event(VK_SPACE, false), key_event(VK_SPACE, true)];
+        let sent = SendInput(
+            space.len() as u32,
+            space.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        );
+        sent == space.len() as u32
+    }
+
+    pub fn open_system_tray() -> bool {
+        unsafe {
+            // Windows 11 first: the actual taskbar button via UI Automation.
+            if invoke_tray_button_uia() {
+                return true;
+            }
+            // Classic tray chevron control on older Windows builds.
+            if click_tray_chevron() {
+                return true;
+            }
+            // Universal fallback: Win+B then Space.
+            open_tray_with_keyboard()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -675,5 +909,6 @@ mod tests {
         assert!(extract_icon_rgba("x.exe").is_none());
         assert!(launch_app("x.exe", &[]).is_err());
         assert_eq!(close_windows(&[1, 2]), 0);
+        assert!(!open_system_tray());
     }
 }

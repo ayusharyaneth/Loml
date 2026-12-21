@@ -5,11 +5,13 @@
 
 pub mod battery;
 pub mod battery_win;
+pub mod clock;
 pub mod dock;
 pub mod drive_cleaner;
 pub mod format;
 pub mod history;
 pub mod memory;
+pub mod network;
 pub mod process;
 pub mod settings;
 pub mod startup;

@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod dock_widgets;
 mod dock_window;
 mod platform;
 mod screens;
@@ -18,13 +19,11 @@ use eframe::egui;
 use std::sync::Arc;
 
 /// Create the per-session single-instance mutex. Returns false when Deryxen is
-/// already running, after showing a short message. The handle is kept for the
-/// life of the process on purpose.
+/// already running. The handle is kept for the life of the process on purpose.
 #[cfg(windows)]
 fn acquire_single_instance() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK};
 
     let name: Vec<u16> = "Local\\Deryxen.SingleInstance"
         .encode_utf16()
@@ -36,22 +35,7 @@ fn acquire_single_instance() -> bool {
             // If the mutex cannot be created, do not block startup.
             return true;
         }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            let text: Vec<u16> =
-                "Deryxen is already running.\r\nOpen it from the notification area."
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
-            let title: Vec<u16> = "Deryxen".encode_utf16().chain(std::iter::once(0)).collect();
-            MessageBoxW(
-                std::ptr::null_mut(),
-                text.as_ptr(),
-                title.as_ptr(),
-                MB_OK | MB_ICONINFORMATION,
-            );
-            return false;
-        }
-        true
+        GetLastError() != ERROR_ALREADY_EXISTS
     }
 }
 
@@ -89,8 +73,13 @@ fn main() -> eframe::Result<()> {
     #[cfg(windows)]
     {
         if !acquire_single_instance() {
+            // Ask the running instance to show and focus its existing window.
+            if !platform::signal_restore_event() {
+                let _ = platform::restore_existing_instance_window();
+            }
             return Ok(());
         }
+        platform::create_restore_event();
     }
 
     // Read start_minimized before creating the window so it can start hidden.

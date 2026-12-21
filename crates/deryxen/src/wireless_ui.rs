@@ -30,14 +30,9 @@ pub fn dock_devices<'a>(
             {
                 return false;
             }
-            if d.percent.is_none()
-                && d.source == deryxen_core::wireless::ReadingSource::Unsupported
-                && !settings.show_device_labels
-            {
-                // Unsupported devices take dock space without giving a level;
-                // keep them out of the dock unless the user asked for labels.
-                return false;
-            }
+            // Supported and unsupported connected devices are listed together;
+            // devices without a battery channel show "--" instead of a made-up
+            // percentage.
             !settings.hidden_devices.iter().any(|id| id == &d.id)
                 && !settings.dock_hidden_devices.iter().any(|id| id == &d.id)
         })
@@ -742,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn dock_devices_filters_hidden_disconnected_and_unsupported() {
+    fn dock_devices_filters_hidden_and_disconnected_but_keeps_all_connected() {
         let mut settings = WirelessSettings::default();
         let list = vec![
             dev("mouse", true, ReadingSource::LogitechHidpp, Some(80)),
@@ -755,15 +750,18 @@ mod tests {
         settings.dock_hidden_devices = vec!["dockless".into()];
         let out = dock_devices(&list, &settings);
         let ids: Vec<&str> = out.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, vec!["mouse"]);
+        // Both the mouse and the device without a battery reading are shown;
+        // disconnected, hidden and dock-hidden devices are not.
+        assert_eq!(ids, vec!["mouse", "plain"]);
 
-        // Unsupported devices stay hidden by default; labels setting keeps them.
-        settings.show_device_labels = true;
+        // The explicit hide-unsupported option still hides it.
+        settings.hide_unsupported = true;
         let out = dock_devices(&list, &settings);
-        assert!(out.iter().any(|d| d.id == "plain"));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].id, "mouse");
 
         // Dock indicators off or monitoring off removes all.
-        settings.show_device_labels = false;
+        settings.hide_unsupported = false;
         settings.show_in_dock = false;
         assert!(dock_devices(&list, &settings).is_empty());
         settings.show_in_dock = true;
