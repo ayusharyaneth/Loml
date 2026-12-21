@@ -9,6 +9,7 @@ mod screens;
 mod theme;
 mod updater;
 mod widgets;
+mod wireless_ui;
 mod worker;
 
 use app::DeryxenApp;

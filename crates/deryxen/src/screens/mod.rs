@@ -6,6 +6,7 @@ mod dock;
 mod drive_cleaner;
 mod memory;
 mod settings;
+mod wireless;
 
 use crate::theme::*;
 use crate::widgets::*;

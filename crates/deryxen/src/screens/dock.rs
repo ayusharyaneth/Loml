@@ -2,6 +2,7 @@
 
 use super::{page_header, shorten, text_edit};
 use crate::app::{DeryxenApp, PinPopup, Screen};
+use crate::dock_window::{clock_texts, draw_memory_ring, ClockMode};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
 use deryxen_core::dock;
@@ -10,6 +11,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextureHandle, Ui, Vec2,
 };
+use std::time::Instant;
 
 enum PinRowAction {
     Up,
@@ -87,9 +89,29 @@ impl DeryxenApp {
             ui.add_space(12.0);
         }
 
-        // Collect preview icons before entering the card closure.
+        // Collect preview icons and live memory state before entering the card closure.
         let pins = self.settings.dock.pinned.clone();
         let running = self.running.clone();
+        let mem = self.memory;
+        let show_memory = self.settings.dock.show_memory;
+        let show_clock = self.settings.dock.show_clock;
+        let settings_wireless = self.settings.wireless.clone();
+        let now_epoch = chrono::Local::now().timestamp();
+        let preview_devs: Vec<deryxen_core::wireless::WirelessDevice> =
+            crate::wireless_ui::dock_devices(&self.wireless, &settings_wireless)
+                .into_iter()
+                .cloned()
+                .collect();
+        let mem_flash = self
+            .memory_flash_until
+            .map(|until| {
+                (until
+                    .saturating_duration_since(Instant::now())
+                    .as_secs_f32()
+                    / 0.45)
+                    .clamp(0.0, 1.0)
+            })
+            .unwrap_or(0.0);
         let mut preview: Vec<(String, Option<TextureHandle>, bool)> = Vec::new();
         for pin in pins.iter().take(10) {
             let is_running = running
@@ -168,17 +190,124 @@ impl DeryxenApp {
             let pad = 10.0f32;
             let bar_h = 54.0f32;
             let max_items = 14usize;
-            let shown: Vec<&(String, Option<TextureHandle>, bool)> = preview.iter().take(max_items).collect();
-            let content_w = if shown.is_empty() {
-                230.0
-            } else {
-                pad * 2.0 + shown.len() as f32 * tile + (shown.len().saturating_sub(1)) as f32 * gap
+            let sep_extra = 13.0f32;
+            let avail_w = (strip.width() - 28.0).max(120.0);
+
+            // Right-side cluster: memory ring plus local date and time, matching the dock.
+            let now = chrono::Local::now();
+            let (time_text, date_text) = clock_texts(&now);
+            let time_font = font_semibold(13.0);
+            let date_font = font_regular(11.0);
+            let measure_text = |text: &str, font: &egui::FontId| -> f32 {
+                ui.ctx().fonts(|f| {
+                    f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+                        .size()
+                        .x
+                })
             };
-            let bar_w = content_w.min((strip.width() - 28.0).max(120.0));
+            let time_w = measure_text(&time_text, &time_font);
+            let date_w = measure_text(&date_text, &date_font);
+            let full_text_w = time_w.max(date_w);
+            let mem_d = if show_memory {
+                (tile * 0.68).clamp(24.0, 44.0)
+            } else {
+                0.0
+            };
+            let cluster_width = |text_w: f32| -> f32 {
+                let mut w = 0.0f32;
+                if show_memory {
+                    w += mem_d;
+                }
+                if text_w > 0.0 {
+                    if show_memory {
+                        w += gap;
+                    }
+                    w += text_w;
+                }
+                w
+            };
+            // Wireless indicators sit between apps and the memory ring.
+            let preview_icon_d = (tile * 0.50).clamp(14.0, 24.0);
+            let preview_gap = crate::wireless_ui::INDICATOR_GAP;
+            let preview_widths: Vec<f32> = preview_devs
+                .iter()
+                .map(|d| {
+                    crate::wireless_ui::indicator_width(
+                        ui.ctx(),
+                        d,
+                        &settings_wireless,
+                        now_epoch,
+                        preview_icon_d,
+                    )
+                })
+                .collect();
+            let preview_overflow_w =
+                crate::wireless_ui::overflow_width(ui.ctx(), preview_devs.len().max(1));
+            let right_full_w = cluster_width(full_text_w);
+            let right_sep_full = if right_full_w > 0.0 { sep_extra } else { 0.0 };
+            let max_dev_budget = (avail_w
+                - pad * 2.0
+                - right_sep_full
+                - right_full_w
+                - tile
+                - sep_extra)
+                .max(0.0);
+            let dev_fit = crate::wireless_ui::fit_indicators(
+                max_dev_budget,
+                &preview_widths,
+                preview_gap,
+                preview_overflow_w,
+            );
+            let dev_cluster_w = dev_fit.total_width;
+            let dev_sep = if dev_cluster_w > 0.0 { sep_extra } else { 0.0 };
+            let mut clock_mode = ClockMode::None;
+            if show_clock {
+                for (mode, tw) in [
+                    (ClockMode::Full, full_text_w),
+                    (ClockMode::TimeOnly, time_w),
+                    (ClockMode::None, 0.0f32),
+                ] {
+                    let cw = cluster_width(tw);
+                    let sep = if cw > 0.0 { sep_extra } else { 0.0 };
+                    let budget = avail_w - pad * 2.0 - sep - cw - dev_sep - dev_cluster_w;
+                    let need = if preview.is_empty() { 230.0 } else { tile };
+                    if budget >= need {
+                        clock_mode = mode;
+                        break;
+                    }
+                }
+            }
+            let clock_text_w = match clock_mode {
+                ClockMode::Full => full_text_w,
+                ClockMode::TimeOnly => time_w,
+                ClockMode::None => 0.0,
+            };
+            let cluster_w = cluster_width(clock_text_w);
+            let sep_reserve = if cluster_w > 0.0 { sep_extra } else { 0.0 };
+            let items_budget =
+                (avail_w - pad * 2.0 - sep_reserve - cluster_w - dev_sep - dev_cluster_w).max(0.0);
+            let max_fit = if items_budget < tile {
+                0
+            } else {
+                ((items_budget + gap) / (tile + gap)).floor() as usize
+            };
+            let shown: Vec<&(String, Option<TextureHandle>, bool)> =
+                preview.iter().take(max_items.min(max_fit)).collect();
+            let items_part_w = if shown.is_empty() {
+                pad * 2.0 + items_budget.clamp(0.0, 230.0)
+            } else {
+                pad * 2.0
+                    + shown.len() as f32 * tile
+                    + (shown.len().saturating_sub(1)) as f32 * gap
+            };
+            let content_w = items_part_w + dev_sep + dev_cluster_w + sep_reserve + cluster_w;
+            let bar_w = content_w.min(avail_w).max(120.0);
             let bar = Rect::from_min_size(
                 Pos2::new(strip.center().x - bar_w / 2.0, strip.bottom() - 12.0 - bar_h),
                 Vec2::new(bar_w, bar_h),
             );
+            let cluster_right = bar.right() - pad;
+            let cluster_left = cluster_right - cluster_w;
             painter.rect_filled(
                 bar.translate(Vec2::new(0.0, 2.0)),
                 CornerRadius::same(14),
@@ -193,10 +322,22 @@ impl DeryxenApp {
             );
 
             if shown.is_empty() {
+                let hint = if preview.is_empty() {
+                    "No pinned apps yet"
+                } else {
+                    "Click to open Deryxen"
+                };
+                let hint_area = Rect::from_min_max(
+                    Pos2::new(bar.left() + pad, bar.top()),
+                    Pos2::new(
+                        (cluster_left - sep_reserve).max(bar.left() + pad + 1.0),
+                        bar.bottom(),
+                    ),
+                );
                 painter.text(
-                    bar.center(),
+                    hint_area.center(),
                     Align2::CENTER_CENTER,
-                    "No pinned apps yet",
+                    hint,
                     font_medium(12.0),
                     p.text_muted,
                 );
@@ -238,10 +379,101 @@ impl DeryxenApp {
                     }
                 }
             }
+
+            // Wireless battery indicators, left of the memory ring.
+            if dev_cluster_w > 0.0 {
+                let dev_left = cluster_left - sep_reserve - dev_cluster_w;
+                let mut x = dev_left;
+                for (i, dev) in preview_devs.iter().enumerate() {
+                    if i >= dev_fit.shown {
+                        break;
+                    }
+                    let r = Rect::from_min_size(
+                        Pos2::new(x, bar.top() + 8.0),
+                        Vec2::new(preview_widths[i].max(1.0), bar_h - 16.0),
+                    );
+                    crate::wireless_ui::paint_indicator(
+                        &painter,
+                        r,
+                        dev,
+                        &settings_wireless,
+                        now_epoch,
+                        preview_icon_d,
+                        &p,
+                        false,
+                    );
+                    x += preview_widths[i] + preview_gap;
+                }
+                if dev_fit.overflow_shown {
+                    let r = Rect::from_min_size(
+                        Pos2::new(x, bar.center().y - 10.0),
+                        Vec2::new(preview_overflow_w, 20.0),
+                    );
+                    crate::wireless_ui::paint_overflow_chip(&painter, r, dev_fit.overflow, &p);
+                }
+                let sep_x = dev_left - (gap + sep_extra) / 2.0;
+                if sep_x > bar.left() + 8.0 {
+                    painter.line_segment(
+                        [
+                            Pos2::new(sep_x, bar.top() + 11.0),
+                            Pos2::new(sep_x, bar.bottom() - 11.0),
+                        ],
+                        Stroke::new(1.0_f32, p.border_strong),
+                    );
+                }
+            }
+
+            // Separator, memory ring and clock on the right side of the preview bar.
+            if cluster_w > 0.0 {
+                let sep_x = cluster_left - (gap + sep_extra) / 2.0;
+                if sep_x > bar.left() + 8.0 {
+                    painter.line_segment(
+                        [
+                            Pos2::new(sep_x, bar.top() + 11.0),
+                            Pos2::new(sep_x, bar.bottom() - 11.0),
+                        ],
+                        Stroke::new(1.0_f32, p.border_strong),
+                    );
+                }
+            }
+            if show_memory {
+                let mem_rect = Rect::from_center_size(
+                    Pos2::new(cluster_left + mem_d / 2.0, bar.center().y),
+                    Vec2::splat(mem_d),
+                );
+                draw_memory_ring(ui, &painter, &mem_rect, &p, mem, mem_flash);
+            }
+            if clock_text_w > 0.0 {
+                let cy = bar.center().y;
+                if clock_mode == ClockMode::Full {
+                    painter.text(
+                        Pos2::new(cluster_right, cy - 6.5),
+                        Align2::RIGHT_CENTER,
+                        &time_text,
+                        time_font.clone(),
+                        p.text,
+                    );
+                    painter.text(
+                        Pos2::new(cluster_right, cy + 7.5),
+                        Align2::RIGHT_CENTER,
+                        &date_text,
+                        date_font.clone(),
+                        p.text_muted,
+                    );
+                } else {
+                    painter.text(
+                        Pos2::new(cluster_right, cy),
+                        Align2::RIGHT_CENTER,
+                        &time_text,
+                        time_font.clone(),
+                        p.text,
+                    );
+                }
+            }
             ui.add_space(8.0);
             widgets::label(
                 ui,
-                "Click a dock icon to open or focus its app. Right-click for close, pin and unpin. The bar under an icon marks a running app.",
+                "Click a dock icon to open or focus its app. Right-click for close, pin and unpin. The bar under an icon marks a running app. Wireless device battery indicators sit between the apps and the memory ring, and the clock is on the far right.",
                 font_regular(12.0),
                 p.text_muted,
             );
@@ -282,6 +514,20 @@ impl DeryxenApp {
                 "Show running apps",
                 "Add apps with open windows that are not pinned, after your pinned apps.",
                 &mut self.settings.dock.show_running,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show memory usage",
+                "Show the memory usage ring on the right side of the dock. Hover it for details.",
+                &mut self.settings.dock.show_memory,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show clock",
+                "Show the local time and date on the right side of the dock.",
+                &mut self.settings.dock.show_clock,
                 &p,
             );
             ui.add_space(4.0);

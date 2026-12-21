@@ -255,12 +255,25 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     }
 }
 
+/// True when the Windows regional format uses a 24-hour clock.
+pub fn system_uses_24_hour_time() -> bool {
+    #[cfg(windows)]
+    {
+        imp::uses_24_hour_time()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
     use std::collections::HashMap;
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Globalization::GetLocaleInfoEx;
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
         SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
@@ -280,6 +293,26 @@ mod imp {
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    const LOCALE_STIMEFORMAT: u32 = 0x0000_1003;
+
+    pub fn uses_24_hour_time() -> bool {
+        unsafe {
+            let mut buf = [0u16; 80];
+            let len = GetLocaleInfoEx(
+                std::ptr::null(),
+                LOCALE_STIMEFORMAT,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            );
+            if len <= 0 {
+                return false;
+            }
+            let n = (len as usize).saturating_sub(1).min(buf.len());
+            let format = String::from_utf16_lossy(&buf[..n]);
+            format.contains('H')
+        }
     }
 
     unsafe fn window_title(hwnd: HWND) -> String {
