@@ -34,7 +34,7 @@
 #endif
 
 #define MyAppName "Deryxen"
-#define MyAppVersion "1.5.0"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "Deryxen"
 #define MyAppExeName "Deryxen.exe"
 #define MyAppId "{{7E2B4A0F-2F4C-4C4E-9E57-2F0F1B8E5D21}"
@@ -65,7 +65,7 @@ DisableWelcomePage=no
 DisableReadyPage=no
 AllowNoIcons=yes
 OutputDir=..\dist
-OutputBaseFilename=Deryxen-Setup-Windows-{#SetupSuffix}
+OutputBaseFilename=Deryxen-v{#MyAppVersion}-{#SetupSuffix}
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} {#MyAppVersion} ({#ArchLabel})

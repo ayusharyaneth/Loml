@@ -164,13 +164,21 @@ pub struct ReleaseInfo {
     pub checksums: Option<ReleaseAsset>,
 }
 
-/// Asset name of the installer for an architecture key (`x64` or `arm64`).
-pub fn installer_asset_name(arch: &str) -> Option<String> {
+/// Architecture label used in versioned installer asset names.
+pub fn installer_arch_label(arch: &str) -> Option<&'static str> {
     match arch {
-        "x64" => Some("Deryxen-Setup-Windows-x64.exe".to_string()),
-        "arm64" => Some("Deryxen-Setup-Windows-ARM64.exe".to_string()),
+        "x64" => Some("x64"),
+        "arm64" => Some("ARM64"),
         _ => None,
     }
+}
+
+/// True when `name` is a versioned Deryxen installer for `arch`.
+pub fn is_installer_asset(arch: &str, name: &str) -> bool {
+    let Some(label) = installer_arch_label(arch) else {
+        return false;
+    };
+    name.starts_with("Deryxen-v") && name.ends_with(&format!("-{label}.exe"))
 }
 
 /// Asset name of the checksum file for an architecture key.
@@ -247,8 +255,13 @@ pub fn parse_release(json: &str, arch: &str) -> Result<ReleaseInfo, String> {
         .to_string();
     let version = Version::parse(&tag)
         .ok_or_else(|| format!("The release version \"{tag}\" could not be read."))?;
-    let installer_name = installer_asset_name(arch)
-        .ok_or_else(|| format!("Deryxen has no installer for \"{arch}\"."))?;
+    let arch_label = match arch {
+        "x64" => "x64",
+        "arm64" => "ARM64",
+        _ => return Err(format!("Deryxen has no installer for \"{arch}\".")),
+    };
+    // Release asset names are versioned, e.g. Deryxen-v2.0.0-x64.exe.
+    let installer_name = format!("Deryxen-{tag}-{arch_label}.exe");
     let checksum_name = checksum_asset_name(arch);
     let assets = root
         .get("assets")
@@ -597,7 +610,9 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 mod tests {
     use super::*;
 
-    fn sample_release(tag: &str, arch_installer: &str, digest: &str) -> String {
+    fn sample_release(tag: &str, arch: &str, digest: &str) -> String {
+        let arch_label = if arch == "arm64" { "ARM64" } else { "x64" };
+        let arch_installer = format!("Deryxen-{tag}-{arch_label}.exe");
         format!(
             r##"{{
               "tag_name": "{tag}",
@@ -662,10 +677,10 @@ mod tests {
     #[test]
     fn release_parsing_selects_the_right_architecture() {
         let digest = "a".repeat(64);
-        let json = sample_release("v1.2.0", "Deryxen-Setup-Windows-x64.exe", &digest);
+        let json = sample_release("v1.2.0", "x64", &digest);
         let x64 = parse_release(&json, "x64").unwrap();
         assert_eq!(x64.version, Version::parse("1.2.0").unwrap());
-        assert_eq!(x64.installer.name, "Deryxen-Setup-Windows-x64.exe");
+        assert_eq!(x64.installer.name, "Deryxen-v1.2.0-x64.exe");
         assert_eq!(x64.installer.size, 4_700_000);
         assert_eq!(x64.installer.sha256.as_deref(), Some(digest.as_str()));
         assert_eq!(x64.checksums.as_ref().unwrap().name, "SHA256SUMS-x64.txt");
@@ -675,9 +690,9 @@ mod tests {
         // The x64-only release has no ARM64 installer.
         assert!(parse_release(&json, "arm64").is_err());
 
-        let arm_json = sample_release("v1.2.0", "Deryxen-Setup-Windows-ARM64.exe", "");
+        let arm_json = sample_release("v1.2.0", "arm64", "");
         let arm = parse_release(&arm_json, "arm64").unwrap();
-        assert_eq!(arm.installer.name, "Deryxen-Setup-Windows-ARM64.exe");
+        assert_eq!(arm.installer.name, "Deryxen-v1.2.0-ARM64.exe");
         assert_eq!(arm.installer.sha256, None);
         assert_eq!(arm.checksums.as_ref().unwrap().name, "SHA256SUMS-arm64.txt");
     }
@@ -686,22 +701,22 @@ mod tests {
     fn release_parsing_rejects_bad_metadata() {
         assert!(parse_release("not json", "x64").is_err());
         assert!(parse_release(r#"{"message":"API rate limit exceeded"}"#, "x64").is_err());
-        let pre = sample_release("v1.2.0", "Deryxen-Setup-Windows-x64.exe", "")
+        let pre = sample_release("v1.2.0", "x64", "")
             .replace("\"prerelease\": false", "\"prerelease\": true");
         assert!(parse_release(&pre, "x64").is_err());
-        let draft = sample_release("v1.2.0", "Deryxen-Setup-Windows-x64.exe", "")
-            .replace("\"draft\": false", "\"draft\": true");
+        let draft =
+            sample_release("v1.2.0", "x64", "").replace("\"draft\": false", "\"draft\": true");
         assert!(parse_release(&draft, "x64").is_err());
-        let bad_tag = sample_release("nightly", "Deryxen-Setup-Windows-x64.exe", "");
+        let bad_tag = sample_release("nightly", "x64", "");
         assert!(parse_release(&bad_tag, "x64").is_err());
-        let insecure = sample_release("v1.2.0", "Deryxen-Setup-Windows-x64.exe", "")
+        let insecure = sample_release("v1.2.0", "x64", "")
             .replace("https://github.com/ayusharyaneth", "http://example.com");
         assert!(parse_release(&insecure, "x64").is_err());
     }
 
     #[test]
     fn update_availability_uses_semver() {
-        let json = sample_release("v1.10.0", "Deryxen-Setup-Windows-x64.exe", "");
+        let json = sample_release("v1.10.0", "x64", "");
         let release = parse_release(&json, "x64").unwrap();
         assert!(is_update_available("1.9.9", &release));
         assert!(is_update_available("1.1.0", &release));
@@ -709,33 +724,25 @@ mod tests {
         assert!(!is_update_available("1.11.0", &release));
         assert!(!is_update_available("not-a-version", &release));
 
-        let same = parse_release(
-            &sample_release("v1.1.0", "Deryxen-Setup-Windows-x64.exe", ""),
-            "x64",
-        )
-        .unwrap();
+        let same = parse_release(&sample_release("v1.1.0", "x64", ""), "x64").unwrap();
         assert!(!is_update_available("1.1.0", &same));
     }
 
     #[test]
     fn checksum_parsing_and_expected_hash_rules() {
         let hash = "066070f192c71a373536b64e85a3c2370c041e395f71b0089a969aa415264e7e";
-        let text = format!("{hash}  Deryxen-Setup-Windows-x64.exe\nbbb  Deryxen-Windows-x64.exe\n");
+        let text = format!("{hash}  Deryxen-v1.2.0-x64.exe\nbbb  Deryxen-Windows-x64.exe\n");
         assert_eq!(
-            parse_checksums(&text, "Deryxen-Setup-Windows-x64.exe").as_deref(),
+            parse_checksums(&text, "Deryxen-v1.2.0-x64.exe").as_deref(),
             Some(hash)
         );
         assert_eq!(parse_checksums(&text, "missing.exe"), None);
         assert_eq!(
-            expected_sha256(
-                Some(hash),
-                Some("Deryxen-Setup-Windows-x64.exe"),
-                Some(&text)
-            ),
+            expected_sha256(Some(hash), Some("Deryxen-v1.2.0-x64.exe"), Some(&text)),
             Ok(hash.to_string())
         );
         assert_eq!(
-            expected_sha256(None, Some("Deryxen-Setup-Windows-x64.exe"), Some(&text)),
+            expected_sha256(None, Some("Deryxen-v1.2.0-x64.exe"), Some(&text)),
             Ok(hash.to_string())
         );
         assert_eq!(
@@ -745,7 +752,7 @@ mod tests {
         assert!(expected_sha256(None, None, None).is_err());
         assert!(expected_sha256(
             Some(&"c".repeat(64)),
-            Some("Deryxen-Setup-Windows-x64.exe"),
+            Some("Deryxen-v1.2.0-x64.exe"),
             Some(&text)
         )
         .is_err());

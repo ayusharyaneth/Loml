@@ -13,6 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  APP_VERSION: "2.0.0"
 
 jobs:
   core-tests:
@@ -46,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-Setup-Windows-x64.exe
+            installer: Deryxen-v${{ env.APP_VERSION }}-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-Setup-Windows-ARM64.exe
+            installer: Deryxen-v${{ env.APP_VERSION }}-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -169,8 +170,8 @@ jobs:
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |
-            | `Deryxen-Setup-Windows-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
-            | `Deryxen-Setup-Windows-ARM64.exe` | ARM64 | Native ARM64 installer with the same wizard, shortcuts and uninstaller |
+            | `Deryxen-v${{ env.APP_VERSION }}-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
+            | `Deryxen-v${{ env.APP_VERSION }}-ARM64.exe` | ARM64 | Native ARM64 installer with the same wizard, shortcuts and uninstaller |
 
             Both installers use the same Inno Setup script and offer the same features,
             including Start Menu and desktop shortcuts and a full uninstaller.
@@ -178,6 +179,6 @@ jobs:
 
             The installers are not code-signed, so Windows SmartScreen may show a warning on first run.
           files: |
-            release-assets/Deryxen-Setup-Windows-x64.exe
-            release-assets/Deryxen-Setup-Windows-ARM64.exe
+            release-assets/Deryxen-v${{ env.APP_VERSION }}-x64.exe
+            release-assets/Deryxen-v${{ env.APP_VERSION }}-ARM64.exe
           fail_on_unmatched_files: true
