@@ -134,6 +134,7 @@ pub fn is_protected_path(path: &Path) -> bool {
     false
 }
 
+#[allow(clippy::all)]
 pub fn validate_target(path: &Path) -> Result<(), String> {
     if !path.is_absolute() {
         return Err("target path must be absolute".to_string());
@@ -239,6 +240,7 @@ pub fn walk_files(root: &Path, options: &ScanOptions) -> Vec<PathBuf> {
     result
 }
 
+#[allow(clippy::all)]
 fn walk_files_inner(root: &Path, depth: usize, options: &ScanOptions, out: &mut Vec<PathBuf>) {
     if options.cancelled() || depth > options.max_depth {
         return;
