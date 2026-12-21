@@ -369,8 +369,9 @@ impl DeryxenApp {
                     };
                     widgets::label(ui, sub, font_regular(12.5), p.text_muted);
                     ui.add_space(6.0);
-                    if widgets::button(ui, "View history", BtnKind::Ghost, &p, true).clicked() {
-                        self.screen = Screen::History;
+                    if widgets::button(ui, "Battery history", BtnKind::Ghost, &p, true).clicked() {
+                        self.screen = Screen::Battery;
+                        self.refresh_history();
                     }
                 });
             });

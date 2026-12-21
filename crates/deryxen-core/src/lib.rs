@@ -6,6 +6,7 @@
 pub mod battery;
 pub mod battery_win;
 pub mod dock;
+pub mod drive_cleaner;
 pub mod format;
 pub mod history;
 pub mod memory;

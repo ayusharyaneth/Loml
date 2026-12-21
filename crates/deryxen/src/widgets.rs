@@ -113,11 +113,16 @@ pub fn card_title(ui: &mut Ui, title: &str, subtitle: Option<&str>, p: &Palette)
 }
 
 pub fn empty_state(ui: &mut Ui, title: &str, body: &str, p: &Palette) {
-    ui.add_space(6.0);
+    ui.add_space(8.0);
+    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+    ui.painter()
+        .rect_filled(icon_rect, CornerRadius::same(10), p.surface_alt);
+    paint_icon(ui, icon_rect.shrink(9.0), Icon::Info, p.text_faint);
+    ui.add_space(8.0);
     label(ui, title, font_semibold(15.0), p.text);
     ui.add_space(2.0);
     label(ui, body, font_regular(13.0), p.text_muted);
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
 /// Rounded status pill.
