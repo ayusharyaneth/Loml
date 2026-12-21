@@ -118,8 +118,8 @@ fn prop_string(di: HDEVINFO, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option
         return None;
     }
     let mut words: Vec<u16> = Vec::with_capacity(buf.len() / 2);
-    for chunk in buf.chunks_exact(2) {
-        words.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    for chunk in buf.as_chunks::<2>().0 {
+        words.push(u16::from_le_bytes(*chunk));
     }
     let s = read_wstr(words.as_ptr()).trim().to_string();
     if s.is_empty() {
@@ -495,7 +495,7 @@ fn hidpp_feature_index(dev: &HidRaw, index: u8, feature_id: u16) -> Option<u8> {
         dev,
         index,
         0x00,
-        0x00 | SW_ID,
+        SW_ID,
         &[(feature_id >> 8) as u8, (feature_id & 0xFF) as u8],
         IO_TIMEOUT_MS,
     )?;
@@ -509,7 +509,7 @@ fn hidpp_feature_index(dev: &HidRaw, index: u8, feature_id: u16) -> Option<u8> {
 
 fn hidpp_read_name(dev: &HidRaw, index: u8, feature: u8) -> String {
     let mut name = Vec::new();
-    let Some(len_reply) = hidpp_call(dev, index, feature, 0x00 | SW_ID, &[], 300) else {
+    let Some(len_reply) = hidpp_call(dev, index, feature, SW_ID, &[], 300) else {
         return String::new();
     };
     let len = (*len_reply.first().unwrap_or(&0) as usize).min(45);
@@ -560,10 +560,8 @@ fn hidpp_one_device(
             }
         })
         .unwrap_or_default();
-    if name.is_empty() {
-        if !info.product.is_empty() {
-            name = clean_product_name(&info.product);
-        }
+    if name.is_empty() && !info.product.is_empty() {
+        name = clean_product_name(&info.product);
     }
     if name.is_empty() {
         return None;
@@ -577,7 +575,7 @@ fn hidpp_one_device(
 
     // Stable identity from the unit id feature, if present.
     let unit = hidpp_feature_index(&dev, index, 0x0003).and_then(|f| {
-        let p = hidpp_call(&dev, index, f, 0x00 | SW_ID, &[], 250)?;
+        let p = hidpp_call(&dev, index, f, SW_ID, &[], 250)?;
         if p.len() >= 5 {
             Some(format!(
                 "logi:unit:{:02X}{:02X}{:02X}{:02X}",
@@ -611,21 +609,21 @@ fn hidpp_one_device(
     }
     if reading.is_none() {
         if let Some(f) = hidpp_feature_index(&dev, index, 0x1000) {
-            if let Some(p) = hidpp_call(&dev, index, f, 0x00 | SW_ID, &[], 300) {
+            if let Some(p) = hidpp_call(&dev, index, f, SW_ID, &[], 300) {
                 reading = parse_hidpp_battery_status(&p);
             }
         }
     }
     if reading.is_none() {
         if let Some(f) = hidpp_feature_index(&dev, index, 0x1001) {
-            if let Some(p) = hidpp_call(&dev, index, f, 0x00 | SW_ID, &[], 300) {
+            if let Some(p) = hidpp_call(&dev, index, f, SW_ID, &[], 300) {
                 reading = parse_hidpp_battery_voltage(&p);
             }
         }
     }
     if reading.is_none() {
         if let Some(f) = hidpp_feature_index(&dev, index, 0x1F20) {
-            if let Some(p) = hidpp_call(&dev, index, f, 0x00 | SW_ID, &[], 300) {
+            if let Some(p) = hidpp_call(&dev, index, f, SW_ID, &[], 300) {
                 reading = parse_hidpp_adc_measurement(info.pid, &p);
             }
         }
@@ -633,7 +631,7 @@ fn hidpp_one_device(
     // HID++ 1.0 fallback for older devices that answer on index 0xFF.
     if reading.is_none() && index == 0xFF {
         for reg in [0x0Du8, 0x07u8] {
-            if let Some(p) = hidpp_call(&dev, index, 0x81, 0x00 | SW_ID, &[reg], 300) {
+            if let Some(p) = hidpp_call(&dev, index, 0x81, SW_ID, &[reg], 300) {
                 reading = parse_hidpp_battery_10(reg, &p);
                 if reading.is_some() {
                     break;
