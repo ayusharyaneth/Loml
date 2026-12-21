@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.3.0"
+  APP_VERSION: "2.4.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.3.0-x64.exe
+            installer: Deryxen-v2.4.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.3.0-ARM64.exe
+            installer: Deryxen-v2.4.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -162,7 +162,7 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          name: Deryxen-v${{ env.APP_VERSION }}-x64.exe
+          name: ${{ env.APP_VERSION }}
           body: |
             ## Deryxen v${{ env.APP_VERSION }}
 
@@ -170,16 +170,15 @@ jobs:
 
             ### What's new in ${{ env.APP_VERSION }}
 
-            - New Wireless Devices screen and sidebar entry for wireless mice, keyboards, headsets, headphones, earbuds and gamepads.
-            - Dock battery indicators sit left of the memory ring, with a hover card for level, charging state and estimated remaining time. Click an indicator to open Wireless Devices.
-            - Layered device readers: Windows battery, HID battery, Bluetooth, USB receivers, vendor protocols (Logitech HID++ 2.0 and 1.0, Razer, DriverCore) and a safe generic HID path. Unsupported devices show as unsupported, never with a made-up value.
-            - Low-battery notifications, charging indicators, battery history, charging sessions and per-device or full history clear.
-            - Rename devices, hide devices, choose dock visibility per device and hide unsupported devices.
-            - New Wireless devices category in Settings with General, Display, Notifications and History pages, stored separately from the cleaner settings.
-            - Live memory ring and local date and time on the right side of the dock, with new Show memory ring and Show clock toggles in Dock settings. The clock follows the Windows 12/24-hour format.
-            - Dock and Dock preview share the same layout code, with an overflow chip when space is short.
+            - Wireless device battery monitoring for mice, keyboards, headsets, headphones, earbuds and gamepads, with a Wireless Devices screen, dock indicators, history and settings.
+            - Multiple wireless devices are tracked independently, including connect, disconnect, reconnect and battery changes.
+            - Customizable date and time in the dock, with independent show or hide, date and time formats, and saved preferences.
+            - Real-time network speed monitor with separate download and upload throughput, units and refresh settings.
+            - Laptop battery indicator in the dock with percentage, charging state and hover details.
+            - Working Windows system tray button and tray menu, including restore, memory optimization, status, settings, updates, about and exit.
+            - Unified dock component customization with enable or disable, ordering, preview and restore defaults.
 
-            Full notes: `docs/release-notes-v2.3.0.md` in the repository.
+            Full notes: `docs/release-notes-v2.4.0.md` in the repository.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

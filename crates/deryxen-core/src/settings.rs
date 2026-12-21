@@ -1,5 +1,6 @@
 //! User settings: JSON file in `%APPDATA%\Deryxen\settings.json`.
 
+use crate::clock::{DateFormat, TimeFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -183,6 +184,124 @@ pub fn default_pinned() -> Vec<PinnedApp> {
     ]
 }
 
+/// Units for the live network speed monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeedUnit {
+    /// Bytes per second below 1 KB/s, then KB/s, then MB/s.
+    #[default]
+    Auto,
+    /// Always show KB/s.
+    KbPerSec,
+    /// Always show MB/s.
+    MbPerSec,
+}
+
+impl SpeedUnit {
+    pub fn label(self) -> &'static str {
+        match self {
+            SpeedUnit::Auto => "Auto",
+            SpeedUnit::KbPerSec => "KB/s",
+            SpeedUnit::MbPerSec => "MB/s",
+        }
+    }
+}
+
+/// How the download and upload readings are arranged in the dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeedLayout {
+    /// Both readings on one line.
+    #[default]
+    Inline,
+    /// Download above upload.
+    Stacked,
+}
+
+impl SpeedLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            SpeedLayout::Inline => "Inline",
+            SpeedLayout::Stacked => "Stacked",
+        }
+    }
+}
+
+/// Live network throughput preferences. Values come from real interface
+/// counters, never from repeated external speed tests.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkSettings {
+    /// Master switch for measuring network throughput.
+    pub enabled: bool,
+    /// Show the live speed indicator in the dock.
+    pub show_in_dock: bool,
+    pub show_download: bool,
+    pub show_upload: bool,
+    pub unit: SpeedUnit,
+    /// Poll interval in milliseconds (500 to 5000).
+    pub interval_ms: u32,
+    pub layout: SpeedLayout,
+    /// Show text labels (Down/Up) instead of arrows.
+    pub show_labels: bool,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_in_dock: true,
+            show_download: true,
+            show_upload: true,
+            unit: SpeedUnit::Auto,
+            interval_ms: 1000,
+            layout: SpeedLayout::Inline,
+            show_labels: false,
+        }
+    }
+}
+
+/// A dock component on the right side of the bar. The order is user-editable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockComponent {
+    Wireless,
+    Network,
+    Tray,
+    Memory,
+    Battery,
+    Clock,
+}
+
+impl DockComponent {
+    /// Default left-to-right order: battery sits between the Date/Time section
+    /// and the Memory Usage indicator, and the tray button sits immediately
+    /// left of the Memory Cleaner ring.
+    pub const ALL: [DockComponent; 6] = [
+        DockComponent::Wireless,
+        DockComponent::Network,
+        DockComponent::Tray,
+        DockComponent::Memory,
+        DockComponent::Battery,
+        DockComponent::Clock,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DockComponent::Wireless => "Wireless devices",
+            DockComponent::Network => "Network speed",
+            DockComponent::Tray => "System tray button",
+            DockComponent::Memory => "Memory Cleaner",
+            DockComponent::Battery => "Laptop battery",
+            DockComponent::Clock => "Date & time",
+        }
+    }
+}
+
+pub fn default_dock_components() -> Vec<DockComponent> {
+    DockComponent::ALL.to_vec()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockSettings {
@@ -193,10 +312,26 @@ pub struct DockSettings {
     pub icon_size: u32,
     /// Show windows that are running but not pinned.
     pub show_running: bool,
-    /// Show the circular memory usage ring on the right side of the dock.
+    /// Show the circular memory usage / Memory Cleaner ring on the dock.
     pub show_memory: bool,
-    /// Show the local date and time on the right side of the dock.
+    /// Show the local time on the dock.
     pub show_clock: bool,
+    /// Show the local date on the dock.
+    pub show_date: bool,
+    pub time_format: TimeFormat,
+    pub date_format: DateFormat,
+    /// Include seconds in the clock (12-hour and 24-hour formats).
+    pub show_seconds: bool,
+    /// Show the laptop battery indicator in the dock.
+    pub show_battery: bool,
+    pub battery_show_percent: bool,
+    pub battery_show_status: bool,
+    pub battery_show_time: bool,
+    pub battery_show_icon: bool,
+    /// Show the button that opens the Windows notification area.
+    pub show_tray_button: bool,
+    /// Left-to-right order of dock components on the right side of the bar.
+    pub component_order: Vec<DockComponent>,
     pub pinned: Vec<PinnedApp>,
 }
 
@@ -210,8 +345,58 @@ impl Default for DockSettings {
             show_running: true,
             show_memory: true,
             show_clock: true,
+            show_date: true,
+            time_format: TimeFormat::System,
+            date_format: DateFormat::Long,
+            show_seconds: false,
+            show_battery: true,
+            battery_show_percent: true,
+            battery_show_status: true,
+            battery_show_time: false,
+            battery_show_icon: true,
+            show_tray_button: true,
+            component_order: default_dock_components(),
             pinned: default_pinned(),
         }
+    }
+}
+
+impl DockSettings {
+    /// True when the component is enabled by its own visibility preference.
+    /// The wireless and network components also depend on their master switches.
+    pub fn component_enabled(
+        &self,
+        component: DockComponent,
+        wireless: &WirelessSettings,
+        network: &NetworkSettings,
+    ) -> bool {
+        match component {
+            DockComponent::Wireless => wireless.enabled && wireless.show_in_dock,
+            DockComponent::Network => network.enabled && network.show_in_dock,
+            DockComponent::Tray => self.show_tray_button,
+            DockComponent::Memory => self.show_memory,
+            DockComponent::Battery => self.show_battery,
+            DockComponent::Clock => self.show_clock || self.show_date,
+        }
+    }
+
+    /// Reset the visibility, order, clock, battery and network options of the
+    /// dock components. Pinned apps and dock behavior stay untouched.
+    pub fn reset_components(&mut self) {
+        let defaults = DockSettings::default();
+        self.show_memory = defaults.show_memory;
+        self.show_clock = defaults.show_clock;
+        self.show_date = defaults.show_date;
+        self.time_format = defaults.time_format;
+        self.date_format = defaults.date_format;
+        self.show_seconds = defaults.show_seconds;
+        self.show_battery = defaults.show_battery;
+        self.battery_show_percent = defaults.battery_show_percent;
+        self.battery_show_status = defaults.battery_show_status;
+        self.battery_show_time = defaults.battery_show_time;
+        self.battery_show_icon = defaults.battery_show_icon;
+        self.show_tray_button = defaults.show_tray_button;
+        self.component_order = defaults.component_order;
     }
 }
 
@@ -362,6 +547,7 @@ pub struct Settings {
     pub updates: UpdateSettings,
     pub drive_cleaner: DriveCleanerSettings,
     pub wireless: WirelessSettings,
+    pub network: NetworkSettings,
 }
 
 impl Default for Settings {
@@ -380,6 +566,7 @@ impl Default for Settings {
             updates: UpdateSettings::default(),
             drive_cleaner: DriveCleanerSettings::default(),
             wireless: WirelessSettings::default(),
+            network: NetworkSettings::default(),
         }
     }
 }
@@ -428,6 +615,19 @@ impl Settings {
         self.cleaner.interval_minutes = self.cleaner.interval_minutes.clamp(5, 1440);
         self.cleaner.free_threshold_percent = self.cleaner.free_threshold_percent.clamp(5, 80);
         self.dock.icon_size = self.dock.icon_size.clamp(32, 72);
+        let mut order: Vec<DockComponent> = Vec::with_capacity(DockComponent::ALL.len());
+        for component in &self.dock.component_order {
+            if !order.contains(component) {
+                order.push(*component);
+            }
+        }
+        for component in DockComponent::ALL {
+            if !order.contains(&component) {
+                order.push(component);
+            }
+        }
+        self.dock.component_order = order;
+        self.network.interval_ms = self.network.interval_ms.clamp(500, 5000);
         self.battery.poll_seconds = self.battery.poll_seconds.clamp(2, 60);
         self.battery.sample_seconds = self.battery.sample_seconds.clamp(15, 3600);
         self.battery.retention_days = self.battery.retention_days.clamp(1, 3650);
@@ -851,8 +1051,10 @@ mod tests {
     fn save_and_load_roundtrip() {
         let dir = std::env::temp_dir().join(format!("deryxen-test-save-{}", std::process::id()));
         let file = dir.join("settings.json");
-        let mut s = Settings::default();
-        s.theme = ThemeMode::Light;
+        let mut s = Settings {
+            theme: ThemeMode::Light,
+            ..Default::default()
+        };
         s.dock.icon_size = 999; // must be clamped
         s.cleaner.areas.standby_list = true;
         s.save(&file).unwrap();
@@ -990,6 +1192,108 @@ mod tests {
         // Cleaner settings were not touched by wireless preferences.
         assert_eq!(loaded.cleaner, s.cleaner);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dock_component_and_network_preferences_persist_and_clamp() {
+        use crate::clock::{DateFormat, TimeFormat};
+
+        let mut s = Settings::default();
+        assert_eq!(s.dock.component_order, DockComponent::ALL.to_vec());
+        assert!(s.dock.show_clock && s.dock.show_date);
+        assert!(s.dock.show_battery && s.dock.show_tray_button);
+        assert!(s.dock.battery_show_percent && s.dock.battery_show_status);
+        assert!(s.network.enabled && s.network.show_in_dock);
+        assert!(s.network.show_download && s.network.show_upload);
+        assert_eq!(s.network.interval_ms, 1000);
+        assert_eq!(s.network.unit, SpeedUnit::Auto);
+
+        // A settings file from before these sections loads with defaults.
+        let old = r#"{"theme":"dark"}"#;
+        let parsed: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.dock.component_order, DockComponent::ALL.to_vec());
+        assert!(parsed.dock.show_date);
+        assert!(parsed.network.enabled);
+
+        s.dock.show_date = false;
+        s.dock.show_seconds = true;
+        s.dock.time_format = TimeFormat::Hour12;
+        s.dock.date_format = DateFormat::Iso;
+        s.dock.component_order = vec![
+            DockComponent::Clock,
+            DockComponent::Clock,
+            DockComponent::Battery,
+        ];
+        s.network.interval_ms = 50;
+        s.network.show_upload = false;
+        s.network.unit = SpeedUnit::MbPerSec;
+        s.network.layout = SpeedLayout::Stacked;
+        s.network.show_labels = true;
+
+        let dir =
+            std::env::temp_dir().join(format!("deryxen-test-dockcomp-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        s.save(&file).unwrap();
+        let (loaded, warning) = Settings::load(&file);
+        assert!(warning.is_none());
+        // Duplicates are removed and missing components are appended.
+        assert_eq!(loaded.dock.component_order[0], DockComponent::Clock);
+        assert_eq!(loaded.dock.component_order[1], DockComponent::Battery);
+        assert_eq!(loaded.dock.component_order.len(), DockComponent::ALL.len());
+        assert_eq!(
+            loaded
+                .dock
+                .component_order
+                .iter()
+                .filter(|c| **c == DockComponent::Clock)
+                .count(),
+            1
+        );
+        assert!(!loaded.dock.show_date);
+        assert!(loaded.dock.show_seconds);
+        assert_eq!(loaded.dock.time_format, TimeFormat::Hour12);
+        assert_eq!(loaded.dock.date_format, DateFormat::Iso);
+        assert_eq!(loaded.network.interval_ms, 500);
+        assert!(!loaded.network.show_upload);
+        assert_eq!(loaded.network.unit, SpeedUnit::MbPerSec);
+        assert_eq!(loaded.network.layout, SpeedLayout::Stacked);
+        assert!(loaded.network.show_labels);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Restore defaults resets components but keeps pinned apps and behavior.
+        let pinned = s.dock.pinned.clone();
+        s.dock.enabled = false;
+        s.dock.icon_size = 60;
+        s.dock.reset_components();
+        assert_eq!(s.dock.component_order, DockComponent::ALL.to_vec());
+        assert!(s.dock.show_date && s.dock.show_clock && s.dock.show_memory);
+        assert!(s.dock.show_battery && s.dock.show_tray_button);
+        assert_eq!(s.dock.time_format, TimeFormat::System);
+        assert_eq!(s.dock.date_format, DateFormat::Long);
+        assert_eq!(s.dock.pinned, pinned);
+        assert!(!s.dock.enabled);
+        assert_eq!(s.dock.icon_size, 60);
+
+        // Component visibility depends on the master switches as well.
+        let mut wifi = WirelessSettings::default();
+        let mut net = NetworkSettings::default();
+        wifi.enabled = false;
+        assert!(!s
+            .dock
+            .component_enabled(DockComponent::Wireless, &wifi, &net));
+        wifi.enabled = true;
+        wifi.show_in_dock = false;
+        assert!(!s
+            .dock
+            .component_enabled(DockComponent::Wireless, &wifi, &net));
+        wifi.show_in_dock = true;
+        assert!(s
+            .dock
+            .component_enabled(DockComponent::Wireless, &wifi, &net));
+        net.enabled = false;
+        assert!(!s
+            .dock
+            .component_enabled(DockComponent::Network, &wifi, &net));
     }
 
     #[test]

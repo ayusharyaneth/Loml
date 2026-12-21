@@ -2,11 +2,15 @@
 
 use super::{page_header, shorten, text_edit};
 use crate::app::{DeryxenApp, PinPopup, Screen};
-use crate::dock_window::{clock_texts, draw_memory_ring, ClockMode};
+use crate::dock_widgets;
+use crate::dock_window::{clock_texts, draw_memory_ring};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
+use deryxen_core::clock::{DateFormat, TimeFormat};
 use deryxen_core::dock;
-use deryxen_core::settings::expand_env_vars;
+use deryxen_core::settings::{
+    expand_env_vars, DockComponent, NetworkSettings, SpeedLayout, SpeedUnit,
+};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextureHandle, Ui, Vec2,
@@ -93,8 +97,10 @@ impl DeryxenApp {
         let pins = self.settings.dock.pinned.clone();
         let running = self.running.clone();
         let mem = self.memory;
-        let show_memory = self.settings.dock.show_memory;
-        let show_clock = self.settings.dock.show_clock;
+        let dock_cfg = self.settings.dock.clone();
+        let network_cfg = self.settings.network.clone();
+        let battery = self.battery.clone();
+        let network_speed = self.network;
         let settings_wireless = self.settings.wireless.clone();
         let now_epoch = chrono::Local::now().timestamp();
         let preview_devs: Vec<deryxen_core::wireless::WirelessDevice> =
@@ -193,9 +199,9 @@ impl DeryxenApp {
             let sep_extra = 13.0f32;
             let avail_w = (strip.width() - 28.0).max(120.0);
 
-            // Right-side cluster: memory ring plus local date and time, matching the dock.
+            // Right-side components in the user's selected order.
             let now = chrono::Local::now();
-            let (time_text, date_text) = clock_texts(&now);
+            let clock_display = clock_texts(&now, &dock_cfg);
             let time_font = font_semibold(13.0);
             let date_font = font_regular(11.0);
             let measure_text = |text: &str, font: &egui::FontId| -> f32 {
@@ -205,28 +211,28 @@ impl DeryxenApp {
                         .x
                 })
             };
-            let time_w = measure_text(&time_text, &time_font);
-            let date_w = measure_text(&date_text, &date_font);
-            let full_text_w = time_w.max(date_w);
-            let mem_d = if show_memory {
+            let time_w = clock_display
+                .time
+                .as_deref()
+                .map(|t| measure_text(t, &time_font))
+                .unwrap_or(0.0);
+            let date_w = clock_display
+                .date
+                .as_deref()
+                .map(|t| measure_text(t, &date_font))
+                .unwrap_or(0.0);
+            let clock_w = if clock_display.time.is_some() && clock_display.date.is_some() {
+                time_w.max(date_w)
+            } else if clock_display.time.is_some() {
+                time_w
+            } else {
+                date_w
+            };
+            let mem_d = if dock_cfg.show_memory {
                 (tile * 0.68).clamp(24.0, 44.0)
             } else {
                 0.0
             };
-            let cluster_width = |text_w: f32| -> f32 {
-                let mut w = 0.0f32;
-                if show_memory {
-                    w += mem_d;
-                }
-                if text_w > 0.0 {
-                    if show_memory {
-                        w += gap;
-                    }
-                    w += text_w;
-                }
-                w
-            };
-            // Wireless indicators sit between apps and the memory ring.
             let preview_icon_d = (tile * 0.50).clamp(14.0, 24.0);
             let preview_gap = crate::wireless_ui::INDICATOR_GAP;
             let preview_widths: Vec<f32> = preview_devs
@@ -243,14 +249,80 @@ impl DeryxenApp {
                 .collect();
             let preview_overflow_w =
                 crate::wireless_ui::overflow_width(ui.ctx(), preview_devs.len().max(1));
-            let right_full_w = cluster_width(full_text_w);
-            let right_sep_full = if right_full_w > 0.0 { sep_extra } else { 0.0 };
+            let battery_icon_d = (tile * 0.58).clamp(16.0, 26.0);
+            let battery_w = dock_widgets::battery_indicator_width(
+                ui.ctx(),
+                &battery,
+                &dock_cfg,
+                battery_icon_d,
+            );
+            let network_w =
+                dock_widgets::network_indicator_width(ui.ctx(), &network_speed, &network_cfg);
+            let tray_d = dock_widgets::tray_button_size(tile);
+            let slots: Vec<DockComponent> = dock_cfg
+                .component_order
+                .iter()
+                .copied()
+                .filter(|component| match component {
+                    DockComponent::Wireless => {
+                        dock_cfg.component_enabled(
+                            *component,
+                            &settings_wireless,
+                            &network_cfg,
+                        ) && !preview_devs.is_empty()
+                    }
+                    DockComponent::Network => network_w > 0.0,
+                    DockComponent::Tray => dock_cfg.show_tray_button,
+                    DockComponent::Memory => dock_cfg.show_memory,
+                    DockComponent::Battery => {
+                        dock_cfg.show_battery && battery.present && battery_w > 0.0
+                    }
+                    DockComponent::Clock => clock_w > 0.0,
+                })
+                .collect();
+            let component_gap = dock_widgets::COMPONENT_GAP;
+            let gaps_for = |count: usize| -> f32 {
+                if count > 1 {
+                    component_gap * (count.saturating_sub(1)) as f32
+                } else {
+                    0.0
+                }
+            };
+            let fixed_width_for = |component: DockComponent| -> f32 {
+                match component {
+                    DockComponent::Wireless => 0.0,
+                    DockComponent::Network => network_w,
+                    DockComponent::Tray => tray_d,
+                    DockComponent::Memory => mem_d,
+                    DockComponent::Battery => battery_w,
+                    DockComponent::Clock => clock_w,
+                }
+            };
+            let has_wireless = slots.contains(&DockComponent::Wireless);
+            let fixed_width: f32 = slots
+                .iter()
+                .copied()
+                .filter(|c| *c != DockComponent::Wireless)
+                .map(fixed_width_for)
+                .sum();
+            let fixed_count = slots
+                .iter()
+                .filter(|c| **c != DockComponent::Wireless)
+                .count();
+            let sep_reserve = if slots.is_empty() { 0.0 } else { sep_extra };
+            let min_app_need = if preview.is_empty() { 230.0 } else { tile };
+            let other_space = fixed_width
+                + gaps_for(fixed_count)
+                + if has_wireless && fixed_count > 0 {
+                    component_gap
+                } else {
+                    0.0
+                };
             let max_dev_budget = (avail_w
                 - pad * 2.0
-                - right_sep_full
-                - right_full_w
-                - tile
-                - sep_extra)
+                - sep_reserve
+                - other_space
+                - min_app_need)
                 .max(0.0);
             let dev_fit = crate::wireless_ui::fit_indicators(
                 max_dev_budget,
@@ -258,34 +330,21 @@ impl DeryxenApp {
                 preview_gap,
                 preview_overflow_w,
             );
-            let dev_cluster_w = dev_fit.total_width;
-            let dev_sep = if dev_cluster_w > 0.0 { sep_extra } else { 0.0 };
-            let mut clock_mode = ClockMode::None;
-            if show_clock {
-                for (mode, tw) in [
-                    (ClockMode::Full, full_text_w),
-                    (ClockMode::TimeOnly, time_w),
-                    (ClockMode::None, 0.0f32),
-                ] {
-                    let cw = cluster_width(tw);
-                    let sep = if cw > 0.0 { sep_extra } else { 0.0 };
-                    let budget = avail_w - pad * 2.0 - sep - cw - dev_sep - dev_cluster_w;
-                    let need = if preview.is_empty() { 230.0 } else { tile };
-                    if budget >= need {
-                        clock_mode = mode;
-                        break;
+            let slot_width = |component: DockComponent| -> f32 {
+                match component {
+                    DockComponent::Wireless => {
+                        if has_wireless {
+                            dev_fit.total_width
+                        } else {
+                            0.0
+                        }
                     }
+                    other => fixed_width_for(other),
                 }
-            }
-            let clock_text_w = match clock_mode {
-                ClockMode::Full => full_text_w,
-                ClockMode::TimeOnly => time_w,
-                ClockMode::None => 0.0,
             };
-            let cluster_w = cluster_width(clock_text_w);
-            let sep_reserve = if cluster_w > 0.0 { sep_extra } else { 0.0 };
-            let items_budget =
-                (avail_w - pad * 2.0 - sep_reserve - cluster_w - dev_sep - dev_cluster_w).max(0.0);
+            let right_w: f32 = slots.iter().copied().map(slot_width).sum::<f32>()
+                + gaps_for(slots.len());
+            let items_budget = (avail_w - pad * 2.0 - sep_reserve - right_w).max(0.0);
             let max_fit = if items_budget < tile {
                 0
             } else {
@@ -300,14 +359,13 @@ impl DeryxenApp {
                     + shown.len() as f32 * tile
                     + (shown.len().saturating_sub(1)) as f32 * gap
             };
-            let content_w = items_part_w + dev_sep + dev_cluster_w + sep_reserve + cluster_w;
+            let content_w = items_part_w + sep_reserve + right_w;
             let bar_w = content_w.min(avail_w).max(120.0);
             let bar = Rect::from_min_size(
                 Pos2::new(strip.center().x - bar_w / 2.0, strip.bottom() - 12.0 - bar_h),
                 Vec2::new(bar_w, bar_h),
             );
-            let cluster_right = bar.right() - pad;
-            let cluster_left = cluster_right - cluster_w;
+            let cluster_left = bar.right() - pad - right_w;
             painter.rect_filled(
                 bar.translate(Vec2::new(0.0, 2.0)),
                 CornerRadius::same(14),
@@ -380,51 +438,8 @@ impl DeryxenApp {
                 }
             }
 
-            // Wireless battery indicators, left of the memory ring.
-            if dev_cluster_w > 0.0 {
-                let dev_left = cluster_left - sep_reserve - dev_cluster_w;
-                let mut x = dev_left;
-                for (i, dev) in preview_devs.iter().enumerate() {
-                    if i >= dev_fit.shown {
-                        break;
-                    }
-                    let r = Rect::from_min_size(
-                        Pos2::new(x, bar.top() + 8.0),
-                        Vec2::new(preview_widths[i].max(1.0), bar_h - 16.0),
-                    );
-                    crate::wireless_ui::paint_indicator(
-                        &painter,
-                        r,
-                        dev,
-                        &settings_wireless,
-                        now_epoch,
-                        preview_icon_d,
-                        &p,
-                        false,
-                    );
-                    x += preview_widths[i] + preview_gap;
-                }
-                if dev_fit.overflow_shown {
-                    let r = Rect::from_min_size(
-                        Pos2::new(x, bar.center().y - 10.0),
-                        Vec2::new(preview_overflow_w, 20.0),
-                    );
-                    crate::wireless_ui::paint_overflow_chip(&painter, r, dev_fit.overflow, &p);
-                }
-                let sep_x = dev_left - (gap + sep_extra) / 2.0;
-                if sep_x > bar.left() + 8.0 {
-                    painter.line_segment(
-                        [
-                            Pos2::new(sep_x, bar.top() + 11.0),
-                            Pos2::new(sep_x, bar.bottom() - 11.0),
-                        ],
-                        Stroke::new(1.0_f32, p.border_strong),
-                    );
-                }
-            }
-
-            // Separator, memory ring and clock on the right side of the preview bar.
-            if cluster_w > 0.0 {
+            // Separator before the right-side component cluster.
+            if right_w > 0.0 {
                 let sep_x = cluster_left - (gap + sep_extra) / 2.0;
                 if sep_x > bar.left() + 8.0 {
                     painter.line_segment(
@@ -436,44 +451,134 @@ impl DeryxenApp {
                     );
                 }
             }
-            if show_memory {
-                let mem_rect = Rect::from_center_size(
-                    Pos2::new(cluster_left + mem_d / 2.0, bar.center().y),
-                    Vec2::splat(mem_d),
-                );
-                draw_memory_ring(ui, &painter, &mem_rect, &p, mem, mem_flash);
-            }
-            if clock_text_w > 0.0 {
-                let cy = bar.center().y;
-                if clock_mode == ClockMode::Full {
-                    painter.text(
-                        Pos2::new(cluster_right, cy - 6.5),
-                        Align2::RIGHT_CENTER,
-                        &time_text,
-                        time_font.clone(),
-                        p.text,
-                    );
-                    painter.text(
-                        Pos2::new(cluster_right, cy + 7.5),
-                        Align2::RIGHT_CENTER,
-                        &date_text,
-                        date_font.clone(),
-                        p.text_muted,
-                    );
-                } else {
-                    painter.text(
-                        Pos2::new(cluster_right, cy),
-                        Align2::RIGHT_CENTER,
-                        &time_text,
-                        time_font.clone(),
-                        p.text,
-                    );
+            let mut x = cluster_left;
+            for component in slots.iter().copied() {
+                let w = slot_width(component);
+                let slot_start = x;
+                match component {
+                    DockComponent::Wireless => {
+                        let mut wx = slot_start;
+                        for (i, dev) in preview_devs.iter().enumerate() {
+                            if i >= dev_fit.shown {
+                                break;
+                            }
+                            let r = Rect::from_min_size(
+                                Pos2::new(wx, bar.top() + 8.0),
+                                Vec2::new(preview_widths[i].max(1.0), bar_h - 16.0),
+                            );
+                            crate::wireless_ui::paint_indicator(
+                                &painter,
+                                r,
+                                dev,
+                                &settings_wireless,
+                                now_epoch,
+                                preview_icon_d,
+                                &p,
+                                false,
+                            );
+                            wx += preview_widths[i] + preview_gap;
+                        }
+                        if dev_fit.overflow_shown {
+                            let r = Rect::from_min_size(
+                                Pos2::new(wx, bar.center().y - 10.0),
+                                Vec2::new(preview_overflow_w, 20.0),
+                            );
+                            crate::wireless_ui::paint_overflow_chip(
+                                &painter,
+                                r,
+                                dev_fit.overflow,
+                                &p,
+                            );
+                        }
+                    }
+                    DockComponent::Network => {
+                        let r = Rect::from_min_size(
+                            Pos2::new(slot_start, bar.top() + 5.0),
+                            Vec2::new(w.max(1.0), bar_h - 10.0),
+                        );
+                        dock_widgets::paint_network_indicator(
+                            &painter,
+                            r,
+                            &network_speed,
+                            &network_cfg,
+                            &p,
+                            false,
+                        );
+                    }
+                    DockComponent::Tray => {
+                        let r = Rect::from_center_size(
+                            Pos2::new(slot_start + w / 2.0, bar.center().y),
+                            Vec2::splat(tray_d),
+                        );
+                        dock_widgets::paint_tray_button(&painter, r, &p, false);
+                    }
+                    DockComponent::Memory => {
+                        let mem_rect = Rect::from_center_size(
+                            Pos2::new(slot_start + mem_d / 2.0, bar.center().y),
+                            Vec2::splat(mem_d),
+                        );
+                        let _ = draw_memory_ring(ui, &painter, &mem_rect, &p, mem, mem_flash);
+                    }
+                    DockComponent::Battery => {
+                        let r = Rect::from_min_size(
+                            Pos2::new(slot_start, bar.top() + 5.0),
+                            Vec2::new(w.max(1.0), bar_h - 10.0),
+                        );
+                        dock_widgets::paint_battery_indicator(
+                            &painter,
+                            r,
+                            &battery,
+                            &dock_cfg,
+                            &p,
+                            false,
+                        );
+                    }
+                    DockComponent::Clock => {
+                        let cy = bar.center().y;
+                        if let (Some(time), Some(date)) = (
+                            clock_display.time.as_deref(),
+                            clock_display.date.as_deref(),
+                        ) {
+                            painter.text(
+                                Pos2::new(slot_start, cy - 6.5),
+                                Align2::LEFT_CENTER,
+                                time,
+                                time_font.clone(),
+                                p.text,
+                            );
+                            painter.text(
+                                Pos2::new(slot_start, cy + 7.5),
+                                Align2::LEFT_CENTER,
+                                date,
+                                date_font.clone(),
+                                p.text_muted,
+                            );
+                        } else if let Some(time) = clock_display.time.as_deref() {
+                            painter.text(
+                                Pos2::new(slot_start, cy),
+                                Align2::LEFT_CENTER,
+                                time,
+                                time_font.clone(),
+                                p.text,
+                            );
+                        } else if let Some(date) = clock_display.date.as_deref() {
+                            painter.text(
+                                Pos2::new(slot_start, cy),
+                                Align2::LEFT_CENTER,
+                                date,
+                                date_font.clone(),
+                                p.text_muted,
+                            );
+                        }
+                    }
                 }
+                x = slot_start + w + component_gap;
             }
+            let _ = x;
             ui.add_space(8.0);
             widgets::label(
                 ui,
-                "Click a dock icon to open or focus its app. Right-click for close, pin and unpin. The bar under an icon marks a running app. Wireless device battery indicators sit between the apps and the memory ring, and the clock is on the far right.",
+                "Click a dock icon to open or focus its app. Right-click for close, pin and unpin. The bar under an icon marks a running app. The right-side components follow the order and visibility you choose below. The tray button opens the real Windows notification area, and the memory ring runs Memory Cleaner when clicked.",
                 font_regular(12.0),
                 p.text_muted,
             );
@@ -516,20 +621,6 @@ impl DeryxenApp {
                 &mut self.settings.dock.show_running,
                 &p,
             );
-            changed |= widgets::toggle_row(
-                ui,
-                "Show memory usage",
-                "Show the memory usage ring on the right side of the dock. Hover it for details.",
-                &mut self.settings.dock.show_memory,
-                &p,
-            );
-            changed |= widgets::toggle_row(
-                ui,
-                "Show clock",
-                "Show the local time and date on the right side of the dock.",
-                &mut self.settings.dock.show_clock,
-                &p,
-            );
             ui.add_space(4.0);
             ui.separator();
             ui.add_space(8.0);
@@ -549,6 +640,431 @@ impl DeryxenApp {
                     }
                 });
             });
+            if changed {
+                self.save_settings();
+            }
+        });
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Dock components: unified visibility and order customization
+        // ------------------------------------------------------------
+        widgets::card_frame(&p).show(ui, |ui| {
+            widgets::card_title(
+                ui,
+                "Dock components",
+                Some("Show, hide and reorder every right-side dock component. Changes apply to the live dock and the preview above immediately."),
+                &p,
+            );
+            ui.add_space(8.0);
+            let mut changed = false;
+            let count = self.settings.dock.component_order.len();
+            for idx in 0..count {
+                let comp = self.settings.dock.component_order[idx];
+                let description = match comp {
+                    DockComponent::Wireless => "Battery indicators for every connected wireless device.",
+                    DockComponent::Network => "Live download and upload throughput from real interface counters.",
+                    DockComponent::Tray => "Button that opens the real Windows notification area. Sits immediately left of Memory Cleaner by default.",
+                    DockComponent::Memory => "Memory usage ring. Click it to run Memory Cleaner.",
+                    DockComponent::Battery => "Laptop battery level and charging status. Hidden on desktops with no battery.",
+                    DockComponent::Clock => "Date and time. Use the Date & time card below for formats.",
+                };
+                let mut enabled = self.settings.dock.component_enabled(
+                    comp,
+                    &self.settings.wireless,
+                    &self.settings.network,
+                );
+                let mut row_toggled = false;
+                let mut move_up = false;
+                let mut move_down = false;
+                Frame::new()
+                    .fill(p.surface_alt)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(RADIUS_SM))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            let text_w = (ui.available_width() - 150.0).max(180.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(text_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(text_w);
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    widgets::label(ui, comp.label(), font_medium(13.5), p.text);
+                                    widgets::label(ui, description, font_regular(11.5), p.text_muted);
+                                },
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if widgets::icon_button(
+                                    ui,
+                                    Icon::ArrowDown,
+                                    "Move later",
+                                    &p,
+                                    idx + 1 < count,
+                                    Tone::Neutral,
+                                )
+                                .clicked()
+                                {
+                                    move_down = true;
+                                }
+                                if widgets::icon_button(
+                                    ui,
+                                    Icon::ArrowUp,
+                                    "Move earlier",
+                                    &p,
+                                    idx > 0,
+                                    Tone::Neutral,
+                                )
+                                .clicked()
+                                {
+                                    move_up = true;
+                                }
+                                if widgets::toggle(ui, &mut enabled, &p).changed() {
+                                    row_toggled = true;
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(6.0);
+                if row_toggled {
+                    match comp {
+                        DockComponent::Wireless => {
+                            self.settings.wireless.show_in_dock = enabled;
+                            if enabled {
+                                self.settings.wireless.enabled = true;
+                                self.request_wireless_refresh();
+                            }
+                        }
+                        DockComponent::Network => {
+                            self.settings.network.show_in_dock = enabled;
+                            if enabled {
+                                self.settings.network.enabled = true;
+                            }
+                        }
+                        DockComponent::Tray => self.settings.dock.show_tray_button = enabled,
+                        DockComponent::Memory => self.settings.dock.show_memory = enabled,
+                        DockComponent::Battery => self.settings.dock.show_battery = enabled,
+                        DockComponent::Clock => {
+                            self.settings.dock.show_clock = enabled;
+                            self.settings.dock.show_date = enabled;
+                        }
+                    }
+                    changed = true;
+                }
+                if move_up && idx > 0 {
+                    self.settings.dock.component_order.swap(idx, idx - 1);
+                    changed = true;
+                } else if move_down && idx + 1 < count {
+                    self.settings.dock.component_order.swap(idx, idx + 1);
+                    changed = true;
+                }
+            }
+            ui.add_space(2.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if widgets::button_ex(
+                    ui,
+                    "Restore default components",
+                    Some(Icon::Restart),
+                    BtnKind::Secondary,
+                    &p,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.settings.dock.reset_components();
+                    self.settings.network = NetworkSettings::default();
+                    self.settings.wireless.show_in_dock = true;
+                    changed = true;
+                    self.toast("Dock components restored to defaults.", Tone::Info);
+                }
+                widgets::label(
+                    ui,
+                    "Pinned apps and dock behavior are not changed.",
+                    font_regular(11.5),
+                    p.text_faint,
+                );
+            });
+            if changed {
+                self.save_settings();
+            }
+        });
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Date and time customization
+        // ------------------------------------------------------------
+        widgets::card_frame(&p).show(ui, |ui| {
+            widgets::card_title(
+                ui,
+                "Date and time",
+                Some("Show date and time independently and choose their formats. The preview above updates as you change them."),
+                &p,
+            );
+            ui.add_space(4.0);
+            let mut changed = false;
+            changed |= widgets::toggle_row(
+                ui,
+                "Show time",
+                "Show the local time in the dock.",
+                &mut self.settings.dock.show_clock,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show date",
+                "Show the local date in the dock.",
+                &mut self.settings.dock.show_date,
+                &p,
+            );
+            widgets::row_divider(ui, &p);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                let text_w = (ui.available_width() - 340.0).max(180.0);
+                ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(text_w);
+                    widgets::label(ui, "Time format", font_medium(13.5), p.text);
+                    widgets::label(ui, "System follows the Windows 12-hour or 24-hour setting.", font_regular(12.5), p.text_muted);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::segmented(
+                        ui,
+                        &[
+                            (TimeFormat::System, "System"),
+                            (TimeFormat::Hour12, "12-hour"),
+                            (TimeFormat::Hour24, "24-hour"),
+                        ],
+                        &mut self.settings.dock.time_format,
+                        &p,
+                    ) {
+                        changed = true;
+                    }
+                });
+            });
+            widgets::row_divider(ui, &p);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                let text_w = (ui.available_width() - 390.0).max(180.0);
+                ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(text_w);
+                    widgets::label(ui, "Date format", font_medium(13.5), p.text);
+                    widgets::label(ui, "Choose how the date is written in the dock.", font_regular(12.5), p.text_muted);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let options: Vec<(DateFormat, &str)> = DateFormat::ALL
+                        .iter()
+                        .map(|f| (*f, f.label()))
+                        .collect();
+                    if widgets::segmented(
+                        ui,
+                        &options,
+                        &mut self.settings.dock.date_format,
+                        &p,
+                    ) {
+                        changed = true;
+                    }
+                });
+            });
+            changed |= widgets::toggle_row(
+                ui,
+                "Show seconds",
+                "Include seconds in the time. The dock wakes once per second only while this is on.",
+                &mut self.settings.dock.show_seconds,
+                &p,
+            );
+            if changed {
+                self.save_settings();
+            }
+        });
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Laptop battery customization
+        // ------------------------------------------------------------
+        widgets::card_frame(&p).show(ui, |ui| {
+            widgets::card_title(
+                ui,
+                "Laptop battery",
+                Some("Shown between the Date & time and Memory Cleaner sections by default. Hidden when Windows reports no battery."),
+                &p,
+            );
+            ui.add_space(4.0);
+            let mut changed = false;
+            changed |= widgets::toggle_row(
+                ui,
+                "Show battery in the dock",
+                "Show a compact laptop battery indicator with percentage and charging status.",
+                &mut self.settings.dock.show_battery,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show icon",
+                "Draw a battery icon with the charge level and a charging bolt.",
+                &mut self.settings.dock.battery_show_icon,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show percentage",
+                "Show the battery percentage next to the icon.",
+                &mut self.settings.dock.battery_show_percent,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show charging status",
+                "Show Charging, On battery, Full or Plugged in next to the percentage.",
+                &mut self.settings.dock.battery_show_status,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show time estimate",
+                "Show the Windows time-left or time-to-full estimate when Windows reports one.",
+                &mut self.settings.dock.battery_show_time,
+                &p,
+            );
+            if !self.battery.present {
+                ui.add_space(4.0);
+                widgets::label(
+                    ui,
+                    "No battery is detected on this PC right now. The indicator stays hidden until Windows reports one.",
+                    font_regular(12.0),
+                    p.text_muted,
+                );
+            }
+            if changed {
+                self.save_settings();
+            }
+        });
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Network speed customization
+        // ------------------------------------------------------------
+        widgets::card_frame(&p).show(ui, |ui| {
+            widgets::card_title(
+                ui,
+                "Network speed",
+                Some("Live network-interface throughput. This is not an internet speed test and makes no external requests."),
+                &p,
+            );
+            ui.add_space(4.0);
+            let mut changed = false;
+            changed |= widgets::toggle_row(
+                ui,
+                "Measure network speed",
+                "Read real download and upload bytes from active Windows network interfaces.",
+                &mut self.settings.network.enabled,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show download speed",
+                "Show the download rate in the dock.",
+                &mut self.settings.network.show_download,
+                &p,
+            );
+            changed |= widgets::toggle_row(
+                ui,
+                "Show upload speed",
+                "Show the upload rate in the dock.",
+                &mut self.settings.network.show_upload,
+                &p,
+            );
+            widgets::row_divider(ui, &p);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                let text_w = (ui.available_width() - 300.0).max(180.0);
+                ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(text_w);
+                    widgets::label(ui, "Units", font_medium(13.5), p.text);
+                    widgets::label(ui, "Auto switches between B/s, KB/s and MB/s.", font_regular(12.5), p.text_muted);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::segmented(
+                        ui,
+                        &[
+                            (SpeedUnit::Auto, "Auto"),
+                            (SpeedUnit::KbPerSec, "KB/s"),
+                            (SpeedUnit::MbPerSec, "MB/s"),
+                        ],
+                        &mut self.settings.network.unit,
+                        &p,
+                    ) {
+                        changed = true;
+                    }
+                });
+            });
+            widgets::row_divider(ui, &p);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.0;
+                let text_w = (ui.available_width() - 300.0).max(180.0);
+                ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(text_w);
+                    widgets::label(ui, "Layout", font_medium(13.5), p.text);
+                    widgets::label(ui, "Inline keeps both rates on one line; Stacked puts download above upload.", font_regular(12.5), p.text_muted);
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::segmented(
+                        ui,
+                        &[
+                            (SpeedLayout::Inline, "Inline"),
+                            (SpeedLayout::Stacked, "Stacked"),
+                        ],
+                        &mut self.settings.network.layout,
+                        &p,
+                    ) {
+                        changed = true;
+                    }
+                });
+            });
+            changed |= widgets::toggle_row(
+                ui,
+                "Show text labels",
+                "Use Down and Up text instead of arrow symbols.",
+                &mut self.settings.network.show_labels,
+                &p,
+            );
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                widgets::label(ui, "Refresh interval", font_medium(14.0), p.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::label(
+                        ui,
+                        format!("{:.1} s", self.settings.network.interval_ms as f32 / 1000.0),
+                        font_mono_medium(12.5),
+                        p.text,
+                    );
+                    let slider = egui::Slider::new(&mut self.settings.network.interval_ms, 500..=5000)
+                        .step_by(100.0)
+                        .show_value(false);
+                    if ui.add(slider).changed() {
+                        changed = true;
+                    }
+                });
+            });
+            if !self.settings.network.show_download && !self.settings.network.show_upload {
+                ui.add_space(4.0);
+                widgets::label(
+                    ui,
+                    "Both readings are hidden, so the network indicator is hidden in the dock.",
+                    font_regular(12.0),
+                    p.text_muted,
+                );
+            }
             if changed {
                 self.save_settings();
             }

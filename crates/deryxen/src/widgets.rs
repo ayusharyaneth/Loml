@@ -29,6 +29,7 @@ pub enum Icon {
     Restart,
     Info,
     Wireless,
+    Tray,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1118,6 +1119,12 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             painter.circle_stroke(pt(0.5, 0.5), w * 0.38, stroke);
             painter.circle_filled(pt(0.5, 0.30), w * 0.06, color);
             line((0.5, 0.45), (0.5, 0.72));
+        }
+        Icon::Tray => {
+            // Notification tray with an upward arrow.
+            polyline(&[(0.12, 0.60), (0.12, 0.86), (0.88, 0.86), (0.88, 0.60)]);
+            line((0.50, 0.14), (0.50, 0.60));
+            polyline(&[(0.30, 0.34), (0.50, 0.14), (0.70, 0.34)]);
         }
         Icon::Wireless => {
             // Small mouse silhouette with a wireless signal arc.

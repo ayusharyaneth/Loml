@@ -16,6 +16,7 @@ use deryxen_core::drive_cleaner::{CleanResult, ScanResult, SpaceNode};
 use deryxen_core::format;
 use deryxen_core::history::{ChargingSession, CleanEventRow, HistoryStore, WirelessSample};
 use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
+use deryxen_core::network::format_rate;
 use deryxen_core::process::ProcessInfo;
 use deryxen_core::settings::{AppPaths, HotkeySpec, PinnedApp, Settings};
 use deryxen_core::startup::apply_autostart;
@@ -206,6 +207,7 @@ fn notice_reason(trigger: &str) -> String {
     match trigger {
         "Hotkey" => "Hotkey".to_string(),
         "Tray" => "Tray".to_string(),
+        "Dock" => "Dock".to_string(),
         other if other.starts_with("Auto") => other.to_string(),
         _ => "Manual".to_string(),
     }
@@ -249,6 +251,7 @@ pub struct DeryxenApp {
     /// Brief flash window used by the dock memory ring to show a fresh reading.
     pub(crate) memory_flash_until: Option<Instant>,
     pub(crate) battery: BatterySnapshot,
+    pub(crate) network: deryxen_core::network::NetworkSpeed,
     pub(crate) processes: Vec<ProcessInfo>,
     pub(crate) running: Vec<RunningApp>,
     pub(crate) running_refreshed: Instant,
@@ -321,6 +324,12 @@ pub struct DeryxenApp {
     tray: Option<platform::TrayState>,
     #[cfg(windows)]
     pub(crate) hotkey_state: Option<platform::HotkeyState>,
+    /// Live data shared with the tray menu, worker and tray callback.
+    pub(crate) tray_status: Arc<Mutex<platform::TrayStatus>>,
+    /// Worker sender, join handle and status for tray actions.
+    pub(crate) tray_control: Arc<platform::TrayControl>,
+    /// True while a tray-started update check needs a result toast.
+    pub(crate) update_notified_from_tray: bool,
 }
 
 impl DeryxenApp {
@@ -357,11 +366,30 @@ impl DeryxenApp {
         let db = Arc::new(Mutex::new(db));
 
         let runtime = Arc::new(Mutex::new(RuntimeConfig::from(&settings)));
-        let (tx, rx) = worker::spawn_worker(ctx.clone(), db.clone(), runtime.clone());
-
         let memory = memory_stats();
         let battery = read_battery_snapshot(&BatteryDetails::default());
         let elevated = is_elevated();
+        let tray_status = Arc::new(Mutex::new(platform::TrayStatus {
+            memory,
+            battery: battery.clone(),
+            elevated,
+            areas: settings.cleaner.areas,
+            exclusions: settings.cleaner.exclusions.clone(),
+            network_unit: settings.network.unit,
+            ..Default::default()
+        }));
+        let (tx, rx, worker_handle) = worker::spawn_worker(
+            ctx.clone(),
+            db.clone(),
+            runtime.clone(),
+            tray_status.clone(),
+        );
+        let worker_slot = Arc::new(Mutex::new(Some(worker_handle)));
+        let tray_control = Arc::new(platform::TrayControl {
+            status: tray_status.clone(),
+            clean_tx: tx.clone(),
+            worker: worker_slot,
+        });
 
         let mut app = Self {
             paths,
@@ -375,6 +403,7 @@ impl DeryxenApp {
             memory,
             memory_flash_until: None,
             battery,
+            network: deryxen_core::network::NetworkSpeed::unavailable(),
             processes: Vec::new(),
             running: Vec::new(),
             running_refreshed: Instant::now() - Duration::from_secs(10),
@@ -437,6 +466,9 @@ impl DeryxenApp {
             tray: None,
             #[cfg(windows)]
             hotkey_state: None,
+            tray_status,
+            tray_control,
+            update_notified_from_tray: false,
         };
 
         if let Some(warning) = settings_warning {
@@ -448,7 +480,8 @@ impl DeryxenApp {
 
         #[cfg(windows)]
         {
-            match platform::init_tray(ctx.clone()) {
+            platform::spawn_restore_listener(ctx.clone());
+            match platform::init_tray(ctx.clone(), app.tray_control.clone()) {
                 Some(tray) => app.tray = Some(tray),
                 None => app.toast(
                     "The notification-area icon could not be created. Deryxen still runs normally.",
@@ -521,6 +554,18 @@ impl DeryxenApp {
         }
         if let Ok(mut runtime) = self.runtime.lock() {
             *runtime = RuntimeConfig::from(&self.settings);
+        }
+        self.sync_tray_config();
+    }
+
+    /// Copy app-owned options into the shared tray status.
+    pub(crate) fn sync_tray_config(&self) {
+        if let Ok(mut status) = self.tray_status.lock() {
+            status.elevated = self.elevated;
+            status.areas = self.settings.cleaner.areas;
+            status.exclusions = self.settings.cleaner.exclusions.clone();
+            status.network_unit = self.settings.network.unit;
+            status.update_busy = self.update_busy();
         }
     }
 
@@ -650,7 +695,12 @@ impl DeryxenApp {
     // ------------------------------------------------------------------
 
     pub(crate) fn request_clean(&mut self, trigger: &str) {
-        if self.cleaning {
+        let tray_cleaning = self
+            .tray_status
+            .lock()
+            .map(|status| status.cleaning)
+            .unwrap_or(false);
+        if self.cleaning || tray_cleaning {
             return;
         }
         if !self.settings.cleaner.areas.any() {
@@ -672,11 +722,28 @@ impl DeryxenApp {
         }
         self.cleaning = true;
         self.cleaning_started = Some(Instant::now());
-        let _ = self.tx.send(WorkerCmd::Clean {
-            areas: self.settings.cleaner.areas,
-            exclusions: self.settings.cleaner.exclusions.clone(),
-            trigger: trigger.to_string(),
-        });
+        if let Ok(mut status) = self.tray_status.lock() {
+            status.cleaning = true;
+        }
+        if self
+            .tx
+            .send(WorkerCmd::Clean {
+                areas: self.settings.cleaner.areas,
+                exclusions: self.settings.cleaner.exclusions.clone(),
+                trigger: trigger.to_string(),
+            })
+            .is_err()
+        {
+            self.cleaning = false;
+            self.cleaning_started = None;
+            if let Ok(mut status) = self.tray_status.lock() {
+                status.cleaning = false;
+            }
+            self.toast(
+                "Memory optimization could not start because the background worker stopped.",
+                Tone::Danger,
+            );
+        }
     }
 
     /// Start the memory optimization notification from a real finished run.
@@ -736,14 +803,22 @@ impl DeryxenApp {
                     }
                 }
                 Ok(AppEvent::Battery(snapshot)) => self.battery = snapshot,
+                Ok(AppEvent::Network(speed)) => self.network = speed,
                 Ok(AppEvent::Processes(list)) => self.processes = list,
                 Ok(AppEvent::CleanStarted) => {
                     self.cleaning = true;
                     self.cleaning_started = Some(Instant::now());
+                    if let Ok(mut status) = self.tray_status.lock() {
+                        status.cleaning = true;
+                    }
                 }
                 Ok(AppEvent::CleanFinished(report)) => {
                     self.cleaning = false;
                     self.cleaning_started = None;
+                    if let Ok(mut status) = self.tray_status.lock() {
+                        status.cleaning = false;
+                        status.memory = report.after;
+                    }
                     let completed = report.areas.iter().filter(|a| a.ok).count();
                     let total = report.areas.len();
                     let (text, tone) = if report.ok {
@@ -843,6 +918,7 @@ impl DeryxenApp {
         }
         self.update_phase = UpdatePhase::Checking;
         self.update_release = None;
+        self.sync_tray_config();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         let _ = std::thread::Builder::new()
@@ -893,6 +969,8 @@ impl DeryxenApp {
 
     fn handle_update_check_result(&mut self, result: Result<ReleaseInfo, String>) {
         self.update_check_rx = None;
+        let from_tray = self.update_notified_from_tray;
+        self.update_notified_from_tray = false;
         match result {
             Ok(release) => {
                 // Only a successful check moves the stored timestamp.
@@ -905,13 +983,33 @@ impl DeryxenApp {
                 } else {
                     UpdatePhase::UpToDate
                 };
+                if from_tray {
+                    if available {
+                        self.toast(
+                            format!(
+                                "Update v{} is available. Use Download and install in Settings > About.",
+                                release.version
+                            ),
+                            Tone::Info,
+                        );
+                    } else {
+                        self.toast(
+                            format!("Deryxen is up to date (v{}).", deryxen_core::VERSION),
+                            Tone::Success,
+                        );
+                    }
+                }
                 self.update_release = Some(release);
             }
             Err(err) => {
+                if from_tray {
+                    self.toast(format!("Update check failed: {err}"), Tone::Warning);
+                }
                 self.update_phase = UpdatePhase::CheckFailed(err);
                 self.update_release = None;
             }
         }
+        self.sync_tray_config();
     }
 
     #[allow(clippy::while_let_loop)]
@@ -1708,9 +1806,131 @@ impl DeryxenApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
     }
+
+    /// Bring the main window to the foreground, restoring it from minimized or
+    /// hidden state. Uses Win32 directly so hidden windows wake up immediately.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn bring_main_forward(&mut self, ctx: &egui::Context) {
+        platform::restore_main_window();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    /// Run a tray menu action in the app. Direct actions (Optimize and Exit)
+    /// already run in the tray callback; this path handles window and screen actions.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn handle_tray_action(&mut self, ctx: &egui::Context, action: platform::TrayAction) {
+        match action {
+            platform::TrayAction::Open => self.bring_main_forward(ctx),
+            platform::TrayAction::Optimize | platform::TrayAction::Quit => {}
+            platform::TrayAction::MemoryStatus => {
+                self.bring_main_forward(ctx);
+                self.screen = Screen::Memory;
+                self.screen_started = Instant::now();
+                let text = if self.memory.total_bytes > 0 {
+                    format!(
+                        "Memory: {:.0}% used · {} available of {}",
+                        self.memory.used_percent.clamp(0.0, 100.0),
+                        format::bytes(self.memory.available_bytes),
+                        format::bytes(self.memory.total_bytes)
+                    )
+                } else {
+                    "Memory statistics are not available right now.".to_string()
+                };
+                self.toast(text, Tone::Info);
+            }
+            platform::TrayAction::BatteryStatus => {
+                self.bring_main_forward(ctx);
+                self.screen = Screen::Battery;
+                self.screen_started = Instant::now();
+                self.refresh_history();
+                let text = if self.battery.present {
+                    format!(
+                        "Battery: {} · {}",
+                        format::percent(self.battery.percent.map(|p| p as f32)),
+                        self.battery.status_label()
+                    )
+                } else {
+                    "No battery is detected on this PC.".to_string()
+                };
+                self.toast(text, Tone::Info);
+            }
+            platform::TrayAction::NetworkStatus => {
+                self.bring_main_forward(ctx);
+                self.screen = Screen::Dashboard;
+                self.screen_started = Instant::now();
+                let text = if self.network.available && self.network.connected {
+                    format!(
+                        "Network: ↓ {}  ↑ {}",
+                        format_rate(self.network.download_bps, self.settings.network.unit),
+                        format_rate(self.network.upload_bps, self.settings.network.unit)
+                    )
+                } else if self.network.available {
+                    "Network: disconnected.".to_string()
+                } else {
+                    "Network throughput is not available right now.".to_string()
+                };
+                self.toast(text, Tone::Info);
+            }
+            platform::TrayAction::Settings => {
+                self.bring_main_forward(ctx);
+                self.screen = Screen::Settings;
+                self.screen_started = Instant::now();
+                self.settings_section = SettingsSection::Appearance;
+                self.settings_jump = Some(SettingsSection::Appearance);
+                self.settings_section_started = Instant::now();
+            }
+            platform::TrayAction::CheckUpdates => {
+                self.bring_main_forward(ctx);
+                self.screen = Screen::Settings;
+                self.screen_started = Instant::now();
+                self.settings_section = SettingsSection::About;
+                self.settings_jump = Some(SettingsSection::About);
+                self.settings_section_started = Instant::now();
+                if self.update_busy() {
+                    self.toast(
+                        "An update check or download is already running.",
+                        Tone::Info,
+                    );
+                } else {
+                    self.update_notified_from_tray = true;
+                    self.start_update_check(ctx);
+                    self.toast("Checking GitHub for a newer stable version…", Tone::Info);
+                }
+            }
+            platform::TrayAction::About => {
+                self.bring_main_forward(ctx);
+                self.screen = Screen::Settings;
+                self.screen_started = Instant::now();
+                self.settings_section = SettingsSection::About;
+                self.settings_jump = Some(SettingsSection::About);
+                self.settings_section_started = Instant::now();
+            }
+        }
+    }
+}
+
+impl Drop for DeryxenApp {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            self.tray = None;
+        }
+        platform::shutdown_worker(&self.tray_control);
+    }
 }
 
 impl eframe::App for DeryxenApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(windows)]
+        {
+            self.tray = None;
+        }
+        platform::shutdown_worker(&self.tray_control);
+    }
+
     #[allow(clippy::all)]
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apply_theme(ctx);
@@ -1725,22 +1945,8 @@ impl eframe::App for DeryxenApp {
 
         #[cfg(windows)]
         {
-            if let Some(action) = platform::poll_tray_action(&self.tray) {
-                match action {
-                    platform::TrayAction::Open => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                    platform::TrayAction::Optimize => self.request_clean("Tray"),
-                    platform::TrayAction::Quit => {
-                        // Drop the tray icon so it disappears immediately, then
-                        // run the real shutdown path used by the in-app exit control.
-                        self.tray = None;
-                        self.quit_requested = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
+            for action in platform::poll_tray_actions() {
+                self.handle_tray_action(ctx, action);
             }
             let hotkey_pressed = platform::hotkey_pressed(&self.hotkey_state);
             // Do not start an optimization while the shortcut recorder is listening.
@@ -1748,6 +1954,7 @@ impl eframe::App for DeryxenApp {
                 self.request_clean("Hotkey");
             }
         }
+        self.sync_tray_config();
 
         self.handle_events(ctx);
         self.poll_updates(ctx);

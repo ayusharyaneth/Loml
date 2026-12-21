@@ -1,14 +1,26 @@
 //! Windows integration for the binary: tray icon, global hotkey, UAC restart,
 //! theme detection, data folder opening and icon decoding.
 
+use crate::worker::WorkerCmd;
+use deryxen_core::battery::BatterySnapshot;
+use deryxen_core::format;
+use deryxen_core::memory::MemoryStats;
+use deryxen_core::network::{format_rate, NetworkSpeed};
+use deryxen_core::settings::{CleanAreas, SpeedUnit};
 use eframe::egui;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-static TRAY_EVENTS: std::sync::Mutex<Vec<tray_icon::menu::MenuEvent>> =
-    std::sync::Mutex::new(Vec::new());
+static TRAY_ACTIONS: Mutex<Vec<TrayAction>> = Mutex::new(Vec::new());
+static RESTORE_LISTENER_STOP: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
-static TRAY_CTX: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+static RESTORE_EVENT_HANDLE: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
 
 /// Decode a PNG/JPEG/ICO memory buffer to RGBA.
 pub fn decode_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
@@ -197,91 +209,751 @@ pub fn restart_as_admin() -> bool {
     }
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Open,
     Optimize,
+    MemoryStatus,
+    BatteryStatus,
+    NetworkStatus,
+    Settings,
+    CheckUpdates,
+    About,
     Quit,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl TrayAction {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "open" => Some(Self::Open),
+            "optimize" => Some(Self::Optimize),
+            "memory_status" => Some(Self::MemoryStatus),
+            "battery_status" => Some(Self::BatteryStatus),
+            "network_status" => Some(Self::NetworkStatus),
+            "settings" => Some(Self::Settings),
+            "check_updates" => Some(Self::CheckUpdates),
+            "about" => Some(Self::About),
+            "quit" => Some(Self::Quit),
+            _ => None,
+        }
+    }
+}
+
+/// Latest system data and app state read by the tray menu. The worker updates
+/// the live values even while the main window is hidden.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone)]
+pub struct TrayStatus {
+    pub memory: MemoryStats,
+    pub battery: BatterySnapshot,
+    pub network: NetworkSpeed,
+    pub network_unit: SpeedUnit,
+    pub elevated: bool,
+    pub areas: CleanAreas,
+    pub exclusions: Vec<String>,
+    pub cleaning: bool,
+    pub update_busy: bool,
+    pub tray_id: u32,
+}
+
+impl Default for TrayStatus {
+    fn default() -> Self {
+        Self {
+            memory: MemoryStats::default(),
+            battery: BatterySnapshot::default(),
+            network: NetworkSpeed::unavailable(),
+            network_unit: SpeedUnit::Auto,
+            elevated: false,
+            areas: CleanAreas::default(),
+            exclusions: Vec::new(),
+            cleaning: false,
+            update_busy: false,
+            tray_id: 0,
+        }
+    }
+}
+
+/// Shared tray bridge. It works from the tray callback thread, the worker and
+/// the UI thread without access to the eframe window.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct TrayControl {
+    pub status: Arc<Mutex<TrayStatus>>,
+    pub clean_tx: Sender<WorkerCmd>,
+    pub worker: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayMenuPresentation {
+    pub optimize_label: String,
+    pub optimize_enabled: bool,
+    pub memory_label: String,
+    pub memory_enabled: bool,
+    pub battery_label: String,
+    pub battery_enabled: bool,
+    pub network_label: String,
+    pub network_enabled: bool,
+    pub updates_label: String,
+    pub updates_enabled: bool,
+}
+
+/// Text and enabled state for the dynamic tray menu items. Pure and testable.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn tray_menu_presentation(status: &TrayStatus) -> TrayMenuPresentation {
+    let (optimize_label, optimize_enabled) = if status.cleaning {
+        ("Optimizing Memory…".to_string(), false)
+    } else if !status.elevated {
+        ("Optimize Memory (needs administrator)".to_string(), false)
+    } else if !status.areas.any() {
+        ("Optimize Memory (no areas selected)".to_string(), false)
+    } else {
+        ("Optimize Memory".to_string(), true)
+    };
+
+    let (memory_label, memory_enabled) = if status.memory.total_bytes > 0 {
+        (
+            format!(
+                "Memory Status: {:.0}% used · {} available",
+                status.memory.used_percent.clamp(0.0, 100.0),
+                format::bytes(status.memory.available_bytes)
+            ),
+            true,
+        )
+    } else {
+        ("Memory Status: Unavailable".to_string(), false)
+    };
+
+    let (battery_label, battery_enabled) = if status.battery.present {
+        let label = match status.battery.percent {
+            Some(percent) => format!(
+                "Battery Status: {}% · {}",
+                percent,
+                status.battery.status_label()
+            ),
+            None => format!("Battery Status: {}", status.battery.status_label()),
+        };
+        (label, true)
+    } else {
+        ("Battery Status: No battery".to_string(), false)
+    };
+
+    let (network_label, network_enabled) = if status.network.available && status.network.connected {
+        (
+            format!(
+                "Network Status: ↓ {}  ↑ {}",
+                format_rate(status.network.download_bps, status.network_unit),
+                format_rate(status.network.upload_bps, status.network_unit)
+            ),
+            true,
+        )
+    } else if status.network.available {
+        ("Network Status: Disconnected".to_string(), false)
+    } else {
+        ("Network Status: Unavailable".to_string(), false)
+    };
+
+    let (updates_label, updates_enabled) = if status.update_busy {
+        ("Checking for Updates…".to_string(), false)
+    } else {
+        ("Check for Updates".to_string(), true)
+    };
+
+    TrayMenuPresentation {
+        optimize_label,
+        optimize_enabled,
+        memory_label,
+        memory_enabled,
+        battery_label,
+        battery_enabled,
+        network_label,
+        network_enabled,
+        updates_label,
+        updates_enabled,
+    }
+}
+
+/// Stop the background worker and wait a short, bounded time for it to finish.
+pub fn shutdown_worker(control: &TrayControl) {
+    RESTORE_LISTENER_STOP.store(true, Ordering::Relaxed);
+    let handle = control.worker.lock().ok().and_then(|mut slot| slot.take());
+    let _ = control.clean_tx.send(WorkerCmd::Shutdown);
+    if let Some(handle) = handle {
+        let start = Instant::now();
+        while !handle.is_finished() && start.elapsed() < Duration::from_millis(1200) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(windows)]
+struct TrayMenuUi {
+    optimize: tray_icon::menu::MenuItem,
+    memory: tray_icon::menu::MenuItem,
+    battery: tray_icon::menu::MenuItem,
+    network: tray_icon::menu::MenuItem,
+    updates: tray_icon::menu::MenuItem,
+}
+
+#[cfg(windows)]
+thread_local! {
+    static TRAY_MENU_UI: std::cell::RefCell<Option<TrayMenuUi>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Reserve the cleaner for a tray-started run. Returns the selected areas and
+/// exclusions on success. A second call while cleaning is rejected.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn begin_tray_clean(
+    status: &mut TrayStatus,
+) -> Result<(CleanAreas, Vec<String>), &'static str> {
+    if status.cleaning {
+        return Err("already cleaning");
+    }
+    if !status.elevated {
+        return Err("needs administrator");
+    }
+    if !status.areas.any() {
+        return Err("no areas");
+    }
+    status.cleaning = true;
+    Ok((status.areas, status.exclusions.clone()))
+}
+
+/// Update the menu text and enabled state from the latest status. Runs on the
+/// main thread, immediately before Windows shows the popup menu.
+#[cfg(windows)]
+fn refresh_tray_menu(control: &TrayControl) {
+    let snapshot = control.status.lock().map(|s| s.clone()).ok();
+    let Some(snapshot) = snapshot else {
+        return;
+    };
+    let p = tray_menu_presentation(&snapshot);
+    TRAY_MENU_UI.with(|cell| {
+        if let Some(ui) = cell.borrow().as_ref() {
+            ui.optimize.set_text(&p.optimize_label);
+            ui.optimize.set_enabled(p.optimize_enabled);
+            ui.memory.set_text(&p.memory_label);
+            ui.memory.set_enabled(p.memory_enabled);
+            ui.battery.set_text(&p.battery_label);
+            ui.battery.set_enabled(p.battery_enabled);
+            ui.network.set_text(&p.network_label);
+            ui.network.set_enabled(p.network_enabled);
+            ui.updates.set_text(&p.updates_label);
+            ui.updates.set_enabled(p.updates_enabled);
+        }
+    });
 }
 
 #[cfg(windows)]
 pub struct TrayState {
     _icon: tray_icon::TrayIcon,
-    open_id: tray_icon::menu::MenuId,
-    optimize_id: tray_icon::menu::MenuId,
-    quit_id: tray_icon::menu::MenuId,
+}
+
+#[cfg(windows)]
+fn dispatch_ui_action(ctx: &egui::Context, action: TrayAction) {
+    if let Ok(mut queue) = TRAY_ACTIONS.lock() {
+        queue.push(action);
+    }
+    // Show the real window first. A hidden window gets no paint messages, so
+    // this also restarts eframe updates that drain the action queue below.
+    restore_main_window();
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.request_repaint();
+}
+
+#[cfg(windows)]
+fn run_tray_optimize(control: &TrayControl, ctx: &egui::Context) {
+    let result = match control.status.lock() {
+        Ok(mut status) => begin_tray_clean(&mut status),
+        Err(_) => return,
+    };
+    let (areas, exclusions) = match result {
+        Ok(values) => values,
+        Err("needs administrator") => {
+            notify_tray_status(
+                control.status.as_ref(),
+                "Memory optimization needs administrator rights",
+                "Restart Deryxen as administrator, then try again.",
+                true,
+            );
+            return;
+        }
+        Err("no areas") => {
+            notify_tray_status(
+                control.status.as_ref(),
+                "No memory areas are selected",
+                "Open Deryxen and choose at least one area in Memory Cleaner.",
+                true,
+            );
+            return;
+        }
+        Err(_) => return,
+    };
+    if control
+        .clean_tx
+        .send(WorkerCmd::Clean {
+            areas,
+            exclusions,
+            trigger: "Tray".to_string(),
+        })
+        .is_err()
+    {
+        if let Ok(mut status) = control.status.lock() {
+            status.cleaning = false;
+        }
+        notify_tray_status(
+            control.status.as_ref(),
+            "Memory optimization failed",
+            "The background worker is not available.",
+            true,
+        );
+        return;
+    }
+    ctx.request_repaint();
+    if !main_window_shown() {
+        notify_tray_status(
+            control.status.as_ref(),
+            "Optimizing memory",
+            &format!("Freeing memory with {} selected area(s)…", areas.count()),
+            false,
+        );
+    }
 }
 
 /// Create the notification-area icon and its menu. Returns None if Windows rejects it.
 #[cfg(windows)]
 #[allow(clippy::all)]
-pub fn init_tray(ctx: egui::Context) -> Option<TrayState> {
+pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TrayState> {
     use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
-    use tray_icon::{Icon, TrayIconBuilder};
+    use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
 
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Open Deryxen", true, None);
-    let optimize = MenuItem::with_id("optimize", "Optimize memory", true, None);
+    let optimize = MenuItem::with_id("optimize", "Optimize Memory", true, None);
+    let memory_status = MenuItem::with_id("memory_status", "Memory Status", false, None);
+    let battery_status = MenuItem::with_id("battery_status", "Battery Status", false, None);
+    let network_status = MenuItem::with_id("network_status", "Network Status", false, None);
+    let settings = MenuItem::with_id("settings", "Settings", true, None);
+    let updates = MenuItem::with_id("check_updates", "Check for Updates", true, None);
+    let about = MenuItem::with_id("about", "About Deryxen", true, None);
     let quit = MenuItem::with_id("quit", "Exit Deryxen", true, None);
-    let sep = PredefinedMenuItem::separator();
+    let sep1 = PredefinedMenuItem::separator();
+    let sep2 = PredefinedMenuItem::separator();
+    let sep3 = PredefinedMenuItem::separator();
     menu.append(&open).ok()?;
     menu.append(&optimize).ok()?;
-    menu.append(&sep).ok()?;
+    menu.append(&sep1).ok()?;
+    menu.append(&memory_status).ok()?;
+    menu.append(&battery_status).ok()?;
+    menu.append(&network_status).ok()?;
+    menu.append(&sep2).ok()?;
+    menu.append(&settings).ok()?;
+    menu.append(&updates).ok()?;
+    menu.append(&about).ok()?;
+    menu.append(&sep3).ok()?;
     menu.append(&quit).ok()?;
 
-    let (w, h, rgba) = decode_rgba(include_bytes!("../assets/icon-64.png"))?;
-    // Tray icons look best at 32 px on Windows 11.
     let small = image::load_from_memory(include_bytes!("../assets/icon-32.png"))
         .ok()?
         .to_rgba8();
     let (sw, sh) = small.dimensions();
     let icon_rgba = small.into_raw();
-    let _ = (w, h, rgba);
     let icon = Icon::from_rgba(icon_rgba, sw, sh).ok()?;
 
-    let _ = TRAY_CTX.set(ctx.clone());
-    let _ = tray_icon::menu::MenuEvent::set_event_handler(Some(Box::new(|event| {
-        if let Ok(mut queue) = TRAY_EVENTS.lock() {
-            queue.push(event);
+    let control_menu = control.clone();
+    let ctx_menu = ctx.clone();
+    let _ = tray_icon::menu::MenuEvent::set_event_handler(Some(Box::new(
+        move |event: tray_icon::menu::MenuEvent| {
+            let Some(action) = TrayAction::from_id(event.id.as_ref()) else {
+                return;
+            };
+            match action {
+                TrayAction::Optimize => run_tray_optimize(&control_menu, &ctx_menu),
+                TrayAction::Quit => quit_from_tray(&control_menu),
+                other => dispatch_ui_action(&ctx_menu, other),
+            }
+        },
+    )));
+
+    let control_events = control.clone();
+    let ctx_events = ctx.clone();
+    let _ = TrayIconEvent::set_event_handler(Some(move |event| match event {
+        TrayIconEvent::Click {
+            button: tray_icon::MouseButton::Left,
+            button_state: tray_icon::MouseButtonState::Up,
+            ..
         }
-        if let Some(stored) = TRAY_CTX.get() {
-            stored.request_repaint();
+        | TrayIconEvent::DoubleClick {
+            button: tray_icon::MouseButton::Left,
+            ..
+        } => dispatch_ui_action(&ctx_events, TrayAction::Open),
+        TrayIconEvent::Click {
+            button: tray_icon::MouseButton::Right,
+            ..
         }
-    })));
+        | TrayIconEvent::DoubleClick {
+            button: tray_icon::MouseButton::Right,
+            ..
+        } => refresh_tray_menu(&control_events),
+        _ => {}
+    }));
 
     let icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip("Deryxen - dock, memory cleaner and battery monitor")
         .with_icon(icon)
         .build()
         .ok()?;
-    Some(TrayState {
-        _icon: icon,
-        open_id: open.id().clone(),
-        optimize_id: optimize.id().clone(),
-        quit_id: quit.id().clone(),
-    })
+    let tray_id = icon.id().as_ref().parse::<u32>().unwrap_or(1);
+    if let Ok(mut status) = control.status.lock() {
+        status.tray_id = tray_id;
+    }
+    TRAY_MENU_UI.with(|cell| {
+        *cell.borrow_mut() = Some(TrayMenuUi {
+            optimize,
+            memory: memory_status,
+            battery: battery_status,
+            network: network_status,
+            updates,
+        });
+    });
+    refresh_tray_menu(&control);
+    Some(TrayState { _icon: icon })
+}
+
+/// Drain queued UI actions. Direct tray actions (Optimize, Exit, Open) are
+/// handled in the tray callback so they work while the window is hidden.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn poll_tray_actions() -> Vec<TrayAction> {
+    #[cfg(windows)]
+    {
+        if let Ok(mut queue) = TRAY_ACTIONS.lock() {
+            return queue.drain(..).collect();
+        }
+    }
+    Vec::new()
 }
 
 #[cfg(windows)]
-#[allow(clippy::all)]
-pub fn poll_tray_action(tray: &Option<TrayState>) -> Option<TrayAction> {
-    let tray = tray.as_ref()?;
-    let mut action = None;
-    if let Ok(mut queue) = TRAY_EVENTS.lock() {
-        for event in queue.drain(..) {
-            if event.id == tray.open_id {
-                action = Some(TrayAction::Open);
-            } else if event.id == tray.optimize_id {
-                action = Some(TrayAction::Optimize);
-            } else if event.id == tray.quit_id {
-                action = Some(TrayAction::Quit);
-            }
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn copy_wide<const N: usize>(out: &mut [u16; N], text: &str) {
+    let encoded: Vec<u16> = text.encode_utf16().take(N.saturating_sub(1)).collect();
+    out[..encoded.len()].copy_from_slice(&encoded);
+}
+
+#[cfg(windows)]
+struct WindowSearch<'a> {
+    class: Option<&'a str>,
+    title: Option<&'a str>,
+    pid: Option<u32>,
+    found: windows_sys::Win32::Foundation::HWND,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn search_window_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::BOOL {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
+    };
+    let search = &mut *(lparam as *mut WindowSearch<'_>);
+    if let Some(pid) = search.pid {
+        let mut window_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut window_pid);
+        if window_pid != pid {
+            return 1;
         }
     }
-    action
+    if let Some(class) = search.class {
+        let mut buf = [0u16; 256];
+        let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len <= 0 {
+            return 1;
+        }
+        let name = String::from_utf16_lossy(&buf[..len as usize]);
+        if name != class {
+            return 1;
+        }
+    }
+    if let Some(title) = search.title {
+        let mut buf = [0u16; 512];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if len <= 0 {
+            return 1;
+        }
+        let name = String::from_utf16_lossy(&buf[..len as usize]);
+        if name != title {
+            return 1;
+        }
+    }
+    search.found = hwnd;
+    0
 }
+
+#[cfg(windows)]
+fn find_window(
+    class: Option<&str>,
+    title: Option<&str>,
+    pid: Option<u32>,
+) -> *mut std::ffi::c_void {
+    use windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows;
+    let mut search = WindowSearch {
+        class,
+        title,
+        pid,
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        EnumWindows(
+            Some(search_window_proc),
+            &mut search as *mut _ as windows_sys::Win32::Foundation::LPARAM,
+        );
+    }
+    search.found
+}
+
+#[cfg(windows)]
+fn restore_window(hwnd: *mut std::ffi::c_void) -> bool {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+    };
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        let foreground = GetForegroundWindow();
+        let foreground_thread = if foreground.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, std::ptr::null_mut())
+        };
+        let current_thread = GetCurrentThreadId();
+        let attached = foreground_thread != 0
+            && foreground_thread != current_thread
+            && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        if attached {
+            AttachThreadInput(current_thread, foreground_thread, 0);
+        }
+    }
+    true
+}
+
+/// Show, restore and focus the Deryxen main window of this process.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn restore_main_window() -> bool {
+    #[cfg(windows)]
+    {
+        let hwnd = find_window(None, Some("Deryxen"), Some(std::process::id()));
+        restore_window(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Restore a Deryxen main window when a second instance starts.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn restore_existing_instance_window() -> bool {
+    #[cfg(windows)]
+    {
+        let hwnd = find_window(None, Some("Deryxen"), None);
+        restore_window(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// True when the main window is visible and not minimized. Used to choose
+/// between the in-app result notice and a tray notification.
+pub fn main_window_shown() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        let hwnd = find_window(None, Some("Deryxen"), Some(std::process::id()));
+        if hwnd.is_null() {
+            return true;
+        }
+        unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Show a real Windows notification through the existing tray icon.
+#[cfg(windows)]
+pub fn notify_tray_status(status: &Mutex<TrayStatus>, title: &str, body: &str, warning: bool) {
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_INFO, NIIF_INFO, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW,
+    };
+    let tray_id = status.lock().map(|s| s.tray_id).unwrap_or(0);
+    let hwnd = find_window(Some("tray_icon_app"), None, Some(std::process::id()));
+    if hwnd.is_null() || tray_id == 0 {
+        return;
+    }
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = tray_id;
+        nid.uFlags = NIF_INFO;
+        copy_wide(&mut nid.szInfoTitle, title);
+        copy_wide(&mut nid.szInfo, body);
+        nid.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn notify_tray_status(_status: &Mutex<TrayStatus>, _title: &str, _body: &str, _warning: bool) {}
+
+#[cfg(windows)]
+fn remove_tray_icon_now(status: &Mutex<TrayStatus>) {
+    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW};
+    let tray_id = status.lock().map(|s| s.tray_id).unwrap_or(0);
+    let hwnd = find_window(Some("tray_icon_app"), None, Some(std::process::id()));
+    if hwnd.is_null() || tray_id == 0 {
+        return;
+    }
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = tray_id;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+/// Stop the worker, remove the tray icon and end the process. This path does
+/// not depend on the main window, so it works after the window is hidden.
+#[cfg(windows)]
+fn quit_from_tray(control: &TrayControl) {
+    remove_tray_icon_now(control.status.as_ref());
+    shutdown_worker(control);
+    std::process::exit(0);
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const RESTORE_EVENT_NAME: &str = "Local\\Deryxen.RestoreRequest";
+
+/// Create the named event used by a second instance to restore this one.
+#[cfg(windows)]
+pub fn create_restore_event() {
+    use windows_sys::Win32::System::Threading::CreateEventW;
+    let name = wide(RESTORE_EVENT_NAME);
+    unsafe {
+        let handle = CreateEventW(std::ptr::null(), 0, 0, name.as_ptr());
+        if !handle.is_null() {
+            RESTORE_EVENT_HANDLE.store(handle as isize, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Wake the already running instance. Returns false when no event exists.
+#[cfg(windows)]
+pub fn signal_restore_event() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
+    let name = wide(RESTORE_EVENT_NAME);
+    unsafe {
+        let handle = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+        if handle.is_null() {
+            return false;
+        }
+        let ok = SetEvent(handle) != 0;
+        CloseHandle(handle);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn create_restore_event() {}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn signal_restore_event() -> bool {
+    false
+}
+
+/// Listen for restore requests from a second Deryxen launch and bring this
+/// instance's main window to the foreground.
+#[cfg(windows)]
+pub fn spawn_restore_listener(ctx: egui::Context) {
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    let handle = RESTORE_EVENT_HANDLE.load(Ordering::Relaxed) as *mut std::ffi::c_void;
+    let handle = if handle.is_null() {
+        let name = wide(RESTORE_EVENT_NAME);
+        unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }
+    } else {
+        handle
+    };
+    if handle.is_null() {
+        return;
+    }
+    let handle_addr = handle as isize;
+    let _ = std::thread::Builder::new()
+        .name("deryxen-restore-listener".to_string())
+        .spawn(move || loop {
+            if RESTORE_LISTENER_STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            let wait = unsafe { WaitForSingleObject(handle_addr as *mut std::ffi::c_void, 250) };
+            if wait == 0 {
+                restore_main_window();
+                ctx.request_repaint();
+            }
+        });
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn spawn_restore_listener(_ctx: egui::Context) {}
 
 #[cfg(windows)]
 pub struct HotkeyState {
@@ -354,6 +1026,174 @@ pub fn register_hotkey(spec: &deryxen_core::settings::HotkeySpec) -> Result<Hotk
         hotkey,
         spec: spec.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deryxen_core::battery::PowerSource;
+
+    #[test]
+    fn tray_action_ids_map_correctly() {
+        for (id, expected) in [
+            ("open", TrayAction::Open),
+            ("optimize", TrayAction::Optimize),
+            ("memory_status", TrayAction::MemoryStatus),
+            ("battery_status", TrayAction::BatteryStatus),
+            ("network_status", TrayAction::NetworkStatus),
+            ("settings", TrayAction::Settings),
+            ("check_updates", TrayAction::CheckUpdates),
+            ("about", TrayAction::About),
+            ("quit", TrayAction::Quit),
+        ] {
+            assert_eq!(TrayAction::from_id(id), Some(expected));
+        }
+        assert_eq!(TrayAction::from_id("unknown"), None);
+    }
+
+    #[test]
+    fn tray_menu_shows_real_status_and_disables_unavailable_actions() {
+        let mut status = TrayStatus {
+            elevated: true,
+            ..Default::default()
+        };
+        let empty = tray_menu_presentation(&status);
+        assert!(empty.optimize_enabled);
+        assert!(!empty.memory_enabled);
+        assert!(!empty.battery_enabled);
+        assert!(!empty.network_enabled);
+        assert_eq!(empty.memory_label, "Memory Status: Unavailable");
+        assert_eq!(empty.battery_label, "Battery Status: No battery");
+        assert_eq!(empty.network_label, "Network Status: Unavailable");
+        assert!(empty.updates_enabled);
+
+        status.memory = MemoryStats {
+            total_bytes: 16 * 1024 * 1024 * 1024,
+            available_bytes: 8 * 1024 * 1024 * 1024,
+            used_bytes: 8 * 1024 * 1024 * 1024,
+            used_percent: 50.0,
+            ..Default::default()
+        };
+        status.battery = BatterySnapshot {
+            present: true,
+            percent: Some(78),
+            charging: true,
+            power_source: PowerSource::Ac,
+            ..Default::default()
+        };
+        status.network = NetworkSpeed {
+            available: true,
+            connected: true,
+            download_bps: 2.5 * 1024.0 * 1024.0,
+            upload_bps: 128.0 * 1024.0,
+            captured_at: 1,
+        };
+        let live = tray_menu_presentation(&status);
+        assert!(live.memory_enabled);
+        assert_eq!(
+            live.memory_label,
+            "Memory Status: 50% used · 8.00 GB available"
+        );
+        assert!(live.battery_enabled);
+        assert_eq!(live.battery_label, "Battery Status: 78% · Charging");
+        assert!(live.network_enabled);
+        assert!(live.network_label.contains("2.50 MB/s"));
+        assert!(live.network_label.contains("128 KB/s"));
+
+        // While cleaning, the action is disabled and shows progress.
+        status.cleaning = true;
+        let busy = tray_menu_presentation(&status);
+        assert!(!busy.optimize_enabled);
+        assert_eq!(busy.optimize_label, "Optimizing Memory…");
+        status.cleaning = false;
+
+        // Offline network and missing battery show honest states.
+        status.network.connected = false;
+        status.battery.present = false;
+        let offline = tray_menu_presentation(&status);
+        assert!(!offline.network_enabled);
+        assert_eq!(offline.network_label, "Network Status: Disconnected");
+        assert!(!offline.battery_enabled);
+
+        // Permission and selected-area problems disable the action clearly.
+        status.elevated = false;
+        let no_admin = tray_menu_presentation(&status);
+        assert!(!no_admin.optimize_enabled);
+        assert!(no_admin.optimize_label.contains("administrator"));
+        status.elevated = true;
+        status.areas = CleanAreas {
+            combined_page_list: false,
+            modified_page_list: false,
+            processes_working_set: false,
+            system_working_set: false,
+            standby_list: false,
+            standby_list_low_priority: false,
+        };
+        let no_areas = tray_menu_presentation(&status);
+        assert!(!no_areas.optimize_enabled);
+        assert!(no_areas.optimize_label.contains("no areas"));
+
+        status.update_busy = true;
+        let updating = tray_menu_presentation(&status);
+        assert!(!updating.updates_enabled);
+        assert_eq!(updating.updates_label, "Checking for Updates…");
+    }
+
+    #[test]
+    fn tray_clean_cannot_start_twice_in_a_row() {
+        let mut status = TrayStatus {
+            elevated: true,
+            ..Default::default()
+        };
+        let first = begin_tray_clean(&mut status);
+        assert!(first.is_ok());
+        assert!(status.cleaning);
+        assert_eq!(begin_tray_clean(&mut status), Err("already cleaning"));
+        status.cleaning = false;
+        status.elevated = false;
+        assert_eq!(begin_tray_clean(&mut status), Err("needs administrator"));
+        status.elevated = true;
+        status.areas = CleanAreas {
+            combined_page_list: false,
+            modified_page_list: false,
+            processes_working_set: false,
+            system_working_set: false,
+            standby_list: false,
+            standby_list_low_priority: false,
+        };
+        assert_eq!(begin_tray_clean(&mut status), Err("no areas"));
+    }
+
+    #[test]
+    fn shutdown_worker_signals_and_joins_the_worker_thread() {
+        let (tx, rx) = std::sync::mpsc::channel::<WorkerCmd>();
+        let handle = std::thread::spawn(move || {
+            while let Ok(command) = rx.recv() {
+                if matches!(command, WorkerCmd::Shutdown) {
+                    break;
+                }
+            }
+        });
+        let control = TrayControl {
+            status: Arc::new(Mutex::new(TrayStatus::default())),
+            clean_tx: tx,
+            worker: Arc::new(Mutex::new(Some(handle))),
+        };
+        shutdown_worker(&control);
+        assert!(control.worker.lock().unwrap().is_none());
+        // A second call is safe and does not panic.
+        shutdown_worker(&control);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn tray_window_helpers_are_honest_off_windows() {
+        assert!(!restore_main_window());
+        assert!(!restore_existing_instance_window());
+        assert!(!signal_restore_event());
+        assert!(main_window_shown());
+        assert!(poll_tray_actions().is_empty());
+    }
 }
 
 #[cfg(windows)]

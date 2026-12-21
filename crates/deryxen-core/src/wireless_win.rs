@@ -848,7 +848,9 @@ fn poll_razer(hid: &[HidInfo]) -> (Vec<WirelessDevice>, HashSet<String>) {
         unsafe { CloseHandle(handle) };
         let _ = unsupported;
 
-        let id = format!("razer:{:04X}:{}", info.pid, slug(&product));
+        // Include the device path/container so two identical models on
+        // different receivers stay separate entries.
+        let id = format!("razer:{:04X}:{}:{}", info.pid, slug(&product), slug(&key));
         let name = info.product.trim().to_string();
         let connection = if is_bluetooth_path(&info.path) {
             ConnectionType::Bluetooth
@@ -926,7 +928,7 @@ fn poll_drivercore(hid: &[HidInfo]) -> (Vec<WirelessDevice>, HashSet<String>) {
         } else {
             info.container.clone()
         };
-        if !seen.insert(key) {
+        if !seen.insert(key.clone()) {
             continue;
         }
         let w = wide(&info.path);
@@ -972,7 +974,12 @@ fn poll_drivercore(hid: &[HidInfo]) -> (Vec<WirelessDevice>, HashSet<String>) {
         } else {
             clean_product_name(&info.product)
         };
-        let id = format!("drivercore:{:04X}:{:04X}", info.vid, info.pid);
+        let id = format!(
+            "drivercore:{:04X}:{:04X}:{}",
+            info.vid,
+            info.pid,
+            slug(&key)
+        );
         let offline = parsed.is_err();
         let reading = parsed.ok();
         if reading.is_some() && !info.container.is_empty() {
@@ -1023,7 +1030,7 @@ fn poll_hid_battery() -> Vec<WirelessDevice> {
     if di == 0 || di == -1 {
         return devices;
     }
-    let mut seen: HashSet<(u16, u16)> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for index in 0..64u32 {
         let mut ifd: SP_DEVICE_INTERFACE_DATA = unsafe { zeroed() };
         ifd.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
@@ -1086,7 +1093,8 @@ fn poll_hid_battery() -> Vec<WirelessDevice> {
             unsafe { CloseHandle(handle) };
             continue;
         };
-        if !seen.insert((attrs.VendorID, attrs.ProductID)) {
+        let interface_key = base_path(&path);
+        if !seen.insert(interface_key.clone()) {
             unsafe { CloseHandle(handle) };
             continue;
         }
@@ -1158,7 +1166,12 @@ fn poll_hid_battery() -> Vec<WirelessDevice> {
         unsafe { CloseHandle(handle) };
         if let Some(r) = reading {
             devices.push(WirelessDevice {
-                id: format!("hidbatt:{:04X}:{:04X}", attrs.VendorID, attrs.ProductID),
+                id: format!(
+                    "hidbatt:{:04X}:{:04X}:{}",
+                    attrs.VendorID,
+                    attrs.ProductID,
+                    slug(&interface_key)
+                ),
                 name: label.to_string(),
                 manufacturer: brand_name(attrs.VendorID).map(str::to_string),
                 kind,
@@ -1394,7 +1407,15 @@ fn poll_generic_hid(hid: &[HidInfo], claimed: &HashSet<String>) -> Vec<WirelessD
         } else {
             ConnectionType::Unknown
         };
-        let id = format!("hid:{:04X}:{:04X}:{}", info.vid, info.pid, slug(&name));
+        // The container (or collection path) distinguishes two devices with
+        // the same product name and IDs.
+        let id = format!(
+            "hid:{:04X}:{:04X}:{}:{}",
+            info.vid,
+            info.pid,
+            slug(&name),
+            slug(&key)
+        );
         let kind = guess_kind(&name);
         let manufacturer = if info.manufacturer.trim().is_empty() {
             brand_from_name(&name)
@@ -1530,7 +1551,7 @@ fn poll_bluetooth() -> Vec<(String, WirelessDevice)> {
             }
             let device = WirelessDevice {
                 id: if container.is_empty() {
-                    format!("bt:{}", slug(&name))
+                    format!("bt:{}", slug(&instance))
                 } else {
                     format!("bt:{container}")
                 },
