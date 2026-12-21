@@ -1,6 +1,7 @@
 //! User settings: JSON file in `%APPDATA%\Deryxen\settings.json`.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -192,6 +193,10 @@ pub struct DockSettings {
     pub icon_size: u32,
     /// Show windows that are running but not pinned.
     pub show_running: bool,
+    /// Show the circular memory usage ring on the right side of the dock.
+    pub show_memory: bool,
+    /// Show the local date and time on the right side of the dock.
+    pub show_clock: bool,
     pub pinned: Vec<PinnedApp>,
 }
 
@@ -203,6 +208,8 @@ impl Default for DockSettings {
             always_on_top: true,
             icon_size: 46,
             show_running: true,
+            show_memory: true,
+            show_clock: true,
             pinned: default_pinned(),
         }
     }
@@ -232,6 +239,70 @@ impl Default for BatterySettings {
             low_battery_notifications: true,
             low_battery_percent: 20,
         }
+    }
+}
+
+/// Wireless device battery monitoring preferences. Stored separately from the
+/// cleaner settings so the two features never share state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WirelessSettings {
+    /// Master switch for wireless device monitoring.
+    pub enabled: bool,
+    /// Show device battery indicators in the dock, left of the memory ring.
+    pub show_in_dock: bool,
+    /// Device polling interval, in seconds.
+    pub poll_seconds: u32,
+    pub show_percentages: bool,
+    pub show_charging: bool,
+    /// Show the device name next to the icon when space allows.
+    pub show_device_labels: bool,
+    /// Hide devices that expose no battery channel.
+    pub hide_unsupported: bool,
+    pub notifications: bool,
+    pub low_battery_percent: u8,
+    /// Minimum time between repeated low-battery alerts for one device, in minutes.
+    pub notify_cooldown_minutes: u32,
+    pub record_history: bool,
+    /// Keep wireless history for this many days.
+    pub history_retention_days: u32,
+    /// Devices hidden everywhere (dashboard and dock).
+    pub hidden_devices: Vec<String>,
+    /// Devices shown in the dashboard but hidden in the dock.
+    pub dock_hidden_devices: Vec<String>,
+    /// Per-device local display names (device id to name).
+    pub custom_names: BTreeMap<String, String>,
+}
+
+impl Default for WirelessSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_in_dock: true,
+            poll_seconds: 15,
+            show_percentages: true,
+            show_charging: true,
+            show_device_labels: false,
+            hide_unsupported: false,
+            notifications: true,
+            low_battery_percent: 20,
+            notify_cooldown_minutes: 60,
+            record_history: true,
+            history_retention_days: 90,
+            hidden_devices: Vec::new(),
+            dock_hidden_devices: Vec::new(),
+            custom_names: BTreeMap::new(),
+        }
+    }
+}
+
+impl WirelessSettings {
+    /// Preferred display name for a device id: the user's local rename, else `None`.
+    pub fn custom_name(&self, device_id: &str) -> Option<&str> {
+        self.custom_names
+            .get(device_id)
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty())
     }
 }
 
@@ -290,6 +361,7 @@ pub struct Settings {
     pub battery: BatterySettings,
     pub updates: UpdateSettings,
     pub drive_cleaner: DriveCleanerSettings,
+    pub wireless: WirelessSettings,
 }
 
 impl Default for Settings {
@@ -307,6 +379,7 @@ impl Default for Settings {
             battery: BatterySettings::default(),
             updates: UpdateSettings::default(),
             drive_cleaner: DriveCleanerSettings::default(),
+            wireless: WirelessSettings::default(),
         }
     }
 }
@@ -362,6 +435,34 @@ impl Settings {
         self.drive_cleaner.threshold_gb = self.drive_cleaner.threshold_gb.clamp(1, 500);
         self.drive_cleaner.check_interval_minutes =
             self.drive_cleaner.check_interval_minutes.clamp(5, 1440);
+        self.wireless.poll_seconds = self.wireless.poll_seconds.clamp(5, 300);
+        self.wireless.low_battery_percent = self.wireless.low_battery_percent.clamp(5, 50);
+        self.wireless.notify_cooldown_minutes =
+            self.wireless.notify_cooldown_minutes.clamp(1, 1440);
+        self.wireless.history_retention_days = self.wireless.history_retention_days.clamp(1, 3650);
+        self.wireless.custom_names = self
+            .wireless
+            .custom_names
+            .iter()
+            .map(|(k, v)| (k.clone(), v.trim().to_string()))
+            .filter(|(_, v)| !v.is_empty())
+            .collect();
+        self.wireless.hidden_devices = self
+            .wireless
+            .hidden_devices
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.wireless.hidden_devices.dedup();
+        self.wireless.dock_hidden_devices = self
+            .wireless
+            .dock_hidden_devices
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.wireless.dock_hidden_devices.dedup();
         if matches!(self.updates.last_checked, Some(ts) if ts <= 0) {
             self.updates.last_checked = None;
         }
@@ -828,6 +929,66 @@ mod tests {
         assert!(warning.is_none());
         assert!(!loaded.updates.auto_check);
         assert_eq!(loaded.updates.last_checked, Some(1_800_000_000));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wireless_preferences_persist_separately_and_old_files_get_defaults() {
+        // Defaults are on, dock indicators on, and cleaner settings stay intact.
+        let mut s = Settings::default();
+        assert!(s.wireless.enabled);
+        assert!(s.wireless.show_in_dock);
+        assert_eq!(s.wireless.poll_seconds, 15);
+        assert_eq!(s.wireless.low_battery_percent, 20);
+        assert!(s.wireless.notifications);
+        assert!(s.wireless.record_history);
+        assert_eq!(s.wireless.history_retention_days, 90);
+
+        // A settings file from before the wireless category loads with defaults.
+        let old = r#"{"theme":"dark","cleaner":{"auto_optimize":true}}"#;
+        let parsed: Settings = serde_json::from_str(old).unwrap();
+        assert!(parsed.wireless.enabled);
+        assert!(parsed.cleaner.auto_optimize);
+
+        // Out-of-range wireless values are clamped on load.
+        s.wireless.poll_seconds = 1;
+        s.wireless.low_battery_percent = 99;
+        s.wireless.notify_cooldown_minutes = 0;
+        s.wireless.history_retention_days = 0;
+        s.wireless.hidden_devices = vec![" logi:unit:AA ".into(), "".into(), "logi:unit:AA".into()];
+        s.wireless.custom_names.insert("x".into(), "  ".into());
+        s.wireless
+            .custom_names
+            .insert("logi:unit:AA".into(), " Work Mouse ".into());
+        s.wireless.show_device_labels = true;
+        s.wireless.dock_hidden_devices = vec!["razer:0290".into()];
+
+        let dir =
+            std::env::temp_dir().join(format!("deryxen-test-wireless-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        s.save(&file).unwrap();
+        let (loaded, warning) = Settings::load(&file);
+        assert!(warning.is_none());
+        assert_eq!(loaded.wireless.poll_seconds, 5);
+        assert_eq!(loaded.wireless.low_battery_percent, 50);
+        assert_eq!(loaded.wireless.notify_cooldown_minutes, 1);
+        assert_eq!(loaded.wireless.history_retention_days, 1);
+        assert_eq!(
+            loaded.wireless.hidden_devices,
+            vec!["logi:unit:AA".to_string()]
+        );
+        assert_eq!(
+            loaded.wireless.custom_name("logi:unit:AA"),
+            Some("Work Mouse")
+        );
+        assert_eq!(loaded.wireless.custom_name("x"), None);
+        assert!(loaded.wireless.show_device_labels);
+        assert_eq!(
+            loaded.wireless.dock_hidden_devices,
+            vec!["razer:0290".to_string()]
+        );
+        // Cleaner settings were not touched by wireless preferences.
+        assert_eq!(loaded.cleaner, s.cleaner);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

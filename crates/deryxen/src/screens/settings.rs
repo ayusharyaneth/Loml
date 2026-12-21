@@ -915,6 +915,371 @@ impl DeryxenApp {
         ui.add_space(16.0);
 
                         }
+                        SettingsSection::Wireless => {
+        let mut changed = false;
+        let mut open_wireless = false;
+        let _section_rect = card(
+            ui,
+            &p,
+            |ui| {
+                widgets::card_title(
+                    ui,
+                    "General",
+                    Some("Control wireless device polling. These preferences are stored separately from the cleaner settings."),
+                    &p,
+                );
+                ui.add_space(4.0);
+                let mut enabled = self.settings.wireless.enabled;
+                if setting_toggle(
+                    ui,
+                    "Monitor wireless devices",
+                    "Read battery levels for supported wireless mice, keyboards, headsets and controllers. No device is polled while this is off.",
+                    &mut enabled,
+                    &p,
+                ) {
+                    self.settings.wireless.enabled = enabled;
+                    changed = true;
+                    if enabled {
+                        self.request_wireless_refresh();
+                    }
+                }
+                widgets::row_divider(ui, &p);
+                let poll = self.settings.wireless.poll_seconds;
+                setting_row(
+                    ui,
+                    "Polling interval",
+                    "How often connected devices are checked. Longer intervals use less power.",
+                    250.0,
+                    &p,
+                    |ui| {
+                        value_text(ui, format!("{poll} s"), &p);
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.settings.wireless.poll_seconds, 5..=300)
+                                    .show_value(false),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    },
+                );
+                widgets::row_divider(ui, &p);
+                ui.horizontal(|ui| {
+                    if widgets::button_ex(
+                        ui,
+                        "Refresh now",
+                        Some(Icon::Restart),
+                        BtnKind::Secondary,
+                        &p,
+                        self.settings.wireless.enabled,
+                        0.0,
+                    )
+                    .clicked()
+                    {
+                        self.request_wireless_refresh();
+                    }
+                    if widgets::button(ui, "Open Wireless Devices", BtnKind::Ghost, &p, true)
+                        .clicked()
+                    {
+                        open_wireless = true;
+                    }
+                });
+            },
+        );
+
+        ui.add_space(16.0);
+
+        let _section_rect = card(
+            ui,
+            &p,
+            |ui| {
+                widgets::card_title(
+                    ui,
+                    "Display",
+                    Some("Choose what the dock indicators show, left of the memory ring."),
+                    &p,
+                );
+                ui.add_space(4.0);
+                let mut show_in_dock = self.settings.wireless.show_in_dock;
+                if setting_toggle(
+                    ui,
+                    "Show device indicators in the dock",
+                    "Place wireless battery indicators in the dock, between your apps and the memory ring.",
+                    &mut show_in_dock,
+                    &p,
+                ) {
+                    self.settings.wireless.show_in_dock = show_in_dock;
+                    changed = true;
+                }
+                widgets::row_divider(ui, &p);
+                let mut show_pct = self.settings.wireless.show_percentages;
+                if setting_toggle(
+                    ui,
+                    "Show percentages",
+                    "Show the battery percentage next to each device icon. When off, only the icon is drawn.",
+                    &mut show_pct,
+                    &p,
+                ) {
+                    self.settings.wireless.show_percentages = show_pct;
+                    changed = true;
+                }
+                widgets::row_divider(ui, &p);
+                let mut show_charging = self.settings.wireless.show_charging;
+                if setting_toggle(
+                    ui,
+                    "Show charging indicator",
+                    "Draw a small bolt on devices that are charging.",
+                    &mut show_charging,
+                    &p,
+                ) {
+                    self.settings.wireless.show_charging = show_charging;
+                    changed = true;
+                }
+                widgets::row_divider(ui, &p);
+                let mut show_labels = self.settings.wireless.show_device_labels;
+                if setting_toggle(
+                    ui,
+                    "Show device labels",
+                    "Add the device name next to the icon when space in the dock allows it. This also adds icons for devices without a battery reading.",
+                    &mut show_labels,
+                    &p,
+                ) {
+                    self.settings.wireless.show_device_labels = show_labels;
+                    changed = true;
+                }
+                widgets::row_divider(ui, &p);
+                let mut hide_unsupported = self.settings.wireless.hide_unsupported;
+                if setting_toggle(
+                    ui,
+                    "Hide unsupported devices",
+                    "Hide devices in the dashboard and dock when they expose no readable battery channel.",
+                    &mut hide_unsupported,
+                    &p,
+                ) {
+                    self.settings.wireless.hide_unsupported = hide_unsupported;
+                    changed = true;
+                }
+
+                let devices = self.wireless.clone();
+                if !devices.is_empty() {
+                    widgets::row_divider(ui, &p);
+                    widgets::label(ui, "Dock visibility", font_medium(13.5), p.text);
+                    ui.add_space(2.0);
+                    widgets::label(
+                        ui,
+                        "Choose which detected devices appear in the dock. Hidden devices stay in the dashboard list.",
+                        font_regular(12.5),
+                        p.text_muted,
+                    );
+                    ui.add_space(6.0);
+                    for dev in &devices {
+                        let mut in_dock = !self
+                            .settings
+                            .wireless
+                            .dock_hidden_devices
+                            .iter()
+                            .any(|id| id == &dev.id);
+                        let name = crate::wireless_ui::display_name(&self.settings.wireless, dev);
+                        let desc = format!(
+                            "{} · {}{}",
+                            dev.kind.label(),
+                            dev.connection.label(),
+                            dev.percent
+                                .map(|p| format!(" · {p}%"))
+                                .unwrap_or_default()
+                        );
+                        if setting_toggle(ui, &name, &desc, &mut in_dock, &p) {
+                            if in_dock {
+                                self.settings
+                                    .wireless
+                                    .dock_hidden_devices
+                                    .retain(|id| id != &dev.id);
+                            } else if !self
+                                .settings
+                                .wireless
+                                .dock_hidden_devices
+                                .contains(&dev.id)
+                            {
+                                self.settings
+                                    .wireless
+                                    .dock_hidden_devices
+                                    .push(dev.id.clone());
+                            }
+                            changed = true;
+                        }
+                        ui.add_space(4.0);
+                    }
+                }
+            },
+        );
+
+        ui.add_space(16.0);
+
+        let _section_rect = card(
+            ui,
+            &p,
+            |ui| {
+                widgets::card_title(
+                    ui,
+                    "Notifications",
+                    Some("Low battery notifications use the Deryxen notification style."),
+                    &p,
+                );
+                ui.add_space(4.0);
+                let mut notify = self.settings.wireless.notifications;
+                if setting_toggle(
+                    ui,
+                    "Low battery notifications",
+                    "Show a notification when a connected wireless device drops to the threshold while discharging.",
+                    &mut notify,
+                    &p,
+                ) {
+                    self.settings.wireless.notifications = notify;
+                    changed = true;
+                }
+                if self.settings.wireless.notifications {
+                    widgets::row_divider(ui, &p);
+                    let percent = self.settings.wireless.low_battery_percent;
+                    setting_row(
+                        ui,
+                        "Notify at or below",
+                        "A device is announced once per low-battery episode. Charging or a higher level re-arms it.",
+                        250.0,
+                        &p,
+                        |ui| {
+                            value_text(ui, format!("{percent}%"), &p);
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut self.settings.wireless.low_battery_percent,
+                                        5..=50,
+                                    )
+                                    .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        },
+                    );
+                    widgets::row_divider(ui, &p);
+                    let cooldown = self.settings.wireless.notify_cooldown_minutes;
+                    setting_row(
+                        ui,
+                        "Repeat cooldown",
+                        "Minimum time before a still-low device is announced again after a clear further drop.",
+                        250.0,
+                        &p,
+                        |ui| {
+                            value_text(ui, format!("{cooldown} min"), &p);
+                            if ui
+                                .add(
+                                    egui::Slider::new(
+                                        &mut self.settings.wireless.notify_cooldown_minutes,
+                                        5..=240,
+                                    )
+                                    .show_value(false),
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        },
+                    );
+                }
+            },
+        );
+
+        ui.add_space(16.0);
+
+        let _section_rect = card(
+            ui,
+            &p,
+            |ui| {
+                widgets::card_title(
+                    ui,
+                    "History",
+                    Some("Wireless samples and charging sessions are stored on this PC only."),
+                    &p,
+                );
+                ui.add_space(4.0);
+                let mut record = self.settings.wireless.record_history;
+                if setting_toggle(
+                    ui,
+                    "Record wireless battery history",
+                    "Store samples when a device level changes, charging starts or stops, or every five minutes while a reading is available.",
+                    &mut record,
+                    &p,
+                ) {
+                    self.settings.wireless.record_history = record;
+                    changed = true;
+                }
+                widgets::row_divider(ui, &p);
+                let days = self.settings.wireless.history_retention_days;
+                setting_row(
+                    ui,
+                    "Keep wireless history for",
+                    "Older wireless samples and completed charging sessions are removed automatically.",
+                    250.0,
+                    &p,
+                    |ui| {
+                        value_text(ui, format!("{days} days"), &p);
+                        if ui
+                            .add(
+                                egui::Slider::new(
+                                    &mut self.settings.wireless.history_retention_days,
+                                    7..=365,
+                                )
+                                .show_value(false),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    },
+                );
+                widgets::row_divider(ui, &p);
+                if widgets::button_ex(
+                    ui,
+                    "Clear all wireless history",
+                    Some(Icon::Trash),
+                    BtnKind::DangerGhost,
+                    &p,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    if let Ok(db) = self.db.lock() {
+                        let _ = db.clear_all_wireless_history();
+                    }
+                    self.wireless_alerts.clear();
+                    self.wireless_selected = None;
+                    self.refresh_wireless_history();
+                    self.toast("All wireless device history was cleared.", Tone::Info);
+                }
+                ui.add_space(4.0);
+                widgets::label(
+                    ui,
+                    "Clearing history does not remove device names or display preferences.",
+                    font_regular(11.5),
+                    p.text_faint,
+                );
+            },
+        );
+
+        if changed {
+            self.save_settings();
+        }
+        if open_wireless {
+            self.screen = crate::app::Screen::Wireless;
+            self.refresh_wireless_history();
+        }
+
+        ui.add_space(16.0);
+
+                        }
                         SettingsSection::Data => {
         let _section_rect = card(
             ui,

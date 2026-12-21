@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.2.0"
+  APP_VERSION: "2.3.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.2.0-x64.exe
+            installer: Deryxen-v2.3.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.2.0-ARM64.exe
+            installer: Deryxen-v2.3.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -162,28 +162,31 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: Deryxen-v${{ env.APP_VERSION }}-x64.exe
           body: |
-            ## Deryxen ${{ github.ref_name }}
+            ## Deryxen v${{ env.APP_VERSION }}
 
-            Native Windows 11 desktop utility: dock, memory cleaner and battery monitor.
+            Native Windows 11 desktop utility: dock, memory cleaner, battery monitor and wireless device battery monitoring.
 
-            ### What's new in 2.2.0
+            ### What's new in ${{ env.APP_VERSION }}
 
-            - New Windows 11 Fluent design system across the whole app: neutral layered surfaces, one system-blue accent, hairline borders and small corner radii.
-            - Redesigned Dock: flat bar, taskbar-style running indicators, quiet tiles that reveal on hover and a calmer pinned-app popup.
-            - Redesigned Settings: clearer grouping, denser rows, keycap-style shortcut chips and a live theme colour preview.
-            - Every feature screen updated to the same language: Overview, Memory Cleaner, Battery Monitor, Drive Cleaner, About and Updates.
-            - Light and dark themes rebuilt from the same tokens, with removed all-caps labels and cleaner wording.
-            - Motion now uses short, consistent timings and respects the Windows reduced-motion setting.
-            - No changes to stored settings, history data or feature behaviour.
+            - New Wireless Devices screen and sidebar entry for wireless mice, keyboards, headsets, headphones, earbuds and gamepads.
+            - Dock battery indicators sit left of the memory ring, with a hover card for level, charging state and estimated remaining time. Click an indicator to open Wireless Devices.
+            - Layered device readers: Windows battery, HID battery, Bluetooth, USB receivers, vendor protocols (Logitech HID++ 2.0 and 1.0, Razer, DriverCore) and a safe generic HID path. Unsupported devices show as unsupported, never with a made-up value.
+            - Low-battery notifications, charging indicators, battery history, charging sessions and per-device or full history clear.
+            - Rename devices, hide devices, choose dock visibility per device and hide unsupported devices.
+            - New Wireless devices category in Settings with General, Display, Notifications and History pages, stored separately from the cleaner settings.
+            - Live memory ring and local date and time on the right side of the dock, with new Show memory ring and Show clock toggles in Dock settings. The clock follows the Windows 12/24-hour format.
+            - Dock and Dock preview share the same layout code, with an overflow chip when space is short.
 
-            Full notes: `docs/release-notes-v2.2.0.md` in the repository.
+            Full notes: `docs/release-notes-v2.3.0.md` in the repository.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |
             | `Deryxen-v${{ env.APP_VERSION }}-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
             | `Deryxen-v${{ env.APP_VERSION }}-ARM64.exe` | ARM64 | Native ARM64 installer with the same wizard, shortcuts and uninstaller |
+            | `SHA256SUMS-x64.txt` | x64 | SHA-256 checksum of the x64 installer |
+            | `SHA256SUMS-arm64.txt` | ARM64 | SHA-256 checksum of the ARM64 installer |
 
             Both installers use the same Inno Setup script and offer the same features,
             including Start Menu and desktop shortcuts and a full uninstaller.
@@ -193,4 +196,6 @@ jobs:
           files: |
             release-assets/Deryxen-v${{ env.APP_VERSION }}-x64.exe
             release-assets/Deryxen-v${{ env.APP_VERSION }}-ARM64.exe
+            release-assets/SHA256SUMS-x64.txt
+            release-assets/SHA256SUMS-arm64.txt
           fail_on_unmatched_files: true

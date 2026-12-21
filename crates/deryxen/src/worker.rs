@@ -6,11 +6,14 @@ use deryxen_core::battery::{BatterySnapshot, PowerSource};
 use deryxen_core::battery_win::read_battery_snapshot;
 use deryxen_core::battery_win::{read_battery_details, BatteryDetails};
 use deryxen_core::history::HistoryStore;
+use deryxen_core::history::WirelessSample;
 use deryxen_core::memory::{clean_memory, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::process::{top_processes, ProcessInfo};
 use deryxen_core::settings::CleanAreas;
 use deryxen_core::settings::{AutoMode, Settings};
+use deryxen_core::wireless::{self, DeviceTracker, WirelessDevice};
 use eframe::egui;
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,6 +34,10 @@ pub struct RuntimeConfig {
     pub low_battery_notifications: bool,
     pub low_battery_percent: u8,
     pub run_on_low_priority: bool,
+    pub wireless_enabled: bool,
+    pub wireless_poll_seconds: u64,
+    pub wireless_record_history: bool,
+    pub wireless_retention_days: i64,
 }
 
 impl From<&Settings> for RuntimeConfig {
@@ -50,6 +57,10 @@ impl From<&Settings> for RuntimeConfig {
             low_battery_notifications: s.battery.low_battery_notifications,
             low_battery_percent: s.battery.low_battery_percent,
             run_on_low_priority: s.cleaner.run_on_low_priority,
+            wireless_enabled: s.wireless.enabled,
+            wireless_poll_seconds: s.wireless.poll_seconds.clamp(5, 300) as u64,
+            wireless_record_history: s.wireless.record_history,
+            wireless_retention_days: s.wireless.history_retention_days.clamp(1, 3650) as i64,
         }
     }
 }
@@ -60,6 +71,8 @@ pub enum WorkerCmd {
         exclusions: Vec<String>,
         trigger: String,
     },
+    /// Poll wireless devices now (used by the Refresh button).
+    RefreshWireless,
 }
 
 pub enum AppEvent {
@@ -70,6 +83,8 @@ pub enum AppEvent {
     CleanFinished(CleanReport),
     HistoryUpdated,
     LowBattery(BatterySnapshot),
+    /// Fresh wireless device list (empty after monitoring is turned off).
+    Wireless(Vec<WirelessDevice>),
 }
 
 pub fn spawn_worker(
@@ -96,6 +111,10 @@ pub fn spawn_worker(
                 last_auto_clean_epoch: 0,
                 low_notified: false,
                 last_memory: MemoryStats::default(),
+                wireless_tracker: DeviceTracker::default(),
+                last_wireless_prune_epoch: 0,
+                last_wireless_saved: HashMap::new(),
+                wireless_was_enabled: true,
             };
             worker.run();
         });
@@ -116,6 +135,10 @@ struct Worker {
     last_auto_clean_epoch: i64,
     low_notified: bool,
     last_memory: MemoryStats,
+    wireless_tracker: DeviceTracker,
+    last_wireless_prune_epoch: i64,
+    last_wireless_saved: HashMap<String, (i64, Option<u8>, bool, bool)>,
+    wireless_was_enabled: bool,
 }
 
 impl Worker {
@@ -135,9 +158,17 @@ impl Worker {
         let now = Instant::now();
         let mut next_poll = now;
         let mut next_processes = now;
+        let mut next_memory = now;
+        let mut next_wireless = now;
         self.last_auto_epoch = Utc::now().timestamp();
         loop {
             let now = Instant::now();
+            // Memory is cheap to read and feeds the dock ring, so refresh it
+            // more often than the battery poll. Two seconds stays light.
+            if now >= next_memory {
+                self.send(AppEvent::Memory(memory_stats()));
+                next_memory = Instant::now() + Duration::from_secs(2);
+            }
             if now >= next_poll {
                 self.poll();
                 let cfg = self.cfg();
@@ -147,6 +178,12 @@ impl Worker {
                 let procs = top_processes(12);
                 self.send(AppEvent::Processes(procs));
                 next_processes = Instant::now() + Duration::from_secs(4);
+            }
+            if now >= next_wireless {
+                self.poll_wireless();
+                let cfg = self.cfg();
+                next_wireless =
+                    Instant::now() + Duration::from_secs(cfg.wireless_poll_seconds.clamp(5, 300));
             }
             match self.cmd_rx.recv_timeout(Duration::from_millis(150)) {
                 Ok(WorkerCmd::Clean {
@@ -159,6 +196,11 @@ impl Worker {
                     // Refresh live values immediately after cleaning.
                     next_poll = Instant::now();
                     next_processes = Instant::now();
+                    next_memory = Instant::now();
+                    next_wireless = Instant::now();
+                }
+                Ok(WorkerCmd::RefreshWireless) => {
+                    self.poll_wireless();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -171,7 +213,6 @@ impl Worker {
         let epoch = Utc::now().timestamp();
         let memory = memory_stats();
         self.last_memory = memory;
-        self.send(AppEvent::Memory(memory));
 
         // Device details are slow, so load them once and retry only when nothing was found.
         let need_details = match &self.details {
@@ -266,6 +307,84 @@ impl Worker {
                 );
             }
         }
+    }
+
+    /// Poll wireless devices, keep their state across missed polls, and store
+    /// meaningful history samples plus charging sessions when history is on.
+    fn poll_wireless(&mut self) {
+        let cfg = self.cfg();
+        if !cfg.wireless_enabled {
+            if self.wireless_was_enabled {
+                self.wireless_was_enabled = false;
+                self.wireless_tracker = DeviceTracker::default();
+                self.last_wireless_saved.clear();
+                self.send(AppEvent::Wireless(Vec::new()));
+            }
+            return;
+        }
+        self.wireless_was_enabled = true;
+        let epoch = Utc::now().timestamp();
+        let fresh = wireless::poll_devices();
+        let devices = self.wireless_tracker.update(fresh, epoch);
+
+        if cfg.wireless_record_history && !devices.is_empty() {
+            if let Ok(db) = self.db.lock() {
+                for d in &devices {
+                    // Only real readings are stored. Connected/sleep changes that
+                    // carry the last reading are stored once when they happen.
+                    let reading = d.percent.is_some();
+                    let prev = self.last_wireless_saved.get(&d.id).copied();
+                    let changed = match prev {
+                        None => reading,
+                        Some((ts, pct, charging, connected)) => {
+                            pct != d.percent
+                                || charging != d.charging
+                                || connected != d.connected
+                                || (reading && epoch - ts >= 300)
+                        }
+                    };
+                    if changed {
+                        let sample = WirelessSample {
+                            device_id: d.id.clone(),
+                            ts: epoch,
+                            percent: d.percent,
+                            charging: d.charging && d.connected && !d.sleeping,
+                            connected: d.connected,
+                        };
+                        if db.insert_wireless_sample(&sample).is_ok() {
+                            self.last_wireless_saved.insert(
+                                d.id.clone(),
+                                (epoch, d.percent, sample.charging, d.connected),
+                            );
+                        }
+                    }
+                    // Charging session tracking.
+                    let open = db.open_charging_session(&d.id).ok().flatten();
+                    let charging_now = d.charging && d.connected && !d.sleeping;
+                    match (charging_now, open) {
+                        (true, None) => {
+                            let _ = db.start_charging_session(&d.id, epoch, d.percent);
+                        }
+                        (false, Some(session)) => {
+                            let completed = d.connected && d.percent == Some(100);
+                            let _ =
+                                db.finish_charging_session(session.id, epoch, d.percent, completed);
+                        }
+                        _ => {}
+                    }
+                }
+                if self.last_wireless_prune_epoch == 0
+                    || epoch - self.last_wireless_prune_epoch >= 43_200
+                {
+                    self.last_wireless_prune_epoch = epoch;
+                    let cutoff = epoch - cfg.wireless_retention_days * 86_400;
+                    let _ = db.prune_wireless_samples(cutoff);
+                }
+            }
+        } else if cfg.wireless_record_history && devices.is_empty() {
+            // Keep pruning even when no device is currently visible.
+        }
+        self.send(AppEvent::Wireless(devices));
     }
 
     fn execute_clean(

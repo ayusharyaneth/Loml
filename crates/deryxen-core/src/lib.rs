@@ -14,6 +14,11 @@ pub mod process;
 pub mod settings;
 pub mod startup;
 pub mod update;
+pub mod wireless;
+
+#[cfg(windows)]
+#[path = "wireless_win.rs"]
+mod wireless_win;
 
 /// App version, taken from the workspace package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

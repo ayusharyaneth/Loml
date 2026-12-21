@@ -28,6 +28,7 @@ pub enum Icon {
     Folder,
     Restart,
     Info,
+    Wireless,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1117,6 +1118,22 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             painter.circle_stroke(pt(0.5, 0.5), w * 0.38, stroke);
             painter.circle_filled(pt(0.5, 0.30), w * 0.06, color);
             line((0.5, 0.45), (0.5, 0.72));
+        }
+        Icon::Wireless => {
+            // Small mouse silhouette with a wireless signal arc.
+            boxed(0.14, 0.28, 0.56, 0.90, 0.34, false);
+            line((0.35, 0.30), (0.35, 0.50));
+            let center = pt(0.74, 0.34);
+            for r in [0.12f32, 0.22, 0.32] {
+                let pts: Vec<Pos2> = (0..=8)
+                    .map(|i| {
+                        let deg = -45.0 + 90.0 * i as f32 / 8.0;
+                        let rad = deg.to_radians();
+                        Pos2::new(center.x + w * r * rad.cos(), center.y + w * r * rad.sin())
+                    })
+                    .collect();
+                painter.add(Shape::line(pts, stroke));
+            }
         }
     }
 }
