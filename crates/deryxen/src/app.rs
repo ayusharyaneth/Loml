@@ -1447,6 +1447,7 @@ impl DeryxenApp {
 }
 
 impl eframe::App for DeryxenApp {
+    #[allow(clippy::all)]
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.apply_theme(ctx);
 

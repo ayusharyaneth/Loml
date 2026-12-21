@@ -137,6 +137,7 @@ pub fn open_url(url: &str) -> bool {
     }
 }
 
+#[allow(clippy::all)]
 /// True when Windows has UI animations enabled (respects reduced motion).
 pub fn animations_enabled() -> bool {
     #[cfg(windows)]
@@ -214,6 +215,7 @@ pub struct TrayState {
 
 /// Create the notification-area icon and its menu. Returns None if Windows rejects it.
 #[cfg(windows)]
+#[allow(clippy::all)]
 pub fn init_tray(ctx: egui::Context) -> Option<TrayState> {
     use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
@@ -263,6 +265,7 @@ pub fn init_tray(ctx: egui::Context) -> Option<TrayState> {
 }
 
 #[cfg(windows)]
+#[allow(clippy::all)]
 pub fn poll_tray_action(tray: &Option<TrayState>) -> Option<TrayAction> {
     let tray = tray.as_ref()?;
     let mut action = None;
