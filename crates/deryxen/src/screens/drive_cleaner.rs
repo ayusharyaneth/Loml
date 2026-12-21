@@ -136,7 +136,7 @@ impl DeryxenApp {
                         ui,
                         "Scan results",
                         Some(&format!(
-                            "{} items · {}",
+                            "{} items, {}",
                             scan.total_count,
                             format::bytes(total)
                         )),
@@ -203,8 +203,10 @@ impl DeryxenApp {
                 ui.add_space(8.0);
 
                 for cat in scan.categories.iter_mut() {
-                    widgets::card_frame(&p).show(ui, |ui| {
+                    widgets::group_frame(&p).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
                             let all_sel =
                                 !cat.items.is_empty() && cat.items.iter().all(|i| i.selected);
                             let mut toggle = all_sel;
@@ -213,35 +215,43 @@ impl DeryxenApp {
                                     item.selected = toggle;
                                 }
                             }
-                            widgets::label(ui, cat.name.clone(), font_semibold(14.0), p.text);
-                            widgets::status_pill(
-                                ui,
-                                &format::bytes(cat.total_size),
-                                Tone::Neutral,
-                                &p,
-                            );
+                            widgets::label(ui, cat.name.clone(), font_medium(13.5), p.text);
                             widgets::label(
                                 ui,
                                 cat.description.clone(),
                                 font_regular(12.0),
                                 p.text_muted,
                             );
-                        });
-                        ui.add_space(6.0);
-                        for item in &mut cat.items {
-                            ui.horizontal(|ui| {
-                                widgets::check_box(ui, &mut item.selected, &p);
-                                widgets::label(ui, item.name.clone(), font_regular(12.5), p.text);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 widgets::label(
                                     ui,
-                                    format::bytes(item.size),
-                                    font_mono(11.5),
-                                    p.text_muted,
+                                    format::bytes(cat.total_size),
+                                    font_mono_medium(12.0),
+                                    p.text,
                                 );
-                                if let Some(w) = &item.warning {
-                                    widgets::label(ui, w.clone(), font_regular(11.0), p.warning);
-                                }
                             });
+                        });
+                        if !cat.items.is_empty() {
+                            widgets::row_divider(ui, &p);
+                        }
+                        for item in &mut cat.items {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 10.0;
+                                widgets::check_box(ui, &mut item.selected, &p);
+                                widgets::label(ui, item.name.clone(), font_regular(12.5), p.text);
+                                if let Some(w) = &item.warning {
+                                    widgets::label(ui, w.clone(), font_regular(11.5), p.warning);
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    widgets::label(
+                                        ui,
+                                        format::bytes(item.size),
+                                        font_mono(11.5),
+                                        p.text_muted,
+                                    );
+                                });
+                            });
+                            ui.add_space(2.0);
                         }
                     });
                     ui.add_space(8.0);
@@ -269,7 +279,7 @@ impl DeryxenApp {
 
         // Space Map
         widgets::card_frame(&p).show(ui, |ui| {
-            widgets::card_title(ui, "Space Map", Some("Read-only storage analysis."), &p);
+            widgets::card_title(ui, "Space map", Some("Read-only storage analysis."), &p);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if self.drive_space_scanning {

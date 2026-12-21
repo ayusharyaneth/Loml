@@ -101,7 +101,7 @@ impl DeryxenApp {
                                 gauge_color,
                                 &p,
                                 GaugeText {
-                                    eyebrow: "MEMORY IN USE",
+                                    eyebrow: "Memory in use",
                                     value: &gauge_value,
                                     sub: &gauge_sub,
                                 },
@@ -120,7 +120,7 @@ impl DeryxenApp {
                                     widgets::label(
                                         ui,
                                         format!(
-                                            "{} available · {} total",
+                                            "{} available, {} total",
                                             format::bytes(mem.available_bytes),
                                             format::bytes(mem.total_bytes)
                                         ),
@@ -316,7 +316,7 @@ impl DeryxenApp {
                 ui.set_width(card_w);
                 widgets::card_frame(&p).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        widgets::icon_label(ui, Icon::Dock, "DOCK", p.text_muted, font_medium(11.5));
+                        widgets::icon_label(ui, Icon::Dock, "Dock", p.text_muted, font_medium(12.5));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             widgets::status_pill(ui, if dock_enabled { "Visible" } else { "Hidden" }, if dock_enabled { Tone::Accent } else { Tone::Neutral }, &p);
                         });
@@ -334,7 +334,7 @@ impl DeryxenApp {
                 ui.set_width(card_w);
                 widgets::card_frame(&p).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        widgets::icon_label(ui, Icon::Bolt, "AUTOMATION", p.text_muted, font_medium(11.5));
+                        widgets::icon_label(ui, Icon::Bolt, "Automation", p.text_muted, font_medium(12.5));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             widgets::status_pill(ui, if auto_optimize { "On" } else { "Off" }, if auto_optimize { Tone::Success } else { Tone::Neutral }, &p);
                         });
@@ -356,7 +356,7 @@ impl DeryxenApp {
                 ui.set_width(card_w);
                 widgets::card_frame(&p).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        widgets::icon_label(ui, Icon::History, "HISTORY", p.text_muted, font_medium(11.5));
+                        widgets::icon_label(ui, Icon::History, "History", p.text_muted, font_medium(12.5));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             widgets::status_pill(ui, if self.settings.battery.monitor { "Recording" } else { "Paused" }, if self.settings.battery.monitor { Tone::Accent } else { Tone::Neutral }, &p);
                         });
@@ -411,7 +411,7 @@ impl DeryxenApp {
                         for (i, proc) in processes.iter().take(6).enumerate() {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                widgets::label(ui, format!("{:02}", i + 1), font_mono(10.5), p.text_faint);
+                                widgets::label(ui, format!("{}", i + 1), font_regular(11.0), p.text_faint);
                                 ui.allocate_ui_with_layout(
                                     egui::vec2(132.0, 0.0),
                                     Layout::left_to_right(Align::Center),
@@ -470,7 +470,7 @@ impl DeryxenApp {
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     widgets::label(
                                         ui,
-                                        format!("{} · {}", ev.trigger, format::relative(ev.timestamp, super::super::app::now_ts())),
+                                        format!("{}, {}", ev.trigger, format::relative(ev.timestamp, super::super::app::now_ts())),
                                         font_medium(12.5),
                                         p.text,
                                     );
@@ -506,7 +506,7 @@ impl DeryxenApp {
                     ui.add_space(6.0);
                     ui.separator();
                     ui.add_space(6.0);
-                    widgets::label(ui, "BATTERY MONITORING", font_medium(11.0), p.text_faint);
+                    widgets::label(ui, "Battery monitoring", font_medium(12.0), p.text_faint);
                     let note = match monitoring_start {
                         Some(ts) => format!(
                             "Recording since {}. Samples are stored locally every {} seconds while Deryxen runs.",

@@ -128,7 +128,7 @@ impl DeryxenApp {
                                 gauge_color,
                                 &p,
                                 GaugeText {
-                                    eyebrow: "BATTERY LEVEL",
+                                    eyebrow: "Battery level",
                                     value: &pct_value,
                                     sub,
                                 },
@@ -147,16 +147,16 @@ impl DeryxenApp {
                         let w = ((ui.available_width() - 20.0) / 3.0).max(80.0);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            widgets::mini_stat(ui, "POWER", bat.power_source.label(), p.text, &p, w);
+                            widgets::mini_stat(ui, "Power", bat.power_source.label(), p.text, &p, w);
                             widgets::mini_stat(
                                 ui,
-                                "RATE",
+                                "Rate",
                                 &format::power_rate(bat.rate_mw),
                                 if bat.charging { p.accent_text } else { p.text },
                                 &p,
                                 w,
                             );
-                            widgets::mini_stat(ui, "ESTIMATED TIME", &battery_time_text(&bat), p.text, &p, w);
+                            widgets::mini_stat(ui, "Estimated time", &battery_time_text(&bat), p.text, &p, w);
                         });
                     });
                 });
@@ -262,7 +262,7 @@ impl DeryxenApp {
 
             let info = match monitoring_start {
                 Some(ts) => format!(
-                    "Recording since {} · {} sample{} stored · one sample every {} s while Deryxen runs",
+                    "Recording since {}. {} sample{} stored, one every {} s while Deryxen runs",
                     format::date_time(ts),
                     sample_count,
                     if sample_count == 1 { "" } else { "s" },
@@ -291,12 +291,12 @@ impl DeryxenApp {
                 let w = ((ui.available_width() - 50.0) / 6.0).max(72.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    widgets::mini_stat(ui, "MINIMUM", &format::percent(stats.min_percent.map(|v| v as f32)), p.text, &p, w);
-                    widgets::mini_stat(ui, "MAXIMUM", &format::percent(stats.max_percent.map(|v| v as f32)), p.text, &p, w);
-                    widgets::mini_stat(ui, "AVERAGE", &format::percent(stats.avg_percent), p.text, &p, w);
-                    widgets::mini_stat(ui, "ON BATTERY", &format::duration(stats.time_on_battery_secs), p.text, &p, w);
-                    widgets::mini_stat(ui, "ON AC", &format::duration(stats.time_on_ac_secs), p.text, &p, w);
-                    widgets::mini_stat(ui, "SAMPLES", &format!("{}", stats.samples), p.text, &p, w);
+                    widgets::mini_stat(ui, "Minimum", &format::percent(stats.min_percent.map(|v| v as f32)), p.text, &p, w);
+                    widgets::mini_stat(ui, "Maximum", &format::percent(stats.max_percent.map(|v| v as f32)), p.text, &p, w);
+                    widgets::mini_stat(ui, "Average", &format::percent(stats.avg_percent), p.text, &p, w);
+                    widgets::mini_stat(ui, "On battery", &format::duration(stats.time_on_battery_secs), p.text, &p, w);
+                    widgets::mini_stat(ui, "On AC", &format::duration(stats.time_on_ac_secs), p.text, &p, w);
+                    widgets::mini_stat(ui, "Samples", &format!("{}", stats.samples), p.text, &p, w);
                 });
             } else if has_samples {
                 widgets::empty_state(
@@ -352,12 +352,12 @@ impl DeryxenApp {
                     .spacing([24.0, 9.0])
                     .striped(true)
                     .show(ui, |ui| {
-                        super::cell(ui, "TIME", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "LEVEL", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "POWER", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "STATE", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "RATE", font_medium(11.0), p.text_faint);
-                        super::cell(ui, "SOURCE", font_medium(11.0), p.text_faint);
+                        super::cell(ui, "Time", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Level", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Power", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "State", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Rate", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Source", font_medium(11.5), p.text_faint);
                         ui.end_row();
 
                         for sample in samples.iter().rev().take(14) {

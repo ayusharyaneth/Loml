@@ -49,39 +49,37 @@ pub fn label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32)
 }
 
 pub fn heading(ui: &mut Ui, text: &str, p: &Palette) {
-    label(ui, text, font_semibold(28.0), p.text);
+    label(ui, text, font_semibold(26.0), p.text);
 }
 
+/// Top-level Fluent surface: one flat layer, a hairline stroke, no drop shadow.
 pub fn card_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(RADIUS_LG))
-        .inner_margin(Margin::same(18))
-        .shadow(egui::Shadow {
-            offset: [0, 4],
-            blur: 18,
-            spread: 0,
-            color: alpha(p.shadow, if p.is_dark { 60 } else { 26 }),
-        })
+        .corner_radius(CornerRadius::same(RADIUS_MD))
+        .inner_margin(Margin::same(16))
 }
 
-/// Small uppercase label above a section title.
-pub fn eyebrow(ui: &mut Ui, text: &str, p: &Palette) {
-    label(ui, text.to_uppercase(), font_mono(10.0), p.text_faint);
+/// Quiet inset group used for lists nested inside a card. It never draws a
+/// second border: the contrast step alone separates it from its parent.
+pub fn group_frame(p: &Palette) -> Frame {
+    Frame::new()
+        .fill(p.surface_alt)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(RADIUS_SM))
+        .inner_margin(Margin::symmetric(12, 10))
 }
 
-/// Section header: eyebrow, title and optional description.
+/// Section header: title and optional description.
 pub fn section_header(
     ui: &mut Ui,
-    eyebrow_text: &str,
+    _eyebrow_text: &str,
     title: &str,
     description: &str,
     p: &Palette,
 ) {
-    eyebrow(ui, eyebrow_text, p);
-    ui.add_space(2.0);
-    label(ui, title, font_semibold(22.0), p.text);
+    label(ui, title, font_semibold(20.0), p.text);
     if !description.is_empty() {
         ui.add_space(2.0);
         label(ui, description, font_regular(13.0), p.text_muted);
@@ -90,10 +88,10 @@ pub fn section_header(
 
 /// Thin divider used between rows inside a card.
 pub fn row_divider(ui: &mut Ui, p: &Palette) {
-    ui.add_space(12.0);
+    ui.add_space(10.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, p.divider);
-    ui.add_space(12.0);
+    ui.add_space(10.0);
 }
 
 /// Inline loading indicator with a label.
@@ -106,7 +104,7 @@ pub fn loading_row(ui: &mut Ui, text: &str, p: &Palette) {
 }
 
 pub fn card_title(ui: &mut Ui, title: &str, subtitle: Option<&str>, p: &Palette) {
-    label(ui, title, font_semibold(16.0), p.text);
+    label(ui, title, font_semibold(15.0), p.text);
     if let Some(sub) = subtitle {
         label(ui, sub, font_regular(12.5), p.text_muted);
     }
@@ -114,12 +112,12 @@ pub fn card_title(ui: &mut Ui, title: &str, subtitle: Option<&str>, p: &Palette)
 
 pub fn empty_state(ui: &mut Ui, title: &str, body: &str, p: &Palette) {
     ui.add_space(8.0);
-    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
     ui.painter()
-        .rect_filled(icon_rect, CornerRadius::same(10), p.surface_alt);
-    paint_icon(ui, icon_rect.shrink(9.0), Icon::Info, p.text_faint);
+        .rect_filled(icon_rect, CornerRadius::same(RADIUS_SM), p.surface_alt);
+    paint_icon(ui, icon_rect.shrink(8.0), Icon::Info, p.text_faint);
     ui.add_space(8.0);
-    label(ui, title, font_semibold(15.0), p.text);
+    label(ui, title, font_semibold(14.0), p.text);
     ui.add_space(2.0);
     label(ui, body, font_regular(13.0), p.text_muted);
     ui.add_space(8.0);
@@ -130,9 +128,9 @@ pub fn pill(ui: &mut Ui, text: &str, fill: Color32, text_color: Color32) -> Resp
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), font_medium(11.5), text_color);
-    let size = Vec2::new(galley.size().x + 18.0, 23.0);
+    let size = Vec2::new(galley.size().x + 16.0, 22.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+    ui.painter().rect_filled(rect, CornerRadius::same(11), fill);
     let pos = Pos2::new(
         rect.center().x - galley.size().x / 2.0,
         rect.center().y - galley.size().y / 2.0,
@@ -200,7 +198,9 @@ fn button_colors(
             None,
         ),
         BtnKind::Secondary => (
-            if hovered || pressed {
+            if pressed {
+                p.surface_strong
+            } else if hovered {
                 p.surface_hover
             } else {
                 p.surface_alt
@@ -295,15 +295,15 @@ pub fn button_ex(
     enabled: bool,
     min_width: f32,
 ) -> Response {
-    let font = font_medium(14.0);
+    let font = font_medium(13.5);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
-    let icon_w = if icon.is_some() { 17.0 } else { 0.0 };
-    let gap = if icon.is_some() { 8.0 } else { 0.0 };
-    let pad = 16.0;
+    let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
+    let gap = if icon.is_some() { 7.0 } else { 0.0 };
+    let pad = 14.0;
     let width = (galley.size().x + icon_w + gap + pad * 2.0)
         .max(min_width)
-        .max(44.0);
-    let height = 36.0;
+        .max(40.0);
+    let height = 32.0;
     let sense = if enabled {
         Sense::click()
     } else {
@@ -314,18 +314,25 @@ pub fn button_ex(
     let pressed = enabled && response.is_pointer_button_down_on();
     let (fill, text_color, border) = button_colors(kind, p, hovered, pressed, enabled);
     let painter = ui.painter();
+    let press_nudge = if pressed { 0.5 } else { 0.0 };
+    let body = rect.translate(Vec2::new(0.0, press_nudge));
     if fill != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(10), fill);
+        painter.rect_filled(body, CornerRadius::same(RADIUS_SM), fill);
     }
     if let Some(stroke) = border {
-        painter.rect_stroke(rect, CornerRadius::same(10), stroke, StrokeKind::Inside);
+        painter.rect_stroke(
+            body,
+            CornerRadius::same(RADIUS_SM),
+            stroke,
+            StrokeKind::Inside,
+        );
     }
     let content_w = galley.size().x + icon_w + gap;
     let start_x = rect.center().x - content_w / 2.0;
     if let Some(icon) = icon {
         let icon_rect = Rect::from_center_size(
             Pos2::new(start_x + icon_w / 2.0, rect.center().y),
-            Vec2::splat(16.0),
+            Vec2::splat(15.0),
         );
         paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, text_color);
     }
@@ -337,7 +344,7 @@ pub fn button_ex(
     if enabled && response.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(2.0),
-            CornerRadius::same(12),
+            CornerRadius::same(RADIUS_MD),
             Stroke::new(1.5_f32, p.accent),
             StrokeKind::Outside,
         );
@@ -357,7 +364,7 @@ pub fn icon_button(
     enabled: bool,
     tone: Tone,
 ) -> Response {
-    let size = 30.0;
+    let size = 28.0;
     let sense = if enabled {
         Sense::click()
     } else {
@@ -369,7 +376,8 @@ pub fn icon_button(
     let display_color = if enabled { color } else { alpha(color, 80) };
     if hovered {
         let (bg, _) = tone_colors(tone, p);
-        ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_SM), bg);
     }
     paint_icon_painter(
         ui.painter().with_clip_rect(rect),
@@ -399,12 +407,14 @@ pub fn icon_button(
 // ---------------------------------------------------------------------------
 
 pub fn toggle(ui: &mut Ui, on: &mut bool, p: &Palette) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(42.0, 24.0), Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(40.0, 20.0), Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
     }
-    let t = ui.ctx().animate_bool_with_time(response.id, *on, 0.14);
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id, *on, MOTION_STANDARD);
     let track = if *on {
         if response.hovered() {
             p.accent_hover
@@ -413,27 +423,34 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, p: &Palette) -> Response {
         }
     } else if response.hovered() {
         p.border_strong
-    } else if p.is_dark {
-        p.surface_strong
     } else {
-        p.border_strong
+        p.surface_strong
+    };
+    let stroke = if *on {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0_f32, p.border_strong)
     };
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(12), track);
-    let knob_x = rect.left() + 13.0 + (rect.width() - 26.0) * t;
+        .rect_filled(rect, CornerRadius::same(10), track);
+    if stroke != Stroke::NONE {
+        ui.painter()
+            .rect_stroke(rect, CornerRadius::same(10), stroke, StrokeKind::Inside);
+    }
+    let knob_x = rect.left() + 10.0 + (rect.width() - 20.0) * t;
     let knob_color = if *on {
         p.on_accent
     } else if p.is_dark {
-        p.text
+        p.text_muted
     } else {
-        Color32::WHITE
+        Color32::from_rgb(92, 92, 92)
     };
     ui.painter()
-        .circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, knob_color);
+        .circle_filled(Pos2::new(knob_x, rect.center().y), 6.0, knob_color);
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(2.0),
-            CornerRadius::same(14),
+            CornerRadius::same(12),
             Stroke::new(1.5_f32, alpha(p.accent, 180)),
             StrokeKind::Outside,
         );
@@ -442,7 +459,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, p: &Palette) -> Response {
 }
 
 pub fn check_box(ui: &mut Ui, checked: &mut bool, p: &Palette) -> Response {
-    let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
     if response.clicked() {
         *checked = !*checked;
         response.mark_changed();
@@ -451,7 +468,7 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool, p: &Palette) -> Response {
     if *checked {
         ui.painter().rect_filled(
             rect,
-            CornerRadius::same(6),
+            CornerRadius::same(4),
             if hovered { p.accent_hover } else { p.accent },
         );
         paint_icon_painter(
@@ -466,18 +483,18 @@ pub fn check_box(ui: &mut Ui, checked: &mut bool, p: &Palette) -> Response {
         } else {
             p.surface_alt
         };
-        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(6),
-            Stroke::new(1.2_f32, if hovered { p.accent } else { p.border_strong }),
+            CornerRadius::same(4),
+            Stroke::new(1.0_f32, if hovered { p.accent } else { p.border_strong }),
             StrokeKind::Inside,
         );
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.expand(2.0),
-            CornerRadius::same(8),
+            CornerRadius::same(RADIUS_SM),
             Stroke::new(1.5_f32, alpha(p.accent, 190)),
             StrokeKind::Outside,
         );
@@ -518,8 +535,8 @@ pub fn segmented<T: PartialEq + Copy>(
     Frame::new()
         .fill(p.surface_alt)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(3))
+        .corner_radius(CornerRadius::same(RADIUS_SM))
+        .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -528,21 +545,21 @@ pub fn segmented<T: PartialEq + Copy>(
                     let text_color = if active { p.on_accent } else { p.text_muted };
                     let galley = ui.painter().layout_no_wrap(
                         (*text).to_string(),
-                        font_medium(13.0),
+                        font_medium(12.5),
                         text_color,
                     );
-                    let size = Vec2::new((galley.size().x + 26.0).max(58.0), 28.0);
+                    let size = Vec2::new((galley.size().x + 24.0).max(54.0), 26.0);
                     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                     let hovered = response.hovered();
                     if active {
                         ui.painter().rect_filled(
                             rect,
-                            CornerRadius::same(7),
+                            CornerRadius::same(4),
                             if hovered { p.accent_hover } else { p.accent },
                         );
                     } else if hovered {
                         ui.painter()
-                            .rect_filled(rect, CornerRadius::same(7), p.surface_hover);
+                            .rect_filled(rect, CornerRadius::same(4), p.surface_hover);
                     }
                     let pos = Pos2::new(
                         rect.center().x - galley.size().x / 2.0,
@@ -556,7 +573,7 @@ pub fn segmented<T: PartialEq + Copy>(
                     if response.has_focus() {
                         ui.painter().rect_stroke(
                             rect,
-                            CornerRadius::same(7),
+                            CornerRadius::same(4),
                             Stroke::new(1.5_f32, p.accent),
                             StrokeKind::Inside,
                         );
@@ -586,7 +603,7 @@ pub fn progress_bar(
         width
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
-    let radius = CornerRadius::same((height / 2.0).round().clamp(1.0, 127.0) as u8);
+    let radius = CornerRadius::same((height / 2.0).round().clamp(1.0, 4.0) as u8);
     ui.painter().rect_filled(rect, radius, p.gauge_track);
     let f = fraction.clamp(0.0, 1.0);
     if f > 0.0 {
@@ -670,14 +687,14 @@ pub fn arc_gauge(
         Pos2::new(center.x, center.y - size * 0.145),
         Align2::CENTER_CENTER,
         text.eyebrow,
-        font_medium(11.5),
+        font_medium(12.0),
         p.text_muted,
     );
     painter.text(
         Pos2::new(center.x, center.y + size * 0.005),
         Align2::CENTER_CENTER,
         text.value,
-        font_bold((size * 0.205).clamp(26.0, 46.0)),
+        font_semibold((size * 0.205).clamp(26.0, 44.0)),
         p.text,
     );
     painter.text(
@@ -854,7 +871,7 @@ pub fn battery_chart(
             None => "source unknown",
         };
         let readout = format!(
-            "{}  ·  {:.0}%  ·  {}",
+            "{}, {:.0}%, {}",
             format::timestamp(
                 ts,
                 if range == HistoryRange::Day {
@@ -871,10 +888,10 @@ pub fn battery_chart(
             Pos2::new(plot.left() + 8.0, plot.top() + 6.0),
             galley.size() + Vec2::new(18.0, 10.0),
         );
-        painter.rect_filled(box_rect, CornerRadius::same(8), p.surface);
+        painter.rect_filled(box_rect, CornerRadius::same(RADIUS_SM), p.surface);
         painter.rect_stroke(
             box_rect,
-            CornerRadius::same(8),
+            CornerRadius::same(RADIUS_SM),
             Stroke::new(1.0_f32, p.border_strong),
             StrokeKind::Inside,
         );
@@ -887,14 +904,14 @@ pub fn battery_chart(
 /// Sidebar navigation item. Returns the click response.
 pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette) -> Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
     let hovered = response.hovered();
     let t_hover = ui
         .ctx()
-        .animate_bool_with_time(response.id.with("hover"), hovered, 0.12);
+        .animate_bool_with_time(response.id.with("hover"), hovered, MOTION_FAST);
     let t_sel = ui
         .ctx()
-        .animate_bool_with_time(response.id.with("sel"), selected, 0.16);
+        .animate_bool_with_time(response.id.with("sel"), selected, MOTION_STANDARD);
     let painter = ui.painter();
     if t_hover > 0.0 && !selected {
         painter.rect_filled(
@@ -907,35 +924,46 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
         painter.rect_filled(
             rect,
             CornerRadius::same(RADIUS_SM),
-            alpha(p.accent_soft, (t_sel * 255.0) as u8),
+            alpha(p.surface_alt, (t_sel * 255.0) as u8),
         );
-        let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(3.0, 22.0));
+        if t_hover > 0.0 {
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(RADIUS_SM),
+                alpha(p.surface_hover, (t_sel * t_hover * 255.0) as u8),
+            );
+        }
+        let pill =
+            Rect::from_min_size(rect.left_top() + Vec2::new(4.0, 11.0), Vec2::new(3.0, 16.0));
         painter.rect_filled(
-            bar,
+            pill,
             CornerRadius::same(2),
             alpha(p.accent, (t_sel * 255.0) as u8),
         );
     }
-    let color = if selected {
-        p.accent_text
-    } else if hovered {
+    let color = if selected || hovered {
         p.text
     } else {
         p.text_muted
     };
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 25.0, rect.center().y),
-        Vec2::splat(18.0),
+        Pos2::new(rect.left() + 27.0, rect.center().y),
+        Vec2::splat(17.0),
     );
-    paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, color);
+    paint_icon_painter(
+        painter.with_clip_rect(rect),
+        icon_rect,
+        icon,
+        if selected { p.accent } else { color },
+    );
     painter.text(
         Pos2::new(rect.left() + 46.0, rect.center().y),
         Align2::LEFT_CENTER,
         text,
         if selected {
-            font_medium(14.0)
+            font_medium(13.5)
         } else {
-            font_regular(14.0)
+            font_regular(13.5)
         },
         color,
     );
@@ -1102,7 +1130,7 @@ pub fn kv_row(ui: &mut Ui, key: &str, value: &str, p: &Palette) {
     ui.horizontal(|ui| {
         label(ui, key, font_regular(13.0), p.text_muted);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            label(ui, value, font_mono_medium(12.5), p.text);
+            label(ui, value, font_medium(13.0), p.text);
         });
     });
 }
@@ -1128,8 +1156,8 @@ pub fn mini_stat(
 ) {
     ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
-        label(ui, title, font_medium(11.5), p.text_muted);
+        label(ui, title, font_regular(12.0), p.text_muted);
         ui.add_space(1.0);
-        label(ui, value, font_mono_medium(17.0), value_color);
+        label(ui, value, font_mono_medium(15.5), value_color);
     });
 }

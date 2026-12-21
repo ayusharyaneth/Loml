@@ -136,14 +136,14 @@ impl DeryxenApp {
             let (strip, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), strip_h), Sense::hover());
             let painter = ui.painter().with_clip_rect(strip);
             let strip_fill = if p.is_dark {
-                Color32::from_rgb(10, 17, 27)
+                Color32::from_rgb(26, 26, 26)
             } else {
-                Color32::from_rgb(226, 235, 245)
+                Color32::from_rgb(235, 235, 235)
             };
-            painter.rect_filled(strip, CornerRadius::same(14), strip_fill);
+            painter.rect_filled(strip, CornerRadius::same(RADIUS_MD), strip_fill);
             painter.rect_stroke(
                 strip,
-                CornerRadius::same(14),
+                CornerRadius::same(RADIUS_MD),
                 Stroke::new(1.0_f32, p.border),
                 StrokeKind::Inside,
             );
@@ -158,8 +158,8 @@ impl DeryxenApp {
             painter.text(
                 Pos2::new(strip.left() + 14.0, strip.top() + 11.0),
                 Align2::LEFT_TOP,
-                "Primary screen · bottom of desktop",
-                font_mono(10.0),
+                "Bottom of the primary screen",
+                font_medium(11.5),
                 p.text_faint,
             );
 
@@ -180,14 +180,14 @@ impl DeryxenApp {
                 Vec2::new(bar_w, bar_h),
             );
             painter.rect_filled(
-                bar.translate(Vec2::new(0.0, 3.0)),
-                CornerRadius::same(18),
+                bar.translate(Vec2::new(0.0, 2.0)),
+                CornerRadius::same(14),
                 p.shadow,
             );
-            painter.rect_filled(bar, CornerRadius::same(18), p.dock_bar);
+            painter.rect_filled(bar, CornerRadius::same(12), p.dock_bar);
             painter.rect_stroke(
                 bar,
-                CornerRadius::same(18),
+                CornerRadius::same(12),
                 Stroke::new(1.0_f32, p.border_strong),
                 StrokeKind::Inside,
             );
@@ -204,7 +204,7 @@ impl DeryxenApp {
                 for (i, (name, texture, is_running)) in shown.iter().enumerate() {
                     let x = bar.left() + pad + i as f32 * (tile + gap);
                     let tile_rect = Rect::from_min_size(Pos2::new(x, bar.top() + 8.0), Vec2::splat(tile));
-                    painter.rect_filled(tile_rect, CornerRadius::same(10), p.dock_tile);
+                    painter.rect_filled(tile_rect, CornerRadius::same(RADIUS_MD), p.dock_tile);
                     if let Some(texture) = texture {
                         painter.image(
                             texture.id(),
@@ -222,18 +222,26 @@ impl DeryxenApp {
                             tone,
                         );
                     }
-                    let dot = if *is_running {
-                        p.accent
+                    if *is_running {
+                        // Windows 11 style running pill under the tile.
+                        let pill = Rect::from_center_size(
+                            Pos2::new(tile_rect.center().x, bar.bottom() - 6.5),
+                            Vec2::new(12.0, 3.0),
+                        );
+                        painter.rect_filled(pill, CornerRadius::same(2), p.accent);
                     } else {
-                        alpha(p.accent, 95)
-                    };
-                    painter.circle_filled(Pos2::new(tile_rect.center().x, bar.bottom() - 7.0), 2.4, dot);
+                        painter.circle_filled(
+                            Pos2::new(tile_rect.center().x, bar.bottom() - 6.5),
+                            1.6,
+                            alpha(p.text_muted, 150),
+                        );
+                    }
                 }
             }
             ui.add_space(8.0);
             widgets::label(
                 ui,
-                "Click a dock icon to open or focus its app. Right-click for close, pin and unpin. The dot marks a running app.",
+                "Click a dock icon to open or focus its app. Right-click for close, pin and unpin. The bar under an icon marks a running app.",
                 font_regular(12.0),
                 p.text_muted,
             );
@@ -341,7 +349,7 @@ impl DeryxenApp {
                         Frame::new()
                             .fill(p.surface_alt)
                             .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(11))
+                            .corner_radius(CornerRadius::same(RADIUS_SM))
                             .inner_margin(Margin::symmetric(10, 7))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -459,7 +467,7 @@ impl DeryxenApp {
                             Frame::new()
                                 .fill(p.surface_alt)
                                 .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(CornerRadius::same(11))
+                                .corner_radius(CornerRadius::same(RADIUS_SM))
                                 .inner_margin(Margin::symmetric(9, 6))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -476,7 +484,7 @@ impl DeryxenApp {
                                                 widgets::label(ui, shorten(&app.display_name, 20), font_medium(12.5), p.text);
                                                 widgets::label(
                                                     ui,
-                                                    format!("{} · {} window{}", shorten(&app.process_name, 16), app.window_count(), if app.window_count() == 1 { "" } else { "s" }),
+                                                    format!("{} ({} window{})", shorten(&app.process_name, 16), app.window_count(), if app.window_count() == 1 { "" } else { "s" }),
                                                     font_regular(10.5),
                                                     p.text_faint,
                                                 );
