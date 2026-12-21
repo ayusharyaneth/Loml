@@ -133,6 +133,31 @@ impl SettingsSection {
         (SettingsSection::Data, "Data"),
         (SettingsSection::About, "About"),
     ];
+
+    pub fn title(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(s, _)| *s == self)
+            .map(|(_, label)| *label)
+            .unwrap_or("Settings")
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "How Deryxen looks on this PC.",
+            SettingsSection::Startup => "How Deryxen starts and behaves when you close its window.",
+            SettingsSection::Hotkey => {
+                "Start Optimize Memory from any app, even when Deryxen is hidden."
+            }
+            SettingsSection::Battery => {
+                "Live status refresh, history recording and low battery alerts."
+            }
+            SettingsSection::Data => "Everything stays on this PC. Deryxen sends no telemetry.",
+            SettingsSection::About => {
+                "Application information, project links and software updates."
+            }
+        }
+    }
 }
 
 /// State of the software update panel in Settings -> About.
@@ -243,6 +268,7 @@ pub struct DeryxenApp {
     pub(crate) hotkey_capture_hint: Option<String>,
     pub(crate) settings_jump: Option<SettingsSection>,
     pub(crate) settings_section: SettingsSection,
+    pub(crate) settings_section_started: Instant,
     pub(crate) notice: Option<OptimizeNotice>,
     pub(crate) update_phase: UpdatePhase,
     /// Release found by the last successful check.
@@ -340,6 +366,7 @@ impl DeryxenApp {
             hotkey_capture_hint: None,
             settings_jump: None,
             settings_section: SettingsSection::Appearance,
+            settings_section_started: Instant::now(),
             notice: None,
             update_phase: UpdatePhase::Idle,
             update_release: None,
@@ -1268,8 +1295,17 @@ impl DeryxenApp {
                                 Frame::new()
                                     .fill(p.surface)
                                     .stroke(Stroke::new(1.0_f32, p.border_strong))
-                                    .corner_radius(CornerRadius::same(12))
+                                    .corner_radius(CornerRadius::same(theme::RADIUS_MD))
                                     .inner_margin(Margin::symmetric(14, 11))
+                                    .shadow(egui::Shadow {
+                                        offset: [0, 4],
+                                        blur: 18,
+                                        spread: 0,
+                                        color: theme::alpha(
+                                            p.shadow,
+                                            if p.is_dark { 60 } else { 26 },
+                                        ),
+                                    })
                                     .show(ui, |ui| {
                                         ui.set_max_width(340.0);
                                         ui.horizontal(|ui| {
@@ -1362,8 +1398,14 @@ impl DeryxenApp {
                 Frame::new()
                     .fill(p.surface)
                     .stroke(Stroke::new(1.0_f32, p.border_strong))
-                    .corner_radius(CornerRadius::same(16))
+                    .corner_radius(CornerRadius::same(theme::RADIUS_LG))
                     .inner_margin(Margin::same(22))
+                    .shadow(egui::Shadow {
+                        offset: [0, 8],
+                        blur: 28,
+                        spread: 0,
+                        color: theme::alpha(p.shadow, if p.is_dark { 90 } else { 40 }),
+                    })
                     .show(ui, |ui| {
                         ui.set_width(360.0);
                         action = crate::dock_window::pin_popup_body(ui, &p, &popup);

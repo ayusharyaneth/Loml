@@ -85,7 +85,7 @@ impl DeryxenApp {
                 self.request_clean("Memory Cleaner");
             }
         });
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         if !self.elevated {
             if admin_banner(ui, &p) {
@@ -164,7 +164,7 @@ impl DeryxenApp {
                     widgets::kv_row(ui, "Processes", &format!("{}", mem.process_count), &p);
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // Last optimization report.
                 widgets::card_frame(&p).show(ui, |ui| {
@@ -325,7 +325,7 @@ impl DeryxenApp {
                     );
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // Automation.
                 widgets::card_frame(&p).show(ui, |ui| {
@@ -412,7 +412,7 @@ impl DeryxenApp {
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // Exclusions.
                 widgets::card_frame(&p).show(ui, |ui| {

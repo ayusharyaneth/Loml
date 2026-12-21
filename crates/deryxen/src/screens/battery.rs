@@ -51,7 +51,7 @@ impl DeryxenApp {
                 }
             },
         );
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         // ------------------------------------------------------------
         // Live status
@@ -229,7 +229,7 @@ impl DeryxenApp {
             });
         }
 
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         // ------------------------------------------------------------
         // Recorded history

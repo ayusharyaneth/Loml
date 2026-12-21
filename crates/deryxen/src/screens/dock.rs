@@ -68,7 +68,7 @@ impl DeryxenApp {
                 widgets::status_pill(ui, "Dock off", Tone::Neutral, &p);
             }
         });
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         if !supported {
             Frame::new()
@@ -239,7 +239,7 @@ impl DeryxenApp {
             );
         });
 
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         // ------------------------------------------------------------
         // Behaviour
@@ -300,7 +300,7 @@ impl DeryxenApp {
             }
         });
 
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         // ------------------------------------------------------------
         // Pinned apps + running apps
