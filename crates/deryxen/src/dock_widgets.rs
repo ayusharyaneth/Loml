@@ -62,18 +62,33 @@ pub struct BatteryDockText {
     pub time: Option<String>,
 }
 
+pub fn effective_battery_parts(dock: &DockSettings) -> (bool, bool, bool, bool) {
+    use deryxen_core::settings::BatteryIndicatorStyle;
+    match dock.battery_style {
+        BatteryIndicatorStyle::Standard => (
+            dock.battery_show_icon,
+            dock.battery_show_percent,
+            dock.battery_show_status,
+            dock.battery_show_time,
+        ),
+        BatteryIndicatorStyle::CompactPercent => (false, true, false, false),
+        BatteryIndicatorStyle::PercentOnly => (false, true, false, false),
+        BatteryIndicatorStyle::IconOnly => (true, false, false, false),
+        BatteryIndicatorStyle::IconAndPercent => (true, true, false, false),
+    }
+}
+
 pub fn battery_dock_text(bat: &BatterySnapshot, dock: &DockSettings) -> BatteryDockText {
     if !bat.present {
         return BatteryDockText::default();
     }
-    let percent = dock.battery_show_percent.then(|| match bat.percent {
+    let (_, show_percent, show_status, show_time) = effective_battery_parts(dock);
+    let percent = show_percent.then(|| match bat.percent {
         Some(p) => format!("{p}%"),
         None => "--".to_string(),
     });
-    let status = dock
-        .battery_show_status
-        .then(|| battery_status_text(bat).to_string());
-    let time = if dock.battery_show_time {
+    let status = show_status.then(|| battery_status_text(bat).to_string());
+    let time = if show_time {
         battery_time_text(bat)
     } else {
         None
@@ -97,23 +112,24 @@ pub fn battery_indicator_width(
     }
     let parts = battery_dock_text(bat, dock);
     let mut w = 12.0;
-    if dock.battery_show_icon {
+    let (show_icon, _, _, _) = effective_battery_parts(dock);
+    if show_icon {
         w += icon_d;
     }
     if let Some(pct) = &parts.percent {
-        if dock.battery_show_icon {
+        if show_icon {
             w += 4.0;
         }
         w += text_width(ctx, pct, &font_semibold(12.0));
     }
     if let Some(status) = &parts.status {
-        if parts.percent.is_some() || dock.battery_show_icon {
+        if parts.percent.is_some() || show_icon {
             w += 5.0;
         }
         w += text_width(ctx, status, &font_regular(11.0));
     }
     if let Some(time) = &parts.time {
-        if parts.percent.is_some() || parts.status.is_some() || dock.battery_show_icon {
+        if parts.percent.is_some() || parts.status.is_some() || show_icon {
             w += 5.0;
         }
         w += text_width(ctx, time, &font_regular(11.0));
@@ -196,6 +212,21 @@ pub fn paint_battery_indicator(
     hovered: bool,
 ) {
     let parts = battery_dock_text(bat, dock);
+    // Battery style can override which pieces are drawn.
+    let (show_icon, _, _, _) = match dock.battery_style {
+        deryxen_core::settings::BatteryIndicatorStyle::Standard => (
+            dock.battery_show_icon,
+            dock.battery_show_percent,
+            dock.battery_show_status,
+            dock.battery_show_time,
+        ),
+        deryxen_core::settings::BatteryIndicatorStyle::CompactPercent => {
+            (false, true, false, false)
+        }
+        deryxen_core::settings::BatteryIndicatorStyle::PercentOnly => (false, true, false, false),
+        deryxen_core::settings::BatteryIndicatorStyle::IconOnly => (true, false, false, false),
+        deryxen_core::settings::BatteryIndicatorStyle::IconAndPercent => (true, true, false, false),
+    };
     let radius = CornerRadius::same(8);
     if hovered {
         painter.rect_filled(rect, radius, p.dock_tile_hover);
@@ -203,7 +234,7 @@ pub fn paint_battery_indicator(
     let color = battery_color(bat, p);
     let icon_d = (rect.height() * 0.62).clamp(16.0, 26.0);
     let mut x = rect.left() + 6.0;
-    if dock.battery_show_icon {
+    if show_icon {
         let glyph = Rect::from_center_size(
             Pos2::new(x + icon_d / 2.0, rect.center().y),
             Vec2::splat(icon_d),
@@ -225,7 +256,7 @@ pub fn paint_battery_indicator(
         x += text_width(painter.ctx(), pct, &font_semibold(12.0));
     }
     if let Some(status) = &parts.status {
-        if parts.percent.is_some() || dock.battery_show_icon {
+        if parts.percent.is_some() || show_icon {
             x += 5.0;
         }
         painter.text(
@@ -242,7 +273,7 @@ pub fn paint_battery_indicator(
         x += text_width(painter.ctx(), status, &font_regular(11.0));
     }
     if let Some(time) = &parts.time {
-        if parts.percent.is_some() || parts.status.is_some() || dock.battery_show_icon {
+        if parts.percent.is_some() || parts.status.is_some() || show_icon {
             x += 5.0;
         }
         painter.text(

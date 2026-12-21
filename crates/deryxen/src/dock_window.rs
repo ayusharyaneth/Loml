@@ -528,7 +528,11 @@ impl DeryxenApp {
             })
             .collect();
         let has_wireless = slots.contains(&DockComponent::Wireless);
-        let component_gap = dock_widgets::COMPONENT_GAP;
+        let component_gap = if dock_cfg.spacing > 0 {
+            dock_cfg.spacing as f32
+        } else {
+            dock_widgets::COMPONENT_GAP
+        };
         let gaps_for = |count: usize| -> f32 {
             if count > 1 {
                 component_gap * (count.saturating_sub(1)) as f32
@@ -540,7 +544,7 @@ impl DeryxenApp {
             match component {
                 DockComponent::Wireless => 0.0,
                 DockComponent::Network => network_w,
-                DockComponent::Tray => tray_d,
+                DockComponent::Tray => tray_d * 2.0 + 6.0,
                 DockComponent::Memory => mem_d,
                 DockComponent::Battery => battery_w,
                 DockComponent::Clock => clock_w,
@@ -666,6 +670,8 @@ impl DeryxenApp {
         }
 
         let modal = self.pin_popup.clone();
+        let menu_open = self.dock_app_menu_open;
+        let mut app_menu_action: Option<&'static str> = None;
         let mut chosen: Option<DockChoice> = None;
         let mut popup_action: Option<PinAction> = None;
         let items_for_render = items.clone();
@@ -676,6 +682,7 @@ impl DeryxenApp {
         };
         let mut clicked_wireless: Option<String> = None;
         let mut clicked_tray = false;
+        let mut clicked_app_tray = false;
         let mut clicked_clean = false;
         let mut clicked_battery = false;
 
@@ -841,12 +848,28 @@ impl DeryxenApp {
                                     let pointer = ui.ctx().input(|i| i.pointer.latest_pos());
                                     let card_hovered = hover_next.is_some()
                                         && pointer.is_some_and(|pos| card_rect.contains(pos));
+                                    // Keep the hover card stable while the pointer travels
+                                    // between the indicator and its popup: any position
+                                    // inside the wireless cluster or the (expanded) card
+                                    // keeps the current device instead of dropping it.
+                                    let in_zone = pointer.is_some_and(|pos| {
+                                        Rect::from_min_max(
+                                            Pos2::new(slot_start, bar_rect.top()),
+                                            Pos2::new(
+                                                slot_start + fit.total_width.max(1.0),
+                                                bar_rect.bottom(),
+                                            ),
+                                        )
+                                        .expand(10.0)
+                                        .contains(pos)
+                                            || card_rect.expand(14.0).contains(pos)
+                                    });
                                     let keep = hover_next
                                         .clone()
                                         .filter(|id| dock_devs.iter().any(|d| &d.id == id));
                                     hover_next = match hovered_idx {
                                         Some(i) => Some(dock_devs[i].id.clone()),
-                                        None if card_hovered => keep,
+                                        None if card_hovered || in_zone => keep,
                                         None => None,
                                     };
                                     if let Some(id) = &hover_next {
@@ -897,20 +920,48 @@ impl DeryxenApp {
                                     ));
                                 }
                                 DockComponent::Tray => {
-                                    let r = Rect::from_center_size(
-                                        Pos2::new(x + w / 2.0, bar_rect.center().y),
+                                    // Two buttons: the real Windows notification area,
+                                    // then Deryxen's own tray menu.
+                                    let r1 = Rect::from_center_size(
+                                        Pos2::new(x + tray_d / 2.0, bar_rect.center().y),
                                         Vec2::splat(tray_d),
                                     );
-                                    let resp = ui
-                                        .interact(r, ui.id().with("dock_tray"), Sense::click())
+                                    let resp1 = ui
+                                        .interact(r1, ui.id().with("dock_tray"), Sense::click())
                                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    dock_widgets::paint_tray_button(painter, r, &p, resp.hovered());
-                                    if resp.clicked() {
+                                    dock_widgets::paint_tray_button(
+                                        painter,
+                                        r1,
+                                        &p,
+                                        resp1.hovered(),
+                                    );
+                                    if resp1.clicked() {
                                         clicked_tray = true;
                                     }
-                                    let _ = resp.on_hover_text(
+                                    let _ = resp1.on_hover_text(
                                         "Notification area\nOpen Windows hidden tray icons",
                                     );
+                                    let r2 = Rect::from_center_size(
+                                        Pos2::new(
+                                            x + tray_d + 6.0 + tray_d / 2.0,
+                                            bar_rect.center().y,
+                                        ),
+                                        Vec2::splat(tray_d),
+                                    );
+                                    let resp2 = ui
+                                        .interact(r2, ui.id().with("dock_app_tray"), Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    dock_widgets::paint_tray_button(
+                                        painter,
+                                        r2,
+                                        &p,
+                                        resp2.hovered(),
+                                    );
+                                    if resp2.clicked() {
+                                        clicked_app_tray = true;
+                                    }
+                                    let _ =
+                                        resp2.on_hover_text("Deryxen\nOpen Deryxen tray actions");
                                 }
                                 DockComponent::Memory => {
                                     let mem_rect = Rect::from_center_size(
@@ -1197,6 +1248,31 @@ impl DeryxenApp {
 
                     paint_side_cluster(ui, &bar_painter);
                 });
+            if menu_open {
+                egui::Window::new("deryxen_tray_menu")
+                    .title_bar(false)
+                    .resizable(false)
+                    .collapsible(false)
+                    .fixed_pos(Pos2::new(win_x + bar_w - 230.0, top_extra + bar_h + 4.0))
+                    .show(vctx, |ui| {
+                        ui.set_min_width(200.0);
+                        if ui.button("Open Deryxen").clicked() {
+                            app_menu_action = Some("open");
+                        }
+                        if ui.button("Optimize Memory").clicked() {
+                            app_menu_action = Some("optimize");
+                        }
+                        if ui.button("Settings").clicked() {
+                            app_menu_action = Some("settings");
+                        }
+                        if ui.button("Check for Updates").clicked() {
+                            app_menu_action = Some("updates");
+                        }
+                        if ui.button("Exit Deryxen").clicked() {
+                            app_menu_action = Some("exit");
+                        }
+                    });
+            }
         });
 
         let hover_changed = self.wireless_hover != hover_next;
@@ -1217,6 +1293,37 @@ impl DeryxenApp {
                 "Windows did not open the notification area. Use the taskbar arrow.",
                 crate::widgets::Tone::Warning,
             );
+        }
+        if clicked_app_tray {
+            self.dock_app_menu_open = !self.dock_app_menu_open;
+        }
+        match app_menu_action {
+            Some("open") => {
+                self.dock_app_menu_open = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            Some("optimize") => {
+                self.dock_app_menu_open = false;
+                self.request_clean("Dock");
+            }
+            Some("settings") => {
+                self.dock_app_menu_open = false;
+                self.screen = crate::app::Screen::Settings;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            Some("updates") => {
+                self.dock_app_menu_open = false;
+                self.request_update_check(ctx);
+            }
+            Some("exit") => {
+                self.quit_requested = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            _ => {}
         }
         if clicked_clean {
             self.request_clean("Dock");
