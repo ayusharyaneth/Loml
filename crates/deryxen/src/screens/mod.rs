@@ -3,6 +3,7 @@
 mod battery;
 mod dashboard;
 mod dock;
+mod drive_cleaner;
 mod memory;
 mod settings;
 

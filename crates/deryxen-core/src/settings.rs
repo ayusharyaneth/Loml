@@ -237,6 +237,28 @@ impl Default for BatterySettings {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct DriveCleanerSettings {
+    pub notifications: bool,
+    pub low_disk_alerts: bool,
+    pub threshold_gb: u32,
+    pub check_interval_minutes: u32,
+    pub weekly_cache_checks: bool,
+}
+
+impl Default for DriveCleanerSettings {
+    fn default() -> Self {
+        Self {
+            notifications: true,
+            low_disk_alerts: true,
+            threshold_gb: 10,
+            check_interval_minutes: 60,
+            weekly_cache_checks: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UpdateSettings {
     /// Check GitHub Releases at startup and about once a day.
     pub auto_check: bool,
@@ -267,6 +289,7 @@ pub struct Settings {
     pub dock: DockSettings,
     pub battery: BatterySettings,
     pub updates: UpdateSettings,
+    pub drive_cleaner: DriveCleanerSettings,
 }
 
 impl Default for Settings {
@@ -283,6 +306,7 @@ impl Default for Settings {
             dock: DockSettings::default(),
             battery: BatterySettings::default(),
             updates: UpdateSettings::default(),
+            drive_cleaner: DriveCleanerSettings::default(),
         }
     }
 }
@@ -335,6 +359,9 @@ impl Settings {
         self.battery.sample_seconds = self.battery.sample_seconds.clamp(15, 3600);
         self.battery.retention_days = self.battery.retention_days.clamp(1, 3650);
         self.battery.low_battery_percent = self.battery.low_battery_percent.clamp(5, 50);
+        self.drive_cleaner.threshold_gb = self.drive_cleaner.threshold_gb.clamp(1, 500);
+        self.drive_cleaner.check_interval_minutes =
+            self.drive_cleaner.check_interval_minutes.clamp(5, 1440);
         if matches!(self.updates.last_checked, Some(ts) if ts <= 0) {
             self.updates.last_checked = None;
         }

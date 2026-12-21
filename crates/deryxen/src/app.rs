@@ -12,6 +12,7 @@ use deryxen_core::battery::{
 };
 use deryxen_core::battery_win::{read_battery_snapshot, BatteryDetails};
 use deryxen_core::dock::{self, RunningApp};
+use deryxen_core::drive_cleaner::{CleanResult, ScanResult, SpaceNode};
 use deryxen_core::format;
 use deryxen_core::history::{CleanEventRow, HistoryStore};
 use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
@@ -24,6 +25,7 @@ use eframe::egui::{
 };
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +40,7 @@ pub enum Screen {
     Dock,
     Memory,
     Battery,
+    DriveCleaner,
     Settings,
 }
 
@@ -48,6 +51,7 @@ impl Screen {
             Screen::Dock => "Dock",
             Screen::Memory => "Memory Cleaner",
             Screen::Battery => "Battery Monitor",
+            Screen::DriveCleaner => "Drive Cleaner",
             Screen::Settings => "Settings",
         }
     }
@@ -58,6 +62,7 @@ impl Screen {
             Screen::Dock => "Dock",
             Screen::Memory => "Memory Cleaner",
             Screen::Battery => "Battery Monitor",
+            Screen::DriveCleaner => "Drive Cleaner",
             Screen::Settings => "Settings",
         }
     }
@@ -68,6 +73,7 @@ impl Screen {
             Screen::Dock => Icon::Dock,
             Screen::Memory => Icon::Memory,
             Screen::Battery => Icon::Battery,
+            Screen::DriveCleaner => Icon::Folder,
             Screen::Settings => Icon::Settings,
         }
     }
@@ -78,6 +84,7 @@ impl Screen {
             Screen::Dock => "Pin your apps and keep the ones you use within reach.",
             Screen::Memory => "Release cached and unused pages with native Windows APIs.",
             Screen::Battery => "Live battery status, health details and recorded history.",
+            Screen::DriveCleaner => "Scan and clean disk space safely.",
             Screen::Settings => "Appearance, startup, battery, data and updates.",
         }
     }
@@ -258,6 +265,18 @@ pub struct DeryxenApp {
     /// Last automatic check attempt in this session, to avoid request loops after failures.
     pub(crate) update_last_auto_attempt: Option<Instant>,
     pub(crate) quit_requested: bool,
+    // Drive Cleaner state
+    pub(crate) drive_scan: Option<ScanResult>,
+    pub(crate) drive_scanning: bool,
+    pub(crate) drive_scan_rx: Option<Receiver<ScanResult>>,
+    pub(crate) drive_scan_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) drive_cleaning: bool,
+    pub(crate) drive_clean_rx: Option<Receiver<CleanResult>>,
+    pub(crate) drive_clean_result: Option<CleanResult>,
+    pub(crate) drive_to_recycle: bool,
+    pub(crate) drive_space_node: Option<SpaceNode>,
+    pub(crate) drive_space_scanning: bool,
+    pub(crate) drive_space_rx: Option<Receiver<SpaceNode>>,
     pub(crate) icons: HashMap<String, Option<TextureHandle>>,
     pub(crate) started: Instant,
 
@@ -355,6 +374,17 @@ impl DeryxenApp {
             update_last_auto_attempt: None,
             quit_requested: false,
             icons: HashMap::new(),
+            drive_scan: None,
+            drive_scanning: false,
+            drive_scan_rx: None,
+            drive_scan_cancel: None,
+            drive_cleaning: false,
+            drive_clean_rx: None,
+            drive_clean_result: None,
+            drive_to_recycle: false,
+            drive_space_node: None,
+            drive_space_scanning: false,
+            drive_space_rx: None,
             started: Instant::now(),
             #[cfg(windows)]
             tray: None,
@@ -1080,6 +1110,7 @@ impl DeryxenApp {
                             Screen::Dock => self.dock_screen_ui(ui),
                             Screen::Memory => self.memory_screen_ui(ui),
                             Screen::Battery => self.battery_screen_ui(ui),
+                            Screen::DriveCleaner => self.drive_cleaner_screen_ui(ui),
                             Screen::Settings => self.settings_screen_ui(ui),
                         }
                         ui.add_space(18.0);
@@ -1113,7 +1144,10 @@ impl DeryxenApp {
         let mut navigate_to: Option<Screen> = None;
         let groups: [(&str, &[Screen]); 3] = [
             ("WORKSPACE", &[Screen::Dashboard, Screen::Dock]),
-            ("MONITOR", &[Screen::Memory, Screen::Battery]),
+            (
+                "MONITOR",
+                &[Screen::Memory, Screen::Battery, Screen::DriveCleaner],
+            ),
             ("SYSTEM", &[Screen::Settings]),
         ];
         for (label, screens) in groups {
