@@ -293,6 +293,8 @@ pub struct DeryxenApp {
     pub(crate) wireless_sessions: HashMap<String, Vec<ChargingSession>>,
     /// Device id whose dock hover card is open (kept across frames).
     pub(crate) wireless_hover: Option<String>,
+    /// True while the in-dock Deryxen tray menu is open.
+    pub(crate) dock_app_menu_open: bool,
     pub(crate) wireless_notice: Option<WirelessNotice>,
     pub(crate) wireless_edit_id: Option<String>,
     pub(crate) wireless_edit_name: String,
@@ -439,6 +441,7 @@ impl DeryxenApp {
             wireless_history: HashMap::new(),
             wireless_sessions: HashMap::new(),
             wireless_hover: None,
+            dock_app_menu_open: false,
             wireless_notice: None,
             wireless_edit_id: None,
             wireless_edit_name: String::new(),

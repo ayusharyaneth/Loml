@@ -302,6 +302,18 @@ pub fn default_dock_components() -> Vec<DockComponent> {
     DockComponent::ALL.to_vec()
 }
 
+/// Visual style of the dock's laptop battery indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryIndicatorStyle {
+    #[default]
+    Standard,
+    CompactPercent,
+    PercentOnly,
+    IconOnly,
+    IconAndPercent,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockSettings {
@@ -328,6 +340,10 @@ pub struct DockSettings {
     pub battery_show_status: bool,
     pub battery_show_time: bool,
     pub battery_show_icon: bool,
+    /// Visual style of the battery indicator.
+    pub battery_style: BatteryIndicatorStyle,
+    /// Gap between dock components in logical pixels (4 to 24).
+    pub spacing: u32,
     /// Show the button that opens the Windows notification area.
     pub show_tray_button: bool,
     /// Left-to-right order of dock components on the right side of the bar.
@@ -354,6 +370,8 @@ impl Default for DockSettings {
             battery_show_status: true,
             battery_show_time: false,
             battery_show_icon: true,
+            battery_style: BatteryIndicatorStyle::Standard,
+            spacing: 10,
             show_tray_button: true,
             component_order: default_dock_components(),
             pinned: default_pinned(),
@@ -395,6 +413,8 @@ impl DockSettings {
         self.battery_show_status = defaults.battery_show_status;
         self.battery_show_time = defaults.battery_show_time;
         self.battery_show_icon = defaults.battery_show_icon;
+        self.battery_style = defaults.battery_style;
+        self.spacing = defaults.spacing;
         self.show_tray_button = defaults.show_tray_button;
         self.component_order = defaults.component_order;
     }

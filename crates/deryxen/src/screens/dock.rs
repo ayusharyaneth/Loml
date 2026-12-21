@@ -9,7 +9,7 @@ use crate::widgets::{self, BtnKind, Icon, Tone};
 use deryxen_core::clock::{DateFormat, TimeFormat};
 use deryxen_core::dock;
 use deryxen_core::settings::{
-    expand_env_vars, DockComponent, NetworkSettings, SpeedLayout, SpeedUnit,
+    expand_env_vars, BatteryIndicatorStyle, DockComponent, NetworkSettings, SpeedLayout, SpeedUnit,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, Sense, Stroke,
@@ -280,7 +280,11 @@ impl DeryxenApp {
                     DockComponent::Clock => clock_w > 0.0,
                 })
                 .collect();
-            let component_gap = dock_widgets::COMPONENT_GAP;
+            let component_gap = if self.settings.dock.spacing > 0 {
+                self.settings.dock.spacing as f32
+            } else {
+                dock_widgets::COMPONENT_GAP
+            };
             let gaps_for = |count: usize| -> f32 {
                 if count > 1 {
                     component_gap * (count.saturating_sub(1)) as f32
@@ -933,6 +937,37 @@ impl DeryxenApp {
                 &mut self.settings.dock.battery_show_time,
                 &p,
             );
+            ui.add_space(6.0);
+            widgets::label(ui, "Battery indicator style", font_medium(13.0), p.text);
+            ui.add_space(2.0);
+            let mut style = self.settings.dock.battery_style;
+            let style_changed = widgets::segmented(
+                ui,
+                &[
+                    (BatteryIndicatorStyle::Standard, "Standard"),
+                    (BatteryIndicatorStyle::CompactPercent, "Compact"),
+                    (BatteryIndicatorStyle::PercentOnly, "Percent only"),
+                    (BatteryIndicatorStyle::IconOnly, "Icon only"),
+                    (BatteryIndicatorStyle::IconAndPercent, "Icon + %"),
+                ],
+                &mut style,
+                &p,
+            );
+            if style_changed {
+                self.settings.dock.battery_style = style;
+                changed = true;
+            }
+            ui.add_space(6.0);
+            widgets::label(ui, "Component spacing", font_medium(13.0), p.text);
+            ui.add_space(2.0);
+            let mut spacing = self.settings.dock.spacing as i32;
+            let spacing_slider = ui.add(
+                egui::Slider::new(&mut spacing, 4..=24).suffix(" px"),
+            );
+            if spacing_slider.changed() {
+                self.settings.dock.spacing = spacing as u32;
+                changed = true;
+            }
             if !self.battery.present {
                 ui.add_space(4.0);
                 widgets::label(

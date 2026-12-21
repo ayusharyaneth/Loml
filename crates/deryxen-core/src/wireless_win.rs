@@ -1520,13 +1520,8 @@ fn poll_bluetooth() -> Vec<(String, WirelessDevice)> {
             if !instance.contains("\\DEV_") {
                 continue;
             }
-            let Some((ty, bytes)) = get_prop_bytes(di, &info, &bt_battery) else {
-                continue;
-            };
-            if ty != DEVPROP_TYPE_BYTE || bytes.is_empty() {
-                continue;
-            }
-            let percent = bytes[0].min(100);
+            // Only trust an explicit connected property. Missing values mean we
+            // do not know the state, so report the device as not connected.
             let connected = match get_prop_bytes(di, &info, &is_connected) {
                 Some((t, b)) if t == DEVPROP_TYPE_BOOLEAN && !b.is_empty() => b[0] != 0,
                 _ => false,
@@ -1538,6 +1533,12 @@ fn poll_bluetooth() -> Vec<(String, WirelessDevice)> {
             if name.is_empty() {
                 continue;
             }
+            // Battery level is optional: devices without a battery property are
+            // still reported with an unavailable reading.
+            let battery_percent = match get_prop_bytes(di, &info, &bt_battery) {
+                Some((t, b)) if t == DEVPROP_TYPE_BYTE && !b.is_empty() => Some(b[0].min(100)),
+                _ => None,
+            };
             let container = prop_guid(di, &info, &DEVPKEY_Device_ContainerId).unwrap_or_default();
             let cod = match get_prop_bytes(di, &info, &class_of_device) {
                 Some((t, b)) if t == DEVPROP_TYPE_UINT32 && b.len() >= 4 => {
@@ -1549,6 +1550,11 @@ fn poll_bluetooth() -> Vec<(String, WirelessDevice)> {
             if kind == WirelessKind::Other {
                 kind = guess_kind(&name);
             }
+            // Keep only devices that are likely battery-reporting peripherals.
+            // Unknown kinds without a battery reading are skipped to avoid noise.
+            if kind == WirelessKind::Other && battery_percent.is_none() {
+                continue;
+            }
             let device = WirelessDevice {
                 id: if container.is_empty() {
                     format!("bt:{}", slug(&instance))
@@ -1558,9 +1564,9 @@ fn poll_bluetooth() -> Vec<(String, WirelessDevice)> {
                 name,
                 manufacturer: brand_from_name(&friendly).map(str::to_string),
                 kind,
-                percent: Some(percent),
+                percent: battery_percent,
                 charging: false,
-                full: percent >= 100,
+                full: battery_percent.map(|p| p >= 100).unwrap_or(false),
                 connection: ConnectionType::Bluetooth,
                 connected,
                 sleeping: false,
@@ -1578,7 +1584,9 @@ fn poll_bluetooth() -> Vec<(String, WirelessDevice)> {
                 .iter_mut()
                 .find(|(c, d)| !c.is_empty() && *c == container || d.id == device.id)
             {
-                if !existing.1.connected && device.connected {
+                let replace = (!existing.1.connected && device.connected)
+                    || (existing.1.percent.is_none() && device.percent.is_some());
+                if replace {
                     existing.1 = device;
                 }
             } else {
