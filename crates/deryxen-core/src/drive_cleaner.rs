@@ -161,7 +161,7 @@ pub fn validate_target(path: &Path) -> Result<(), String> {
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
             return Err("junctions and reparse points are not allowed".to_string());
         }
     }
@@ -264,7 +264,7 @@ fn walk_files_inner(root: &Path, depth: usize, options: &ScanOptions, out: &mut 
             {
                 use std::os::windows::fs::MetadataExt;
                 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
                     continue;
                 }
             }
