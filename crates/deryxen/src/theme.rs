@@ -20,6 +20,11 @@ pub const FAMILY_BOLD: &str = "barlow-bold";
 pub const FAMILY_MONO: &str = "jbmono";
 pub const FAMILY_MONO_MEDIUM: &str = "jbmono-medium";
 
+/// Shared corner radii (px).
+pub const RADIUS_SM: u8 = 10;
+pub const RADIUS_MD: u8 = 12;
+pub const RADIUS_LG: u8 = 16;
+
 #[derive(Clone, Debug)]
 pub struct Palette {
     pub is_dark: bool,
@@ -255,12 +260,13 @@ pub fn font_mono_medium(size: f32) -> egui::FontId {
 pub fn apply_style(ctx: &egui::Context, p: &Palette) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.button_padding = egui::vec2(14.0, 8.0);
     style.spacing.menu_margin = egui::Margin::same(8);
     style.spacing.window_margin = egui::Margin::same(0);
     style.spacing.indent = 16.0;
     style.spacing.slider_width = 160.0;
-    style.animation_time = 0.12;
+    style.spacing.combo_width = 160.0;
+    style.animation_time = 0.14;
 
     let mut v = if p.is_dark {
         egui::Visuals::dark()
@@ -300,6 +306,8 @@ pub fn apply_style(ctx: &egui::Context, p: &Palette) {
     v.widgets.open.weak_bg_fill = p.surface_hover;
     v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, p.border_strong);
     v.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, p.text);
+    v.window_corner_radius = egui::CornerRadius::same(RADIUS_LG);
+    v.menu_corner_radius = egui::CornerRadius::same(RADIUS_MD);
     style.visuals = v;
     ctx.set_style(style);
 }

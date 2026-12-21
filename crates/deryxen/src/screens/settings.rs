@@ -64,18 +64,10 @@ fn value_text(ui: &mut Ui, text: String, p: &Palette) {
 }
 
 /// A card with a section title and body. Returns the card rectangle.
-fn card(
-    ui: &mut Ui,
-    title: &str,
-    subtitle: &str,
-    p: &Palette,
-    body: impl FnOnce(&mut Ui),
-) -> egui::Rect {
+fn card(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) -> egui::Rect {
     widgets::card_frame(p)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, title, Some(subtitle), p);
-            ui.add_space(14.0);
             body(ui);
         })
         .response
@@ -527,6 +519,9 @@ impl DeryxenApp {
         let data_dir = self.paths.data_dir.display().to_string();
         let jump_target = self.settings_jump.take();
         if let Some(section) = jump_target {
+            if self.settings_section != section {
+                self.settings_section_started = std::time::Instant::now();
+            }
             self.settings_section = section;
         }
 
@@ -552,6 +547,9 @@ impl DeryxenApp {
                     for (section, label) in SettingsSection::ALL {
                         let selected = self.settings_section == section;
                         if widgets::nav_item(ui, label, section.icon(), selected, &p).clicked() {
+                            if self.settings_section != section {
+                                self.settings_section_started = std::time::Instant::now();
+                            }
                             self.settings_section = section;
                         }
                         ui.add_space(2.0);
@@ -563,14 +561,33 @@ impl DeryxenApp {
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_width(content_w);
+                    // Fade the new category in for a short, calm transition.
+                    let fade = (self
+                        .settings_section_started
+                        .elapsed()
+                        .as_secs_f32()
+                        / 0.16)
+                        .clamp(0.0, 1.0);
+                    let fade = 1.0 - (1.0 - fade).powi(2);
+                    if fade < 1.0 {
+                        ui.ctx().request_repaint();
+                    }
+                    ui.multiply_opacity(fade);
+                    let section = self.settings_section;
+                    widgets::section_header(
+                        ui,
+                        "Settings",
+                        section.title(),
+                        section.description(),
+                        &p,
+                    );
+                    ui.add_space(14.0);
                     match self.settings_section {
                         SettingsSection::Appearance => {
         let mut theme = self.settings.theme;
         let mut theme_changed = false;
         let _section_rect = card(
             ui,
-            "Appearance",
-            "How Deryxen looks on this PC.",
             &p,
             |ui| {
                 setting_row(
@@ -606,8 +623,6 @@ impl DeryxenApp {
                         SettingsSection::Startup => {
         let _section_rect = card(
             ui,
-            "Startup & window",
-            "How Deryxen starts and behaves when you close its window.",
             &p,
             |ui| {
                 let mut run_at_startup = self.settings.run_at_startup;
@@ -641,7 +656,7 @@ impl DeryxenApp {
                         }
                     }
 
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 let mut start_minimized = self.settings.start_minimized;
                 if setting_toggle(
                         ui,
@@ -654,7 +669,7 @@ impl DeryxenApp {
                         self.save_settings();
                     }
 
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 let mut close_to_tray = self.settings.close_to_tray;
                 if setting_toggle(
                         ui,
@@ -667,7 +682,7 @@ impl DeryxenApp {
                         self.save_settings();
                     }
 
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 let mut always_on_top = self.settings.always_on_top;
                 if setting_toggle(
                     ui,
@@ -694,8 +709,6 @@ impl DeryxenApp {
                         SettingsSection::Hotkey => {
         let _section_rect = card(
                 ui,
-                "Global hotkey",
-                "Starts Optimize Memory from any app, even when Deryxen is hidden in the notification area.",
                 &p,
                 |ui| {
                     self.hotkey_recorder_ui(ui, &p);
@@ -709,8 +722,6 @@ impl DeryxenApp {
         let mut changed = false;
         let _section_rect = card(
                 ui,
-                "Battery & history",
-                "History lives in a local SQLite file. Deryxen only stores samples that it reads from Windows.",
                 &p,
                 |ui| {
                     let mut record = self.settings.battery.monitor;
@@ -733,7 +744,7 @@ impl DeryxenApp {
                         );
                     }
 
-                    ui.add_space(14.0);
+                    widgets::row_divider(ui, &p);
                     let poll = self.settings.battery.poll_seconds;
                     setting_row(
                         ui,
@@ -755,7 +766,7 @@ impl DeryxenApp {
                         },
                     );
 
-                    ui.add_space(14.0);
+                    widgets::row_divider(ui, &p);
                     let sample = self.settings.battery.sample_seconds;
                     setting_row(
                         ui,
@@ -780,7 +791,7 @@ impl DeryxenApp {
                         },
                     );
 
-                    ui.add_space(14.0);
+                    widgets::row_divider(ui, &p);
                     let days = self.settings.battery.retention_days;
                     setting_row(
                         ui,
@@ -805,7 +816,7 @@ impl DeryxenApp {
                         },
                     );
 
-                    ui.add_space(14.0);
+                    widgets::row_divider(ui, &p);
                     let mut low_alerts = self.settings.battery.low_battery_notifications;
                     if setting_toggle(
                         ui,
@@ -818,7 +829,7 @@ impl DeryxenApp {
                         changed = true;
                     }
                     if self.settings.battery.low_battery_notifications {
-                        ui.add_space(14.0);
+                        widgets::row_divider(ui, &p);
                         let percent = self.settings.battery.low_battery_percent;
                         setting_row(
                             ui,
@@ -856,8 +867,6 @@ impl DeryxenApp {
                         SettingsSection::Data => {
         let _section_rect = card(
             ui,
-            "Data",
-            "Everything stays on this PC. Deryxen sends no telemetry.",
             &p,
             |ui| {
                 widgets::kv_row(ui, "Settings file", &settings_path, &p);
@@ -865,7 +874,7 @@ impl DeryxenApp {
                 widgets::kv_row(ui, "History database", &db_path, &p);
                 ui.add_space(8.0);
                 widgets::kv_row(ui, "Data folder", &data_dir, &p);
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 widgets::label(
                         ui,
                         "Memory cleaning uses NtSetSystemInformation, SetSystemFileCacheSize and EmptyWorkingSet. Battery data comes from GetSystemPowerStatus, CallNtPowerInformation, the battery device interface and, when needed, Win32_Battery through WMI.",
@@ -879,7 +888,7 @@ impl DeryxenApp {
                         font_regular(12.0),
                         p.text_faint,
                     );
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 if widgets::button_ex(
                     ui,
                     "Open data folder",
@@ -909,8 +918,6 @@ impl DeryxenApp {
         let description = env!("CARGO_PKG_DESCRIPTION");
         let _section_rect = card(
             ui,
-            "About",
-            "Application information, project links and software updates.",
             &p,
             |ui| {
                 // App mark, name and installed version.
@@ -949,7 +956,7 @@ impl DeryxenApp {
                 });
                 ui.add_space(12.0);
                 widgets::label(ui, description, font_regular(13.5), p.text);
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 about_row(ui, "Developer", deryxen_core::AUTHORS, &p);
                 ui.add_space(6.0);
                 about_row(ui, "Copyright", deryxen_core::COPYRIGHT, &p);
@@ -1054,11 +1061,7 @@ impl DeryxenApp {
                 );
             }
             UpdatePhase::Checking => {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.spinner();
-                    widgets::label(ui, "Checking for updates…", font_medium(13.5), p.text);
-                });
+                widgets::loading_row(ui, "Checking for updates…", p);
             }
             UpdatePhase::UpToDate => {
                 widgets::icon_label(

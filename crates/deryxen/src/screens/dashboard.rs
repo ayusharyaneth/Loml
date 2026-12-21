@@ -46,7 +46,7 @@ impl DeryxenApp {
                 self.request_clean("Overview");
             }
         });
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         if !self.elevated {
             if admin_banner(ui, &p) {
@@ -306,7 +306,7 @@ impl DeryxenApp {
             );
         });
 
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         // Three small live cards.
         let card_w = ((avail - 28.0) / 3.0).max(180.0);
@@ -376,7 +376,7 @@ impl DeryxenApp {
             });
         });
 
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         // Bottom row: top processes and recent activity.
         let proc_w = (avail * 0.57).clamp(380.0, 700.0);

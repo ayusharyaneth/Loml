@@ -42,7 +42,7 @@ impl DeryxenApp {
                 }
             },
         );
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         match tab {
             HistoryTab::Battery => {
@@ -144,7 +144,7 @@ impl DeryxenApp {
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 widgets::card_frame(&p).show(ui, |ui| {
                     ui.horizontal(|ui| {

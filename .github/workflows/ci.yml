@@ -170,15 +170,14 @@ jobs:
             | Asset | Architecture | Notes |
             | --- | --- | --- |
             | `Deryxen-Setup-Windows-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
-            | `Deryxen-Setup-Windows-ARM64.exe` | ARM64 | Native ARM64 installer (no x64 emulation) |
+            | `Deryxen-Setup-Windows-ARM64.exe` | ARM64 | Native ARM64 installer with the same wizard, shortcuts and uninstaller |
 
+            Both installers use the same Inno Setup script and offer the same features,
+            including Start Menu and desktop shortcuts and a full uninstaller.
             The uninstaller keeps user data in `%APPDATA%\Deryxen` and `%LOCALAPPDATA%\Deryxen` by default.
-            SHA-256 checksums are included in `SHA256SUMS-*.txt`.
 
-            The executables and installers are not code-signed, so Windows SmartScreen may show a warning on first run.
+            The installers are not code-signed, so Windows SmartScreen may show a warning on first run.
           files: |
             release-assets/Deryxen-Setup-Windows-x64.exe
             release-assets/Deryxen-Setup-Windows-ARM64.exe
-            release-assets/SHA256SUMS-x64.txt
-            release-assets/SHA256SUMS-arm64.txt
           fail_on_unmatched_files: true

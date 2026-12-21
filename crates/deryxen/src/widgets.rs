@@ -49,15 +49,60 @@ pub fn label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32)
 }
 
 pub fn heading(ui: &mut Ui, text: &str, p: &Palette) {
-    label(ui, text, font_semibold(26.0), p.text);
+    label(ui, text, font_semibold(28.0), p.text);
 }
 
 pub fn card_frame(p: &Palette) -> Frame {
     Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(1.0_f32, p.border))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(16))
+        .corner_radius(CornerRadius::same(RADIUS_LG))
+        .inner_margin(Margin::same(18))
+        .shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 18,
+            spread: 0,
+            color: alpha(p.shadow, if p.is_dark { 60 } else { 26 }),
+        })
+}
+
+/// Small uppercase label above a section title.
+pub fn eyebrow(ui: &mut Ui, text: &str, p: &Palette) {
+    label(ui, text.to_uppercase(), font_mono(10.0), p.text_faint);
+}
+
+/// Section header: eyebrow, title and optional description.
+pub fn section_header(
+    ui: &mut Ui,
+    eyebrow_text: &str,
+    title: &str,
+    description: &str,
+    p: &Palette,
+) {
+    eyebrow(ui, eyebrow_text, p);
+    ui.add_space(2.0);
+    label(ui, title, font_semibold(22.0), p.text);
+    if !description.is_empty() {
+        ui.add_space(2.0);
+        label(ui, description, font_regular(13.0), p.text_muted);
+    }
+}
+
+/// Thin divider used between rows inside a card.
+pub fn row_divider(ui: &mut Ui, p: &Palette) {
+    ui.add_space(12.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, p.divider);
+    ui.add_space(12.0);
+}
+
+/// Inline loading indicator with a label.
+pub fn loading_row(ui: &mut Ui, text: &str, p: &Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spinner();
+        label(ui, text, font_medium(13.5), p.text);
+    });
 }
 
 pub fn card_title(ui: &mut Ui, title: &str, subtitle: Option<&str>, p: &Palette) {
@@ -839,13 +884,32 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
     let hovered = response.hovered();
+    let t_hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("hover"), hovered, 0.12);
+    let t_sel = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("sel"), selected, 0.16);
     let painter = ui.painter();
-    if selected {
-        painter.rect_filled(rect, CornerRadius::same(10), p.accent_soft);
+    if t_hover > 0.0 && !selected {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            alpha(p.surface_hover, (t_hover * 255.0) as u8),
+        );
+    }
+    if t_sel > 0.0 {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(RADIUS_SM),
+            alpha(p.accent_soft, (t_sel * 255.0) as u8),
+        );
         let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(3.0, 22.0));
-        painter.rect_filled(bar, CornerRadius::same(2), p.accent);
-    } else if hovered {
-        painter.rect_filled(rect, CornerRadius::same(10), p.surface_hover);
+        painter.rect_filled(
+            bar,
+            CornerRadius::same(2),
+            alpha(p.accent, (t_sel * 255.0) as u8),
+        );
     }
     let color = if selected {
         p.accent_text
@@ -873,7 +937,7 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
     if response.has_focus() {
         painter.rect_stroke(
             rect,
-            CornerRadius::same(10),
+            CornerRadius::same(RADIUS_SM),
             Stroke::new(1.5_f32, p.accent),
             StrokeKind::Inside,
         );
