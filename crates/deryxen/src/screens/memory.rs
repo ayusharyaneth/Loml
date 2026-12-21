@@ -499,5 +499,95 @@ impl DeryxenApp {
                 );
             });
         });
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Cleanup activity history
+        // ------------------------------------------------------------
+        let events = self.clean_events.clone();
+        widgets::card_frame(&p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                widgets::card_title(
+                    ui,
+                    "Cleanup history",
+                    Some("Every optimization, manual or automatic, with its before and after values."),
+                    &p,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::status_pill(ui, &format!("{} recorded", events.len()), Tone::Neutral, &p);
+                });
+            });
+            ui.add_space(10.0);
+            if events.is_empty() {
+                widgets::empty_state(
+                    ui,
+                    "No cleanups recorded",
+                    "Run Optimize memory from Overview or Memory Cleaner. Each run is saved here with the trigger, areas, free memory before and after, and the result.",
+                    &p,
+                );
+            } else {
+                egui::Grid::new("deryxen_clean_events_grid")
+                    .num_columns(6)
+                    .spacing([18.0, 9.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        super::cell(ui, "TIME", font_medium(11.0), p.text_faint);
+                        super::cell(ui, "TRIGGER", font_medium(11.0), p.text_faint);
+                        super::cell(ui, "AREAS", font_medium(11.0), p.text_faint);
+                        super::cell(ui, "FREE MEMORY", font_medium(11.0), p.text_faint);
+                        super::cell(ui, "RESULT", font_medium(11.0), p.text_faint);
+                        super::cell(ui, "FREED / TIME", font_medium(11.0), p.text_faint);
+                        ui.end_row();
+
+                        for ev in events.iter().take(30) {
+                            super::cell(ui, &format::date_time(ev.timestamp), font_mono(11.5), p.text_muted);
+                            super::cell(ui, &ev.trigger, font_medium(12.0), p.text);
+                            super::cell(ui, &shorten(&ev.areas, 32), font_regular(12.0), p.text_muted);
+                            super::cell(
+                                ui,
+                                &format!(
+                                    "{} → {}",
+                                    format::bytes(ev.before_available_bytes),
+                                    format::bytes(ev.after_available_bytes)
+                                ),
+                                font_mono(11.0),
+                                p.text,
+                            );
+                            ui.horizontal(|ui| {
+                                widgets::status_pill(
+                                    ui,
+                                    if ev.ok { "OK" } else { "Failed" },
+                                    if ev.ok { Tone::Success } else { Tone::Warning },
+                                    &p,
+                                );
+                            });
+                            let freed = if ev.freed_bytes > 0 {
+                                format!("+{}", format::bytes(ev.freed_bytes))
+                            } else {
+                                "No change".to_string()
+                            };
+                            super::cell(
+                                ui,
+                                &format!("{} · {} ms", freed, ev.duration_ms),
+                                font_mono(11.0),
+                                if ev.ok && ev.freed_bytes > 0 { p.success } else { p.text_muted },
+                            );
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(8.0);
+                widgets::label(
+                    ui,
+                    format!(
+                        "Stored locally in battery.db. {} cleanup event{} recorded; showing up to 30.",
+                        events.len(),
+                        if events.len() == 1 { "" } else { "s" }
+                    ),
+                    font_regular(11.5),
+                    p.text_faint,
+                );
+            }
+        });
     }
 }

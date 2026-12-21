@@ -38,27 +38,16 @@ pub enum Screen {
     Dock,
     Memory,
     Battery,
-    History,
     Settings,
 }
 
 impl Screen {
-    pub const ALL: [Screen; 6] = [
-        Screen::Dashboard,
-        Screen::Dock,
-        Screen::Memory,
-        Screen::Battery,
-        Screen::History,
-        Screen::Settings,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Screen::Dashboard => "Overview",
             Screen::Dock => "Dock",
             Screen::Memory => "Memory Cleaner",
             Screen::Battery => "Battery Monitor",
-            Screen::History => "Activity History",
             Screen::Settings => "Settings",
         }
     }
@@ -69,7 +58,6 @@ impl Screen {
             Screen::Dock => "Dock",
             Screen::Memory => "Memory Cleaner",
             Screen::Battery => "Battery Monitor",
-            Screen::History => "Activity History",
             Screen::Settings => "Settings",
         }
     }
@@ -80,7 +68,6 @@ impl Screen {
             Screen::Dock => Icon::Dock,
             Screen::Memory => Icon::Memory,
             Screen::Battery => Icon::Battery,
-            Screen::History => Icon::History,
             Screen::Settings => Icon::Settings,
         }
     }
@@ -91,16 +78,9 @@ impl Screen {
             Screen::Dock => "Pin your apps and keep the ones you use within reach.",
             Screen::Memory => "Release cached and unused pages with native Windows APIs.",
             Screen::Battery => "Live battery status, health details and recorded history.",
-            Screen::History => "Stored battery samples and memory optimizations on this PC.",
             Screen::Settings => "Appearance, startup, battery, data and updates.",
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HistoryTab {
-    Battery,
-    Cleanup,
 }
 
 /// Sections of the Settings screen, in display order.
@@ -229,6 +209,7 @@ pub struct DeryxenApp {
     pub(crate) runtime: Arc<Mutex<RuntimeConfig>>,
     pub(crate) db: Arc<Mutex<HistoryStore>>,
     pub(crate) screen: Screen,
+    pub(crate) screen_started: Instant,
     pub(crate) dark: bool,
     pub(crate) palette: Palette,
 
@@ -248,7 +229,6 @@ pub struct DeryxenApp {
     pub(crate) chart_points: Vec<ChartPoint>,
     pub(crate) chart_stats: BatteryStats,
     pub(crate) chart_range: HistoryRange,
-    pub(crate) history_tab: HistoryTab,
     pub(crate) monitoring_started_at: Option<i64>,
     pub(crate) sample_count: i64,
     pub(crate) cleaning: bool,
@@ -333,6 +313,7 @@ impl DeryxenApp {
             runtime,
             db,
             screen: Screen::Dashboard,
+            screen_started: Instant::now(),
             dark: palette.is_dark,
             palette,
             memory,
@@ -350,7 +331,6 @@ impl DeryxenApp {
             chart_points: Vec::new(),
             chart_stats: BatteryStats::default(),
             chart_range: HistoryRange::Day,
-            history_tab: HistoryTab::Battery,
             monitoring_started_at: None,
             sample_count: 0,
             cleaning: false,
@@ -391,7 +371,7 @@ impl DeryxenApp {
 
         #[cfg(windows)]
         {
-            match platform::init_tray() {
+            match platform::init_tray(ctx.clone()) {
                 Some(tray) => app.tray = Some(tray),
                 None => app.toast(
                     "The notification-area icon could not be created. Deryxen still runs normally.",
@@ -1084,12 +1064,22 @@ impl DeryxenApp {
                     .id_salt("deryxen_page_scroll")
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        // Calm fade-in for section changes, instant when motion is disabled.
+                        let fade = if platform::animations_enabled() {
+                            (self.screen_started.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let fade = 1.0 - (1.0 - fade).powi(2);
+                        if fade < 1.0 {
+                            ctx.request_repaint();
+                        }
+                        ui.multiply_opacity(fade);
                         match self.screen {
                             Screen::Dashboard => self.dashboard_ui(ui),
                             Screen::Dock => self.dock_screen_ui(ui),
                             Screen::Memory => self.memory_screen_ui(ui),
                             Screen::Battery => self.battery_screen_ui(ui),
-                            Screen::History => self.history_screen_ui(ui),
                             Screen::Settings => self.settings_screen_ui(ui),
                         }
                         ui.add_space(18.0);
@@ -1121,25 +1111,38 @@ impl DeryxenApp {
         ui.add_space(22.0);
 
         let mut navigate_to: Option<Screen> = None;
-        for screen in Screen::ALL {
-            if widgets::nav_item(
-                ui,
-                screen.nav_label(),
-                screen.icon(),
-                self.screen == screen,
-                &p,
-            )
-            .clicked()
-            {
-                navigate_to = Some(screen);
+        let groups: [(&str, &[Screen]); 3] = [
+            ("WORKSPACE", &[Screen::Dashboard, Screen::Dock]),
+            ("MONITOR", &[Screen::Memory, Screen::Battery]),
+            ("SYSTEM", &[Screen::Settings]),
+        ];
+        for (label, screens) in groups {
+            widgets::label(ui, label, theme::font_mono(9.5), p.text_faint);
+            ui.add_space(6.0);
+            for screen in screens {
+                if widgets::nav_item(
+                    ui,
+                    screen.nav_label(),
+                    screen.icon(),
+                    self.screen == *screen,
+                    &p,
+                )
+                .clicked()
+                {
+                    navigate_to = Some(*screen);
+                }
+                ui.add_space(2.0);
             }
-            ui.add_space(2.0);
+            ui.add_space(8.0);
         }
         if let Some(target) = navigate_to {
+            if self.screen != target {
+                self.screen_started = Instant::now();
+            }
             self.screen = target;
             match target {
                 Screen::Dock => self.refresh_running(),
-                Screen::Battery | Screen::History => self.refresh_history(),
+                Screen::Battery => self.refresh_history(),
                 _ => {}
             }
         }
@@ -1309,12 +1312,28 @@ impl DeryxenApp {
                                     .show(ui, |ui| {
                                         ui.set_max_width(340.0);
                                         ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 9.0;
+                                            ui.spacing_mut().item_spacing.x = 10.0;
+                                            let toast_icon = match toast.tone {
+                                                Tone::Success => Icon::Check,
+                                                Tone::Danger => Icon::Close,
+                                                Tone::Warning => Icon::Info,
+                                                _ => Icon::Info,
+                                            };
                                             let (r, _) = ui.allocate_exact_size(
-                                                egui::Vec2::splat(10.0),
+                                                egui::Vec2::splat(26.0),
                                                 egui::Sense::hover(),
                                             );
-                                            ui.painter().circle_filled(r.center(), 4.0, dot_fg);
+                                            ui.painter().rect_filled(
+                                                r,
+                                                egui::CornerRadius::same(8),
+                                                dot_bg,
+                                            );
+                                            widgets::paint_icon(
+                                                ui,
+                                                r.shrink(6.0),
+                                                toast_icon,
+                                                dot_fg,
+                                            );
                                             widgets::label(
                                                 ui,
                                                 toast.text.clone(),
@@ -1450,6 +1469,9 @@ impl eframe::App for DeryxenApp {
                     }
                     platform::TrayAction::Optimize => self.request_clean("Tray"),
                     platform::TrayAction::Quit => {
+                        // Drop the tray icon so it disappears immediately, then
+                        // run the real shutdown path used by the in-app exit control.
+                        self.tray = None;
                         self.quit_requested = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }

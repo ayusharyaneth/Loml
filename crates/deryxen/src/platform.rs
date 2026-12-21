@@ -4,6 +4,12 @@
 use eframe::egui;
 use std::path::Path;
 
+#[cfg(windows)]
+static TRAY_EVENTS: std::sync::Mutex<Vec<tray_icon::menu::MenuEvent>> =
+    std::sync::Mutex::new(Vec::new());
+#[cfg(windows)]
+static TRAY_CTX: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+
 /// Decode a PNG/JPEG/ICO memory buffer to RGBA.
 pub fn decode_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let image = image::load_from_memory(bytes).ok()?;
@@ -131,6 +137,32 @@ pub fn open_url(url: &str) -> bool {
     }
 }
 
+/// True when Windows has UI animations enabled (respects reduced motion).
+pub fn animations_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
+        let mut value: u32 = 0;
+        let ok = unsafe {
+            SystemParametersInfoW(
+                0x1042,
+                0,
+                &mut value as *mut u32 as *mut std::ffi::c_void,
+                0,
+            )
+        };
+        if ok != 0 {
+            value != 0
+        } else {
+            true
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 /// Start a new elevated copy of Deryxen through the UAC prompt.
 pub fn restart_as_admin() -> bool {
     #[cfg(windows)]
@@ -182,14 +214,14 @@ pub struct TrayState {
 
 /// Create the notification-area icon and its menu. Returns None if Windows rejects it.
 #[cfg(windows)]
-pub fn init_tray() -> Option<TrayState> {
+pub fn init_tray(ctx: egui::Context) -> Option<TrayState> {
     use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIconBuilder};
 
     let menu = Menu::new();
     let open = MenuItem::with_id("open", "Open Deryxen", true, None);
     let optimize = MenuItem::with_id("optimize", "Optimize memory", true, None);
-    let quit = MenuItem::with_id("quit", "Quit Deryxen", true, None);
+    let quit = MenuItem::with_id("quit", "Exit Deryxen", true, None);
     let sep = PredefinedMenuItem::separator();
     menu.append(&open).ok()?;
     menu.append(&optimize).ok()?;
@@ -205,6 +237,16 @@ pub fn init_tray() -> Option<TrayState> {
     let icon_rgba = small.into_raw();
     let _ = (w, h, rgba);
     let icon = Icon::from_rgba(icon_rgba, sw, sh).ok()?;
+
+    let _ = TRAY_CTX.set(ctx.clone());
+    let _ = tray_icon::menu::MenuEvent::set_event_handler(Some(Box::new(|event| {
+        if let Ok(mut queue) = TRAY_EVENTS.lock() {
+            queue.push(event);
+        }
+        if let Some(stored) = TRAY_CTX.get() {
+            stored.request_repaint();
+        }
+    })));
 
     let icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
@@ -224,13 +266,15 @@ pub fn init_tray() -> Option<TrayState> {
 pub fn poll_tray_action(tray: &Option<TrayState>) -> Option<TrayAction> {
     let tray = tray.as_ref()?;
     let mut action = None;
-    while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-        if event.id == tray.open_id {
-            action = Some(TrayAction::Open);
-        } else if event.id == tray.optimize_id {
-            action = Some(TrayAction::Optimize);
-        } else if event.id == tray.quit_id {
-            action = Some(TrayAction::Quit);
+    if let Ok(mut queue) = TRAY_EVENTS.lock() {
+        for event in queue.drain(..) {
+            if event.id == tray.open_id {
+                action = Some(TrayAction::Open);
+            } else if event.id == tray.optimize_id {
+                action = Some(TrayAction::Optimize);
+            } else if event.id == tray.quit_id {
+                action = Some(TrayAction::Quit);
+            }
         }
     }
     action
