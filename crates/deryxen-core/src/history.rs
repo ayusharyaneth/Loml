@@ -19,28 +19,13 @@ pub struct CleanEventRow {
     pub ok: bool,
 }
 
-/// One stored wireless device battery sample.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WirelessSample {
-    pub device_id: String,
-    pub ts: i64,
-    pub percent: Option<u8>,
-    pub charging: bool,
-    pub connected: bool,
-}
-
-/// One charging session for a wireless device. A session is opened when a
-/// charging sample arrives and closed when charging stops or the device leaves.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChargingSession {
-    pub id: i64,
-    pub device_id: String,
-    pub start_ts: i64,
-    pub end_ts: Option<i64>,
-    pub start_percent: Option<u8>,
-    pub end_percent: Option<u8>,
-    /// True when charging ended at 100%.
-    pub completed: bool,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppUsageRow {
+    pub day: String,
+    pub app_key: String,
+    pub app_name: String,
+    pub app_path: Option<String>,
+    pub duration_ms: i64,
 }
 
 pub struct HistoryStore {
@@ -92,26 +77,15 @@ impl HistoryStore {
                  ok INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_clean_events_ts ON clean_events(ts);
-             CREATE TABLE IF NOT EXISTS wireless_samples (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 device_id TEXT NOT NULL,
-                 ts INTEGER NOT NULL,
-                 percent INTEGER,
-                 charging INTEGER NOT NULL,
-                 connected INTEGER NOT NULL
+             CREATE TABLE IF NOT EXISTS app_usage (
+                 day TEXT NOT NULL,
+                 app_key TEXT NOT NULL,
+                 app_name TEXT NOT NULL,
+                 app_path TEXT,
+                 duration_ms INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (day, app_key)
              );
-             CREATE INDEX IF NOT EXISTS idx_wireless_samples_device_ts ON wireless_samples(device_id, ts);
-             CREATE INDEX IF NOT EXISTS idx_wireless_samples_ts ON wireless_samples(ts);
-             CREATE TABLE IF NOT EXISTS wireless_charging (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 device_id TEXT NOT NULL,
-                 start_ts INTEGER NOT NULL,
-                 end_ts INTEGER,
-                 start_percent INTEGER,
-                 end_percent INTEGER,
-                 completed INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE INDEX IF NOT EXISTS idx_wireless_charging_device ON wireless_charging(device_id, start_ts);",
+             CREATE INDEX IF NOT EXISTS idx_app_usage_day ON app_usage(day);",
         )?;
         Ok(Self { conn })
     }
@@ -255,191 +229,81 @@ impl HistoryStore {
             .query_row("SELECT COUNT(*) FROM clean_events", [], |r| r.get(0))
     }
 
-    // -- Wireless device history -------------------------------------------
-
-    /// Insert one wireless battery sample.
-    pub fn insert_wireless_sample(&self, sample: &WirelessSample) -> rusqlite::Result<i64> {
-        self.conn.execute(
-            "INSERT INTO wireless_samples (device_id, ts, percent, charging, connected)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                sample.device_id,
-                sample.ts,
-                sample.percent.map(|p| p as i64),
-                sample.charging as i64,
-                sample.connected as i64,
-            ],
-        )?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    /// Samples for one device at or after `since_ts`, oldest first.
-    pub fn wireless_samples_since(
+    /// Add active usage for one local day and app. Rows merge by day and
+    /// executable key, so repeated writes never create duplicate app entries.
+    pub fn add_app_usage(
         &self,
-        device_id: &str,
-        since_ts: i64,
-    ) -> rusqlite::Result<Vec<WirelessSample>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT device_id, ts, percent, charging, connected
-             FROM wireless_samples WHERE device_id = ?1 AND ts >= ?2
-             ORDER BY ts ASC, id ASC",
-        )?;
-        let rows = stmt.query_map(params![device_id, since_ts], map_wireless_sample)?;
-        rows.collect()
-    }
-
-    /// Most recent samples for one device (oldest first in the result).
-    pub fn recent_wireless_samples(
-        &self,
-        device_id: &str,
-        limit: u32,
-    ) -> rusqlite::Result<Vec<WirelessSample>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT device_id, ts, percent, charging, connected FROM (
-                 SELECT * FROM wireless_samples WHERE device_id = ?1
-                 ORDER BY ts DESC, id DESC LIMIT ?2
-             ) ORDER BY ts ASC, id ASC",
-        )?;
-        let rows = stmt.query_map(params![device_id, limit as i64], map_wireless_sample)?;
-        rows.collect()
-    }
-
-    /// Latest stored sample for one device, if any.
-    pub fn last_wireless_sample(
-        &self,
-        device_id: &str,
-    ) -> rusqlite::Result<Option<WirelessSample>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT device_id, ts, percent, charging, connected
-             FROM wireless_samples WHERE device_id = ?1 ORDER BY ts DESC, id DESC LIMIT 1",
-        )?;
-        stmt.query_row(params![device_id], map_wireless_sample)
-            .optional()
-    }
-
-    pub fn wireless_sample_count(&self) -> rusqlite::Result<i64> {
-        self.conn
-            .query_row("SELECT COUNT(*) FROM wireless_samples", [], |r| r.get(0))
-    }
-
-    /// Delete wireless samples older than `cutoff_ts`, and closed charging
-    /// sessions that ended before it. Returns the number of deleted samples.
-    pub fn prune_wireless_samples(&self, cutoff_ts: i64) -> rusqlite::Result<usize> {
-        let samples = self.conn.execute(
-            "DELETE FROM wireless_samples WHERE ts < ?1",
-            params![cutoff_ts],
-        )?;
-        self.conn.execute(
-            "DELETE FROM wireless_charging WHERE end_ts IS NOT NULL AND end_ts < ?1",
-            params![cutoff_ts],
-        )?;
-        Ok(samples)
-    }
-
-    /// Delete all wireless history for one device. It is not recreated unless
-    /// the device is seen again.
-    pub fn clear_wireless_device(&self, device_id: &str) -> rusqlite::Result<()> {
-        self.conn.execute(
-            "DELETE FROM wireless_samples WHERE device_id = ?1",
-            params![device_id],
-        )?;
-        self.conn.execute(
-            "DELETE FROM wireless_charging WHERE device_id = ?1",
-            params![device_id],
-        )?;
-        Ok(())
-    }
-
-    /// Clear all wireless history.
-    pub fn clear_all_wireless_history(&self) -> rusqlite::Result<()> {
-        self.conn.execute("DELETE FROM wireless_samples", [])?;
-        self.conn.execute("DELETE FROM wireless_charging", [])?;
-        Ok(())
-    }
-
-    /// The open charging session for a device, if one exists.
-    pub fn open_charging_session(
-        &self,
-        device_id: &str,
-    ) -> rusqlite::Result<Option<ChargingSession>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, device_id, start_ts, end_ts, start_percent, end_percent, completed
-             FROM wireless_charging WHERE device_id = ?1 AND end_ts IS NULL
-             ORDER BY start_ts DESC, id DESC LIMIT 1",
-        )?;
-        stmt.query_row(params![device_id], map_charging_session)
-            .optional()
-    }
-
-    /// Open a charging session at `ts`.
-    pub fn start_charging_session(
-        &self,
-        device_id: &str,
-        ts: i64,
-        start_percent: Option<u8>,
-    ) -> rusqlite::Result<i64> {
-        self.conn.execute(
-            "INSERT INTO wireless_charging (device_id, start_ts, start_percent, completed)
-             VALUES (?1, ?2, ?3, 0)",
-            params![device_id, ts, start_percent.map(|p| p as i64)],
-        )?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    /// Close one charging session.
-    pub fn finish_charging_session(
-        &self,
-        id: i64,
-        end_ts: i64,
-        end_percent: Option<u8>,
-        completed: bool,
+        day: &str,
+        app_key: &str,
+        app_name: &str,
+        app_path: Option<&str>,
+        duration_ms: i64,
     ) -> rusqlite::Result<()> {
+        if duration_ms <= 0 {
+            return Ok(());
+        }
         self.conn.execute(
-            "UPDATE wireless_charging
-             SET end_ts = ?2, end_percent = ?3, completed = ?4
-             WHERE id = ?1",
-            params![id, end_ts, end_percent.map(|p| p as i64), completed as i64],
+            "INSERT INTO app_usage (day, app_key, app_name, app_path, duration_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(day, app_key) DO UPDATE SET
+                 duration_ms = duration_ms + excluded.duration_ms,
+                 app_name = excluded.app_name,
+                 app_path = COALESCE(excluded.app_path, app_usage.app_path)",
+            params![day, app_key, app_name, app_path, duration_ms],
         )?;
         Ok(())
     }
 
-    /// Charging sessions for a device, newest first.
-    pub fn charging_sessions(
-        &self,
-        device_id: &str,
-        limit: u32,
-    ) -> rusqlite::Result<Vec<ChargingSession>> {
+    /// Applications for one local day, largest usage first.
+    pub fn app_usage_for_day(&self, day: &str) -> rusqlite::Result<Vec<AppUsageRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, device_id, start_ts, end_ts, start_percent, end_percent, completed
-             FROM wireless_charging WHERE device_id = ?1
-             ORDER BY start_ts DESC, id DESC LIMIT ?2",
+            "SELECT day, app_key, app_name, app_path, duration_ms
+             FROM app_usage WHERE day = ?1 AND duration_ms > 0
+             ORDER BY duration_ms DESC, app_name ASC",
         )?;
-        let rows = stmt.query_map(params![device_id, limit as i64], map_charging_session)?;
+        let rows = stmt.query_map(params![day], map_app_usage_row)?;
         rows.collect()
+    }
+
+    /// Total screen time per local day in an inclusive date range.
+    pub fn daily_usage_totals(
+        &self,
+        from_day: &str,
+        to_day: &str,
+    ) -> rusqlite::Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT day, SUM(duration_ms) FROM app_usage
+             WHERE day >= ?1 AND day <= ?2
+             GROUP BY day ORDER BY day ASC",
+        )?;
+        let rows = stmt.query_map(params![from_day, to_day], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        rows.collect()
+    }
+
+    /// Total screen time for one local day in milliseconds.
+    pub fn app_usage_day_total(&self, day: &str) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(duration_ms), 0) FROM app_usage WHERE day = ?1",
+            params![day],
+            |r| r.get(0),
+        )
+    }
+
+    /// Remove every screen-time record. Battery and optimizer history stay.
+    pub fn clear_app_usage(&self) -> rusqlite::Result<usize> {
+        self.conn.execute("DELETE FROM app_usage", [])
     }
 }
 
-fn map_wireless_sample(r: &rusqlite::Row<'_>) -> rusqlite::Result<WirelessSample> {
-    let percent: Option<i64> = r.get(2)?;
-    Ok(WirelessSample {
-        device_id: r.get(0)?,
-        ts: r.get(1)?,
-        percent: percent.map(|p| p.clamp(0, 100) as u8),
-        charging: r.get::<_, i64>(3)? != 0,
-        connected: r.get::<_, i64>(4)? != 0,
-    })
-}
-
-fn map_charging_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChargingSession> {
-    let end_percent: Option<i64> = r.get(5)?;
-    Ok(ChargingSession {
-        id: r.get(0)?,
-        device_id: r.get(1)?,
-        start_ts: r.get(2)?,
-        end_ts: r.get(3)?,
-        start_percent: r.get::<_, Option<i64>>(4)?.map(|p| p.clamp(0, 100) as u8),
-        end_percent: end_percent.map(|p| p.clamp(0, 100) as u8),
-        completed: r.get::<_, i64>(6)? != 0,
+fn map_app_usage_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AppUsageRow> {
+    Ok(AppUsageRow {
+        day: r.get(0)?,
+        app_key: r.get(1)?,
+        app_name: r.get(2)?,
+        app_path: r.get(3)?,
+        duration_ms: r.get::<_, i64>(4)?.max(0),
     })
 }
 
@@ -571,138 +435,72 @@ mod tests {
         assert_eq!(store.clean_event_count().unwrap(), 2);
     }
 
-    fn ws(device: &str, ts: i64, pct: Option<u8>, charging: bool) -> WirelessSample {
-        WirelessSample {
-            device_id: device.to_string(),
-            ts,
-            percent: pct,
-            charging,
-            connected: true,
-        }
-    }
-
     #[test]
-    fn wireless_samples_persist_per_device_and_survive_reopen() {
-        let dir =
-            std::env::temp_dir().join(format!("deryxen_wireless_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("history.db");
-        {
-            let store = HistoryStore::open(&path).unwrap();
-            store
-                .insert_wireless_sample(&ws("logi:unit:AA", 100, Some(90), false))
-                .unwrap();
-            store
-                .insert_wireless_sample(&ws("razer:0290", 100, Some(55), false))
-                .unwrap();
-            store
-                .insert_wireless_sample(&ws("logi:unit:AA", 160, Some(80), false))
-                .unwrap();
-            store
-                .insert_wireless_sample(&ws("logi:unit:AA", 220, None, false))
-                .unwrap();
-            assert_eq!(store.wireless_sample_count().unwrap(), 4);
-        }
-        // Reopen: history is stored on disk, not only in memory.
-        let store = HistoryStore::open(&path).unwrap();
-        let logi = store.wireless_samples_since("logi:unit:AA", 0).unwrap();
-        assert_eq!(logi.len(), 3);
-        assert_eq!(logi[0].percent, Some(90));
-        assert_eq!(logi[2].percent, None);
-        assert!(!logi[0].charging);
-        let razer = store.wireless_samples_since("razer:0290", 0).unwrap();
-        assert_eq!(razer.len(), 1);
-        assert_eq!(
-            store
-                .recent_wireless_samples("logi:unit:AA", 2)
-                .unwrap()
-                .len(),
-            2
-        );
-        assert_eq!(
-            store
-                .last_wireless_sample("razer:0290")
-                .unwrap()
-                .unwrap()
-                .percent,
-            Some(55)
-        );
-        assert!(store.last_wireless_sample("missing").unwrap().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn wireless_history_retention_and_device_clear_and_clear_all() {
+    fn app_usage_merges_ranks_and_clears() {
         let store = HistoryStore::open_in_memory().unwrap();
-        for ts in [100, 200, 300, 400] {
-            store
-                .insert_wireless_sample(&ws("m", ts, Some(50), false))
-                .unwrap();
-        }
         store
-            .insert_wireless_sample(&ws("k", 350, Some(70), false))
+            .add_app_usage(
+                "2026-12-22",
+                "code.exe",
+                "Code",
+                Some(r"C:\Apps\Code.exe"),
+                600_000,
+            )
             .unwrap();
-        let sid = store.start_charging_session("m", 150, Some(40)).unwrap();
         store
-            .finish_charging_session(sid, 250, Some(80), false)
+            .add_app_usage(
+                "2026-12-22",
+                "code.exe",
+                "Code",
+                Some(r"C:\Apps\Code.exe"),
+                300_000,
+            )
             .unwrap();
-        store.start_charging_session("m", 380, Some(90)).unwrap();
+        store
+            .add_app_usage(
+                "2026-12-22",
+                "chrome.exe",
+                "Chrome",
+                Some(r"C:\Apps\Chrome.exe"),
+                1_200_000,
+            )
+            .unwrap();
+        store
+            .add_app_usage("2026-12-23", "notepad.exe", "Notepad", None, 60_000)
+            .unwrap();
 
-        // Cutoff between 200 and 300 removes two old samples and the old closed
-        // session, but keeps the open session.
-        assert_eq!(store.prune_wireless_samples(300).unwrap(), 2);
-        assert_eq!(store.wireless_samples_since("m", 0).unwrap().len(), 2);
-        assert_eq!(store.wireless_samples_since("k", 0).unwrap().len(), 1);
-        assert!(store.open_charging_session("m").unwrap().is_some());
-        assert_eq!(store.charging_sessions("m", 10).unwrap().len(), 1);
+        let day = store.app_usage_for_day("2026-12-22").unwrap();
+        assert_eq!(day.len(), 2);
+        assert_eq!(day[0].app_key, "chrome.exe");
+        assert_eq!(day[1].app_key, "code.exe");
+        assert_eq!(day[1].duration_ms, 900_000);
+        assert_eq!(store.app_usage_day_total("2026-12-22").unwrap(), 2_100_000);
 
-        store.clear_wireless_device("m").unwrap();
-        assert!(store.wireless_samples_since("m", 0).unwrap().is_empty());
-        assert!(store.charging_sessions("m", 10).unwrap().is_empty());
-        assert_eq!(store.wireless_samples_since("k", 0).unwrap().len(), 1);
+        let totals = store
+            .daily_usage_totals("2026-12-22", "2026-12-23")
+            .unwrap();
+        assert_eq!(
+            totals,
+            vec![
+                ("2026-12-22".to_string(), 2_100_000),
+                ("2026-12-23".to_string(), 60_000)
+            ]
+        );
+        assert!(store.app_usage_for_day("2026-12-24").unwrap().is_empty());
 
-        store.clear_all_wireless_history().unwrap();
-        assert_eq!(store.wireless_sample_count().unwrap(), 0);
-        assert!(store.charging_sessions("k", 10).unwrap().is_empty());
-        // Main battery history is separate and untouched by wireless clears.
+        // Zero or negative writes are ignored.
+        store
+            .add_app_usage("2026-12-24", "code.exe", "Code", None, 0)
+            .unwrap();
+        store
+            .add_app_usage("2026-12-24", "code.exe", "Code", None, -5)
+            .unwrap();
+        assert_eq!(store.app_usage_day_total("2026-12-24").unwrap(), 0);
+
+        // Clearing removes screen time only.
         store.insert_battery_sample(&sample(100, Some(50))).unwrap();
-        store.clear_all_wireless_history().unwrap();
+        assert_eq!(store.clear_app_usage().unwrap(), 3);
+        assert!(store.app_usage_for_day("2026-12-22").unwrap().is_empty());
         assert_eq!(store.battery_sample_count().unwrap(), 1);
-    }
-
-    #[test]
-    fn charging_sessions_open_close_and_completion() {
-        let store = HistoryStore::open_in_memory().unwrap();
-        assert!(store.open_charging_session("mouse").unwrap().is_none());
-        let id = store
-            .start_charging_session("mouse", 1000, Some(20))
-            .unwrap();
-        let open = store.open_charging_session("mouse").unwrap().unwrap();
-        assert_eq!(open.id, id);
-        assert_eq!(open.start_percent, Some(20));
-        assert_eq!(open.end_ts, None);
-        assert!(!open.completed);
-
-        store
-            .finish_charging_session(id, 4600, Some(100), true)
-            .unwrap();
-        assert!(store.open_charging_session("mouse").unwrap().is_none());
-        let sessions = store.charging_sessions("mouse", 10).unwrap();
-        assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].end_ts, Some(4600));
-        assert_eq!(sessions[0].end_percent, Some(100));
-        assert!(sessions[0].completed);
-
-        // A second session is listed newest first.
-        let second = store
-            .start_charging_session("mouse", 9000, Some(10))
-            .unwrap();
-        store
-            .finish_charging_session(second, 9500, Some(30), false)
-            .unwrap();
-        let sessions = store.charging_sessions("mouse", 10).unwrap();
-        assert_eq!(sessions.len(), 2);
-        assert_eq!(sessions[0].start_ts, 9000);
-        assert!(!sessions[0].completed);
     }
 }

@@ -2,21 +2,19 @@
 //! history, runs optimizations and auto-optimization, and posts events to the UI.
 
 use crate::platform::{self, TrayStatus};
-use chrono::Utc;
+use chrono::{Local, TimeZone, Utc};
 use deryxen_core::battery::{BatterySnapshot, PowerSource};
 use deryxen_core::battery_win::read_battery_snapshot;
 use deryxen_core::battery_win::{read_battery_details, BatteryDetails};
 use deryxen_core::format;
 use deryxen_core::history::HistoryStore;
-use deryxen_core::history::WirelessSample;
 use deryxen_core::memory::{clean_memory, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::network::{self, NetworkSpeed, SpeedTracker};
 use deryxen_core::process::{top_processes, ProcessInfo};
 use deryxen_core::settings::CleanAreas;
 use deryxen_core::settings::{AutoMode, Settings};
-use deryxen_core::wireless::{self, DeviceTracker, WirelessDevice};
+use deryxen_core::wellbeing::{self, ForegroundState, TrackerConfig, UsageSegment, UsageTracker};
 use eframe::egui;
-use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -38,12 +36,11 @@ pub struct RuntimeConfig {
     pub low_battery_notifications: bool,
     pub low_battery_percent: u8,
     pub run_on_low_priority: bool,
-    pub wireless_enabled: bool,
-    pub wireless_poll_seconds: u64,
-    pub wireless_record_history: bool,
-    pub wireless_retention_days: i64,
     pub network_enabled: bool,
     pub network_poll_ms: u64,
+    pub wellbeing_enabled: bool,
+    pub wellbeing_idle_ms: u32,
+    pub wellbeing_exclusions: Vec<String>,
 }
 
 impl From<&Settings> for RuntimeConfig {
@@ -63,12 +60,11 @@ impl From<&Settings> for RuntimeConfig {
             low_battery_notifications: s.battery.low_battery_notifications,
             low_battery_percent: s.battery.low_battery_percent,
             run_on_low_priority: s.cleaner.run_on_low_priority,
-            wireless_enabled: s.wireless.enabled,
-            wireless_poll_seconds: s.wireless.poll_seconds.clamp(5, 300) as u64,
-            wireless_record_history: s.wireless.record_history,
-            wireless_retention_days: s.wireless.history_retention_days.clamp(1, 3650) as i64,
             network_enabled: s.network.enabled,
             network_poll_ms: s.network.interval_ms.clamp(500, 5000) as u64,
+            wellbeing_enabled: s.wellbeing.enabled,
+            wellbeing_idle_ms: s.wellbeing.idle_seconds.saturating_mul(1000),
+            wellbeing_exclusions: s.wellbeing.exclusions.clone(),
         }
     }
 }
@@ -79,8 +75,6 @@ pub enum WorkerCmd {
         exclusions: Vec<String>,
         trigger: String,
     },
-    /// Poll wireless devices now (used by the Refresh button).
-    RefreshWireless,
     /// Stop the worker at application exit.
     Shutdown,
 }
@@ -93,10 +87,10 @@ pub enum AppEvent {
     CleanFinished(CleanReport),
     HistoryUpdated,
     LowBattery(BatterySnapshot),
-    /// Fresh wireless device list (empty after monitoring is turned off).
-    Wireless(Vec<WirelessDevice>),
     /// Fresh live network throughput reading.
     Network(NetworkSpeed),
+    /// New screen-time rows were stored; refresh the Digital Wellbeing view.
+    WellbeingUpdated,
 }
 
 pub fn spawn_worker(
@@ -125,12 +119,9 @@ pub fn spawn_worker(
                 last_auto_clean_epoch: 0,
                 low_notified: false,
                 last_memory: MemoryStats::default(),
-                wireless_tracker: DeviceTracker::default(),
-                last_wireless_prune_epoch: 0,
-                last_wireless_saved: HashMap::new(),
-                wireless_was_enabled: true,
                 network_tracker: SpeedTracker::default(),
                 network_was_enabled: true,
+                wellbeing: WellbeingRecorder::new(),
             };
             worker.run();
         }) {
@@ -158,12 +149,9 @@ struct Worker {
     last_auto_clean_epoch: i64,
     low_notified: bool,
     last_memory: MemoryStats,
-    wireless_tracker: DeviceTracker,
-    last_wireless_prune_epoch: i64,
-    last_wireless_saved: HashMap<String, (i64, Option<u8>, bool, bool)>,
-    wireless_was_enabled: bool,
     network_tracker: SpeedTracker,
     network_was_enabled: bool,
+    wellbeing: WellbeingRecorder,
 }
 
 impl Worker {
@@ -184,12 +172,12 @@ impl Worker {
         let mut next_poll = now;
         let mut next_processes = now;
         let mut next_memory = now;
-        let mut next_wireless = now;
         let mut next_network = now;
+        let mut next_wellbeing = now;
         self.last_auto_epoch = Utc::now().timestamp();
         loop {
             let now = Instant::now();
-            // Memory is cheap to read and feeds the dock ring, so refresh it
+            // Memory is cheap to read and feeds the live cards, so refresh it
             // more often than the battery poll. Two seconds stays light.
             if now >= next_memory {
                 let memory = memory_stats();
@@ -209,17 +197,15 @@ impl Worker {
                 self.send(AppEvent::Processes(procs));
                 next_processes = Instant::now() + Duration::from_secs(4);
             }
-            if now >= next_wireless {
-                self.poll_wireless();
-                let cfg = self.cfg();
-                next_wireless =
-                    Instant::now() + Duration::from_secs(cfg.wireless_poll_seconds.clamp(5, 300));
-            }
             if now >= next_network {
                 self.poll_network();
                 let cfg = self.cfg();
                 next_network =
                     Instant::now() + Duration::from_millis(cfg.network_poll_ms.clamp(500, 5000));
+            }
+            if now >= next_wellbeing {
+                self.poll_wellbeing();
+                next_wellbeing = Instant::now() + Duration::from_secs(1);
             }
             match self.cmd_rx.recv_timeout(Duration::from_millis(150)) {
                 Ok(WorkerCmd::Clean {
@@ -233,15 +219,17 @@ impl Worker {
                     next_poll = Instant::now();
                     next_processes = Instant::now();
                     next_memory = Instant::now();
-                    next_wireless = Instant::now();
                     next_network = Instant::now();
                 }
-                Ok(WorkerCmd::RefreshWireless) => {
-                    self.poll_wireless();
+                Ok(WorkerCmd::Shutdown) => {
+                    self.finish_wellbeing();
+                    break;
                 }
-                Ok(WorkerCmd::Shutdown) => break,
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.finish_wellbeing();
+                    break;
+                }
             }
         }
     }
@@ -350,84 +338,6 @@ impl Worker {
         }
     }
 
-    /// Poll wireless devices, keep their state across missed polls, and store
-    /// meaningful history samples plus charging sessions when history is on.
-    fn poll_wireless(&mut self) {
-        let cfg = self.cfg();
-        if !cfg.wireless_enabled {
-            if self.wireless_was_enabled {
-                self.wireless_was_enabled = false;
-                self.wireless_tracker = DeviceTracker::default();
-                self.last_wireless_saved.clear();
-                self.send(AppEvent::Wireless(Vec::new()));
-            }
-            return;
-        }
-        self.wireless_was_enabled = true;
-        let epoch = Utc::now().timestamp();
-        let fresh = wireless::poll_devices();
-        let devices = self.wireless_tracker.update(fresh, epoch);
-
-        if cfg.wireless_record_history && !devices.is_empty() {
-            if let Ok(db) = self.db.lock() {
-                for d in &devices {
-                    // Only real readings are stored. Connected/sleep changes that
-                    // carry the last reading are stored once when they happen.
-                    let reading = d.percent.is_some();
-                    let prev = self.last_wireless_saved.get(&d.id).copied();
-                    let changed = match prev {
-                        None => reading,
-                        Some((ts, pct, charging, connected)) => {
-                            pct != d.percent
-                                || charging != d.charging
-                                || connected != d.connected
-                                || (reading && epoch - ts >= 300)
-                        }
-                    };
-                    if changed {
-                        let sample = WirelessSample {
-                            device_id: d.id.clone(),
-                            ts: epoch,
-                            percent: d.percent,
-                            charging: d.charging && d.connected && !d.sleeping,
-                            connected: d.connected,
-                        };
-                        if db.insert_wireless_sample(&sample).is_ok() {
-                            self.last_wireless_saved.insert(
-                                d.id.clone(),
-                                (epoch, d.percent, sample.charging, d.connected),
-                            );
-                        }
-                    }
-                    // Charging session tracking.
-                    let open = db.open_charging_session(&d.id).ok().flatten();
-                    let charging_now = d.charging && d.connected && !d.sleeping;
-                    match (charging_now, open) {
-                        (true, None) => {
-                            let _ = db.start_charging_session(&d.id, epoch, d.percent);
-                        }
-                        (false, Some(session)) => {
-                            let completed = d.connected && d.percent == Some(100);
-                            let _ =
-                                db.finish_charging_session(session.id, epoch, d.percent, completed);
-                        }
-                        _ => {}
-                    }
-                }
-                if self.last_wireless_prune_epoch == 0
-                    || epoch - self.last_wireless_prune_epoch >= 43_200
-                {
-                    self.last_wireless_prune_epoch = epoch;
-                    let cutoff = epoch - cfg.wireless_retention_days * 86_400;
-                    let _ = db.prune_wireless_samples(cutoff);
-                }
-            }
-        } else if cfg.wireless_record_history && devices.is_empty() {
-            // Keep pruning even when no device is currently visible.
-        }
-        self.send(AppEvent::Wireless(devices));
-    }
-
     /// Measure real interface throughput on one shared worker thread. When the
     /// feature is off, no counters are read and the UI receives an empty value.
     fn poll_network(&mut self) {
@@ -452,6 +362,52 @@ impl Worker {
             status.network = reading;
         }
         self.send(AppEvent::Network(reading));
+    }
+
+    /// Track the foreground app once a second. This is cheap: one window
+    /// lookup, one process query and one last-input query. It does not touch
+    /// the UI thread. Segments are written at app switches and every 15 s.
+    fn poll_wellbeing(&mut self) {
+        let cfg = self.cfg();
+        let epoch_ms = Utc::now().timestamp_millis();
+        let state = if cfg.wellbeing_enabled {
+            wellbeing::read_foreground_state()
+        } else {
+            // No Windows query while tracking is off.
+            ForegroundState::default()
+        };
+        let tracker_cfg = TrackerConfig {
+            idle_ms: cfg.wellbeing_idle_ms.max(5_000),
+            max_gap_ms: 5_000,
+        };
+        let wrote = match self.db.lock() {
+            Ok(db) => process_wellbeing_tick(
+                &mut self.wellbeing,
+                &db,
+                epoch_ms,
+                &state,
+                &tracker_cfg,
+                &cfg.wellbeing_exclusions,
+                cfg.wellbeing_enabled,
+                &Local,
+            ),
+            Err(_) => false,
+        };
+        if wrote {
+            self.send(AppEvent::WellbeingUpdated);
+        }
+    }
+
+    /// Store the current in-progress app segment on shutdown.
+    fn finish_wellbeing(&mut self) {
+        let epoch_ms = Utc::now().timestamp_millis();
+        let wrote = match self.db.lock() {
+            Ok(db) => finish_wellbeing_tracking(&mut self.wellbeing, &db, epoch_ms, &Local),
+            Err(_) => false,
+        };
+        if wrote {
+            self.send(AppEvent::WellbeingUpdated);
+        }
     }
 
     fn execute_clean(
@@ -545,3 +501,761 @@ fn set_priority_low(low: bool) {
 
 #[cfg(not(windows))]
 fn set_priority_low(_low: bool) {}
+
+/// Flush interval for an in-progress app segment, in milliseconds.
+const WELLBEING_FLUSH_MS: i64 = 15_000;
+
+/// Tracking state kept between worker ticks. It is separate from the worker
+/// thread so the worker-to-database path can be tested without Windows APIs.
+pub(crate) struct WellbeingRecorder {
+    tracker: UsageTracker,
+    was_enabled: bool,
+    last_flush_ms: i64,
+}
+
+impl WellbeingRecorder {
+    pub(crate) fn new() -> Self {
+        Self {
+            tracker: UsageTracker::new(),
+            was_enabled: false,
+            last_flush_ms: 0,
+        }
+    }
+
+    /// Feed one observation and return the segments that are ready to store.
+    /// Handles enable/disable transitions and the periodic flush.
+    pub(crate) fn tick(
+        &mut self,
+        now_ms: i64,
+        state: &ForegroundState,
+        cfg: &TrackerConfig,
+        exclusions: &[String],
+        enabled: bool,
+    ) -> Vec<UsageSegment> {
+        if !enabled {
+            if self.was_enabled {
+                self.was_enabled = false;
+                return self.tracker.stop(now_ms);
+            }
+            return Vec::new();
+        }
+        if !self.was_enabled {
+            self.was_enabled = true;
+            let _ = self.tracker.stop(now_ms);
+        }
+        let mut segments = self.tracker.update(now_ms, state, cfg, exclusions);
+        if now_ms - self.last_flush_ms >= WELLBEING_FLUSH_MS {
+            self.last_flush_ms = now_ms;
+            segments.extend(self.tracker.flush(now_ms));
+        }
+        segments
+    }
+
+    /// Flush and clear all state on shutdown.
+    pub(crate) fn finish(&mut self, now_ms: i64) -> Vec<UsageSegment> {
+        self.tracker.stop(now_ms)
+    }
+}
+
+/// Store finished segments in the local database, split at local midnight of
+/// the given time zone. Returns true when at least one row was written.
+pub(crate) fn store_usage<Tz: TimeZone>(
+    db: &HistoryStore,
+    segments: &[UsageSegment],
+    tz: &Tz,
+) -> bool {
+    let mut wrote = false;
+    for segment in segments {
+        for (day, ms) in wellbeing::split_interval_by_day(segment.start_ms, segment.end_ms, tz) {
+            if ms <= 0 {
+                continue;
+            }
+            if db
+                .add_app_usage(
+                    &day,
+                    &segment.app.key,
+                    &segment.app.name,
+                    segment.app.path.as_deref(),
+                    ms,
+                )
+                .is_ok()
+            {
+                wrote = true;
+            }
+        }
+    }
+    wrote
+}
+
+/// One worker tracking step: feed the sample, then write finished segments.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn process_wellbeing_tick<Tz: TimeZone>(
+    recorder: &mut WellbeingRecorder,
+    db: &HistoryStore,
+    now_ms: i64,
+    state: &ForegroundState,
+    cfg: &TrackerConfig,
+    exclusions: &[String],
+    enabled: bool,
+    tz: &Tz,
+) -> bool {
+    let segments = recorder.tick(now_ms, state, cfg, exclusions, enabled);
+    store_usage(db, &segments, tz)
+}
+
+/// Shutdown step: flush the in-progress segment into the database.
+pub(crate) fn finish_wellbeing_tracking<Tz: TimeZone>(
+    recorder: &mut WellbeingRecorder,
+    db: &HistoryStore,
+    now_ms: i64,
+    tz: &Tz,
+) -> bool {
+    let segments = recorder.finish(now_ms);
+    store_usage(db, &segments, tz)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::FixedOffset;
+    use deryxen_core::wellbeing::app_from_path;
+
+    /// Fixed epoch milliseconds for the tests. With UTC this is 16:00 in the
+    /// afternoon, far from midnight.
+    const T0: i64 = 1_800_000_000_000;
+
+    fn cfg() -> TrackerConfig {
+        TrackerConfig::default()
+    }
+
+    fn utc() -> FixedOffset {
+        FixedOffset::east_opt(0).unwrap()
+    }
+
+    fn day_of(ms: i64, tz: &FixedOffset) -> String {
+        tz.timestamp_millis_opt(ms)
+            .single()
+            .unwrap()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string()
+    }
+
+    fn active(name: &str) -> ForegroundState {
+        ForegroundState {
+            app: Some(app_from_path(&format!(r"C:\Apps\{name}"))),
+            idle_ms: 0,
+        }
+    }
+
+    fn idle(name: &str, idle_ms: u32) -> ForegroundState {
+        ForegroundState {
+            app: Some(app_from_path(&format!(r"C:\Apps\{name}"))),
+            idle_ms,
+        }
+    }
+
+    fn step_cfg(
+        recorder: &mut WellbeingRecorder,
+        db: &HistoryStore,
+        now_ms: i64,
+        state: &ForegroundState,
+        cfg: &TrackerConfig,
+        exclusions: &[String],
+        enabled: bool,
+    ) -> bool {
+        process_wellbeing_tick(
+            recorder,
+            db,
+            now_ms,
+            state,
+            cfg,
+            exclusions,
+            enabled,
+            &utc(),
+        )
+    }
+
+    fn step(
+        recorder: &mut WellbeingRecorder,
+        db: &HistoryStore,
+        now_ms: i64,
+        state: &ForegroundState,
+        exclusions: &[String],
+        enabled: bool,
+    ) -> bool {
+        step_cfg(recorder, db, now_ms, state, &cfg(), exclusions, enabled)
+    }
+
+    fn day_total(db: &HistoryStore, day: &str) -> i64 {
+        db.app_usage_day_total(day).unwrap()
+    }
+
+    #[test]
+    fn worker_ticks_store_usage_at_flush_and_app_switch() {
+        let db = HistoryStore::open_in_memory().unwrap();
+        let mut recorder = WellbeingRecorder::new();
+        let exclusions: Vec<String> = Vec::new();
+        let day = day_of(T0, &utc());
+
+        // Five seconds in Notepad stay in memory until the 15 second flush.
+        for sec in 0..=4 {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &active("notepad.exe"),
+                &exclusions,
+                true
+            ));
+        }
+        assert!(db.app_usage_for_day(&day).unwrap().is_empty());
+
+        // One tick per second until the flush interval. No row is written yet.
+        for sec in 5..=14 {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &active("notepad.exe"),
+                &exclusions,
+                true
+            ));
+        }
+        assert!(db.app_usage_for_day(&day).unwrap().is_empty());
+
+        // The flush stores the in-progress segment once.
+        assert!(step(
+            &mut recorder,
+            &db,
+            T0 + 15_000,
+            &active("notepad.exe"),
+            &exclusions,
+            true
+        ));
+        let rows = db.app_usage_for_day(&day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app_key, "notepad.exe");
+        assert_eq!(rows[0].app_name, "notepad");
+        assert_eq!(rows[0].app_path.as_deref(), Some(r"C:\Apps\notepad.exe"));
+        assert_eq!(rows[0].duration_ms, 15_000);
+
+        // The switch after the flush starts Code at the flush time. The
+        // in-progress Code segment is written only on the next switch, flush
+        // or shutdown, so this tick adds no row.
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0 + 16_000,
+            &active("code.exe"),
+            &exclusions,
+            true
+        ));
+        for sec in 17..=20 {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &active("code.exe"),
+                &exclusions,
+                true
+            ));
+        }
+        assert_eq!(day_total(&db, &day), 15_000);
+
+        // Shutdown flush stores the remaining Code time.
+        assert!(finish_wellbeing_tracking(
+            &mut recorder,
+            &db,
+            T0 + 20_000,
+            &utc()
+        ));
+        let rows = db.app_usage_for_day(&day).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].app_key, "notepad.exe");
+        assert_eq!(rows[0].duration_ms, 15_000);
+        assert_eq!(rows[1].app_key, "code.exe");
+        assert_eq!(rows[1].duration_ms, 5_000);
+        assert_eq!(day_total(&db, &day), 20_000);
+    }
+
+    #[test]
+    fn disable_flushes_current_app_and_enable_resumes_without_the_gap() {
+        let db = HistoryStore::open_in_memory().unwrap();
+        let mut recorder = WellbeingRecorder::new();
+        let exclusions: Vec<String> = Vec::new();
+        let day = day_of(T0, &utc());
+        let state = active("notepad.exe");
+
+        // Two seconds of tracking, then the user turns tracking off.
+        for sec in 0..=2 {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &state,
+                &exclusions,
+                true
+            ));
+        }
+        assert_eq!(day_total(&db, &day), 0);
+        assert!(step(
+            &mut recorder,
+            &db,
+            T0 + 3_000,
+            &state,
+            &exclusions,
+            false
+        ));
+        assert_eq!(day_total(&db, &day), 2_000);
+
+        // While disabled, active foreground samples add nothing.
+        for sec in 4..=6 {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &state,
+                &exclusions,
+                false
+            ));
+        }
+        assert_eq!(day_total(&db, &day), 2_000);
+
+        // Re-enabling starts a fresh segment. The disabled minute is not counted.
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0 + 60_000,
+            &state,
+            &exclusions,
+            true
+        ));
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0 + 61_000,
+            &state,
+            &exclusions,
+            true
+        ));
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0 + 62_000,
+            &state,
+            &exclusions,
+            true
+        ));
+        assert!(finish_wellbeing_tracking(
+            &mut recorder,
+            &db,
+            T0 + 62_000,
+            &utc()
+        ));
+        let rows = db.app_usage_for_day(&day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_ms, 4_000);
+    }
+
+    #[test]
+    fn tracking_that_starts_disabled_counts_only_after_enable() {
+        let db = HistoryStore::open_in_memory().unwrap();
+        let mut recorder = WellbeingRecorder::new();
+        let exclusions: Vec<String> = Vec::new();
+        let day = day_of(T0, &utc());
+        let state = active("notepad.exe");
+
+        for sec in 0..=2 {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &state,
+                &exclusions,
+                false
+            ));
+        }
+        assert_eq!(day_total(&db, &day), 0);
+
+        for sec in 10..=12 {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &state,
+                &exclusions,
+                true
+            ));
+        }
+        assert!(finish_wellbeing_tracking(
+            &mut recorder,
+            &db,
+            T0 + 12_000,
+            &utc()
+        ));
+        let rows = db.app_usage_for_day(&day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_ms, 2_000);
+    }
+
+    #[test]
+    fn shutdown_flush_stores_the_in_progress_segment_once() {
+        let db = HistoryStore::open_in_memory().unwrap();
+        let mut recorder = WellbeingRecorder::new();
+        let exclusions: Vec<String> = Vec::new();
+        let day = day_of(T0, &utc());
+        let state = active("notepad.exe");
+
+        for sec in 0..=4 {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &state,
+                &exclusions,
+                true
+            ));
+        }
+        // Nothing reached the database before shutdown.
+        assert_eq!(day_total(&db, &day), 0);
+
+        assert!(finish_wellbeing_tracking(
+            &mut recorder,
+            &db,
+            T0 + 4_000,
+            &utc()
+        ));
+        assert_eq!(day_total(&db, &day), 4_000);
+
+        // A second shutdown flush has nothing left to store.
+        assert!(!finish_wellbeing_tracking(
+            &mut recorder,
+            &db,
+            T0 + 5_000,
+            &utc()
+        ));
+        assert_eq!(day_total(&db, &day), 4_000);
+
+        // The gap between the flush and the next sample is not counted.
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0 + 10_000,
+            &state,
+            &exclusions,
+            true
+        ));
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0 + 11_000,
+            &state,
+            &exclusions,
+            true
+        ));
+        assert!(finish_wellbeing_tracking(
+            &mut recorder,
+            &db,
+            T0 + 11_000,
+            &utc()
+        ));
+        let rows = db.app_usage_for_day(&day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].duration_ms, 5_000);
+    }
+
+    #[test]
+    fn worker_flush_splits_usage_at_local_midnight() {
+        let tz = FixedOffset::east_opt(2 * 3_600).unwrap();
+        let local_start = chrono::NaiveDate::from_ymd_opt(2026, 12, 22)
+            .unwrap()
+            .and_hms_opt(23, 59, 50)
+            .unwrap();
+        // Local 23:59:50 in UTC+02:00 is 21:59:50 UTC.
+        let start = local_start.and_utc().timestamp_millis() - 2 * 3_600_000;
+        let state = active("notepad.exe");
+        let exclusions: Vec<String> = Vec::new();
+
+        let db = HistoryStore::open_in_memory().unwrap();
+        let mut recorder = WellbeingRecorder::new();
+        for sec in 0..=30 {
+            process_wellbeing_tick(
+                &mut recorder,
+                &db,
+                start + sec * 1000,
+                &state,
+                &cfg(),
+                &exclusions,
+                true,
+                &tz,
+            );
+        }
+        // The flush at +15 s crosses local midnight at +10 s.
+        let before = db.app_usage_for_day("2026-12-22").unwrap();
+        let after = db.app_usage_for_day("2026-12-23").unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].duration_ms, 10_000);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].app_key, "notepad.exe");
+        assert_eq!(after[0].duration_ms, 20_000);
+        assert_eq!(
+            db.daily_usage_totals("2026-12-22", "2026-12-23").unwrap(),
+            vec![
+                ("2026-12-22".to_string(), 10_000),
+                ("2026-12-23".to_string(), 20_000)
+            ]
+        );
+
+        // The same timestamps with no offset stay on 22 December.
+        let utc_db = HistoryStore::open_in_memory().unwrap();
+        let mut utc_recorder = WellbeingRecorder::new();
+        for sec in 0..=30 {
+            process_wellbeing_tick(
+                &mut utc_recorder,
+                &utc_db,
+                start + sec * 1000,
+                &state,
+                &cfg(),
+                &exclusions,
+                true,
+                &utc(),
+            );
+        }
+        assert_eq!(
+            utc_db.app_usage_for_day("2026-12-22").unwrap()[0].duration_ms,
+            30_000
+        );
+        assert!(utc_db.app_usage_for_day("2026-12-23").unwrap().is_empty());
+    }
+
+    #[test]
+    fn exclusions_system_apps_and_missing_foreground_never_reach_the_database() {
+        let db = HistoryStore::open_in_memory().unwrap();
+        let mut recorder = WellbeingRecorder::new();
+        let exclusions = vec!["Chrome.exe".to_string()];
+        let day = day_of(T0, &utc());
+
+        // Notepad is counted until the user switches to the excluded browser.
+        // The process name matches without regard to letter case.
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0,
+            &active("notepad.exe"),
+            &exclusions,
+            true
+        ));
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0 + 1000,
+            &active("NOTEPAD.exe"),
+            &exclusions,
+            true
+        ));
+        assert!(!step(
+            &mut recorder,
+            &db,
+            T0 + 2000,
+            &active("notepad.exe"),
+            &exclusions,
+            true
+        ));
+        assert!(db.app_usage_for_day(&day).unwrap().is_empty());
+
+        // Switching to the excluded browser stores Notepad and counts no Chrome time.
+        assert!(step(
+            &mut recorder,
+            &db,
+            T0 + 3000,
+            &active("chrome.exe"),
+            &exclusions,
+            true
+        ));
+        let rows = db.app_usage_for_day(&day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app_key, "notepad.exe");
+        assert_eq!(rows[0].duration_ms, 2_000);
+
+        // Excluded app, Windows shell, Deryxen itself and no foreground window.
+        for (sec, state) in [
+            (4, active("chrome.exe")),
+            (5, active("explorer.exe")),
+            (6, active("deryxen.exe")),
+            (7, ForegroundState::default()),
+        ] {
+            assert!(!step(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &state,
+                &exclusions,
+                true
+            ));
+        }
+        assert!(!finish_wellbeing_tracking(
+            &mut recorder,
+            &db,
+            T0 + 7000,
+            &utc()
+        ));
+        let rows = db.app_usage_for_day(&day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app_key, "notepad.exe");
+        assert_eq!(rows[0].duration_ms, 2_000);
+    }
+
+    #[test]
+    fn idle_time_pauses_worker_tracking_and_resumes_on_input() {
+        let db = HistoryStore::open_in_memory().unwrap();
+        let mut recorder = WellbeingRecorder::new();
+        let exclusions: Vec<String> = Vec::new();
+        let day = day_of(T0, &utc());
+        let idle_cfg = TrackerConfig {
+            idle_ms: 5_000,
+            max_gap_ms: 5_000,
+        };
+
+        for sec in 0..=3 {
+            assert!(!step_cfg(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &active("notepad.exe"),
+                &idle_cfg,
+                &exclusions,
+                true
+            ));
+        }
+        // Five seconds without input reaches the threshold and pauses counting.
+        assert!(step_cfg(
+            &mut recorder,
+            &db,
+            T0 + 4_000,
+            &idle("notepad.exe", 5_000),
+            &idle_cfg,
+            &exclusions,
+            true
+        ));
+        assert_eq!(day_total(&db, &day), 3_000);
+
+        // Still away: no new rows.
+        for (sec, idle_ms) in [(5, 6_000), (6, 7_000)] {
+            assert!(!step_cfg(
+                &mut recorder,
+                &db,
+                T0 + sec * 1000,
+                &idle("notepad.exe", idle_ms),
+                &idle_cfg,
+                &exclusions,
+                true
+            ));
+        }
+        assert_eq!(day_total(&db, &day), 3_000);
+
+        // Input returns: counting resumes 300 ms before this sample.
+        assert!(!step_cfg(
+            &mut recorder,
+            &db,
+            T0 + 7_000,
+            &idle("notepad.exe", 300),
+            &idle_cfg,
+            &exclusions,
+            true
+        ));
+        assert!(!step_cfg(
+            &mut recorder,
+            &db,
+            T0 + 8_000,
+            &active("notepad.exe"),
+            &idle_cfg,
+            &exclusions,
+            true
+        ));
+        assert!(finish_wellbeing_tracking(
+            &mut recorder,
+            &db,
+            T0 + 8_000,
+            &utc()
+        ));
+        let rows = db.app_usage_for_day(&day).unwrap();
+        assert_eq!(rows.len(), 1);
+        // 3 s before idle + 1.3 s after returning (6.7 s to 8 s).
+        assert_eq!(rows[0].duration_ms, 4_300);
+    }
+
+    #[test]
+    fn usage_history_survives_a_recorder_restart_on_disk() {
+        let path = std::env::temp_dir().join(format!(
+            "deryxen-worker-usage-test-{}.db",
+            std::process::id()
+        ));
+        let clean = |path: &std::path::Path| {
+            let base = path.display().to_string();
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{base}{suffix}"));
+            }
+        };
+        clean(&path);
+        let day = day_of(T0, &utc());
+        let exclusions: Vec<String> = Vec::new();
+
+        {
+            let db = HistoryStore::open(&path).unwrap();
+            let mut recorder = WellbeingRecorder::new();
+            for sec in 0..=3 {
+                process_wellbeing_tick(
+                    &mut recorder,
+                    &db,
+                    T0 + sec * 1000,
+                    &active("notepad.exe"),
+                    &cfg(),
+                    &exclusions,
+                    true,
+                    &utc(),
+                );
+            }
+            assert!(finish_wellbeing_tracking(
+                &mut recorder,
+                &db,
+                T0 + 3_000,
+                &utc()
+            ));
+        }
+
+        // Reopen the database with a new recorder, as after an app restart.
+        {
+            let db = HistoryStore::open(&path).unwrap();
+            assert_eq!(db.app_usage_for_day(&day).unwrap()[0].duration_ms, 3_000);
+            let mut recorder = WellbeingRecorder::new();
+            let restart = T0 + 3_600_000;
+            for sec in 0..=2 {
+                process_wellbeing_tick(
+                    &mut recorder,
+                    &db,
+                    restart + sec * 1000,
+                    &active("code.exe"),
+                    &cfg(),
+                    &exclusions,
+                    true,
+                    &utc(),
+                );
+            }
+            assert!(finish_wellbeing_tracking(
+                &mut recorder,
+                &db,
+                restart + 2_000,
+                &utc()
+            ));
+            let rows = db.app_usage_for_day(&day).unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].app_key, "notepad.exe");
+            assert_eq!(rows[0].duration_ms, 3_000);
+            assert_eq!(rows[1].app_key, "code.exe");
+            assert_eq!(rows[1].duration_ms, 2_000);
+            assert_eq!(db.app_usage_day_total(&day).unwrap(), 5_000);
+        }
+        clean(&path);
+    }
+}

@@ -5,28 +5,25 @@ use crate::theme::{self, Palette, ThemeMode};
 use crate::updater::{self, DownloadEvent};
 use crate::widgets::{self, Icon, Tone};
 use crate::worker::{self, AppEvent, RuntimeConfig, WorkerCmd};
-use chrono::Utc;
+use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
 use deryxen_core::battery::{
     build_chart, compute_stats, BatterySample, BatterySnapshot, BatteryStats, ChartPoint,
     HistoryRange,
 };
 use deryxen_core::battery_win::{read_battery_snapshot, BatteryDetails};
-use deryxen_core::dock::{self, RunningApp};
 use deryxen_core::drive_cleaner::{CleanResult, ScanResult, SpaceNode};
 use deryxen_core::format;
-use deryxen_core::history::{ChargingSession, CleanEventRow, HistoryStore, WirelessSample};
+use deryxen_core::history::{AppUsageRow, CleanEventRow, HistoryStore};
 use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::network::format_rate;
 use deryxen_core::process::ProcessInfo;
-use deryxen_core::settings::{AppPaths, HotkeySpec, PinnedApp, Settings};
+use deryxen_core::settings::{AppPaths, HotkeySpec, Settings};
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update::ReleaseInfo;
-use deryxen_core::wireless::{AlertTracker, HistoryPoint, WirelessDevice};
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Frame, Layout, Margin, RichText, Stroke, TextureHandle,
 };
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -36,14 +33,19 @@ pub fn now_ts() -> i64 {
     Utc::now().timestamp()
 }
 
+/// Monday of the week that contains `day`.
+pub(crate) fn monday_of(day: NaiveDate) -> NaiveDate {
+    let offset = day.weekday().num_days_from_monday() as i64;
+    day - ChronoDuration::days(offset)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Dashboard,
-    Dock,
     Memory,
     Battery,
-    Wireless,
     DriveCleaner,
+    Wellbeing,
     Settings,
 }
 
@@ -51,11 +53,10 @@ impl Screen {
     pub fn label(self) -> &'static str {
         match self {
             Screen::Dashboard => "Overview",
-            Screen::Dock => "Dock",
             Screen::Memory => "Memory Cleaner",
             Screen::Battery => "Battery Monitor",
-            Screen::Wireless => "Wireless Devices",
             Screen::DriveCleaner => "Drive Cleaner",
+            Screen::Wellbeing => "Digital Wellbeing",
             Screen::Settings => "Settings",
         }
     }
@@ -63,11 +64,10 @@ impl Screen {
     pub fn nav_label(self) -> &'static str {
         match self {
             Screen::Dashboard => "Overview",
-            Screen::Dock => "Dock",
             Screen::Memory => "Memory Cleaner",
             Screen::Battery => "Battery Monitor",
-            Screen::Wireless => "Wireless Devices",
             Screen::DriveCleaner => "Drive Cleaner",
+            Screen::Wellbeing => "Digital Wellbeing",
             Screen::Settings => "Settings",
         }
     }
@@ -75,25 +75,21 @@ impl Screen {
     pub fn icon(self) -> Icon {
         match self {
             Screen::Dashboard => Icon::Dashboard,
-            Screen::Dock => Icon::Dock,
             Screen::Memory => Icon::Memory,
             Screen::Battery => Icon::Battery,
-            Screen::Wireless => Icon::Wireless,
             Screen::DriveCleaner => Icon::Folder,
+            Screen::Wellbeing => Icon::Wellbeing,
             Screen::Settings => Icon::Settings,
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Screen::Dashboard => "A calm overview of memory, battery and the dock.",
-            Screen::Dock => "Pin your apps and keep the ones you use within reach.",
+            Screen::Dashboard => "A calm overview of memory, battery and activity.",
             Screen::Memory => "Release cached and unused pages with native Windows APIs.",
             Screen::Battery => "Live battery status, health details and recorded history.",
-            Screen::Wireless => {
-                "Battery levels for wireless mice, keyboards, headsets and controllers."
-            }
             Screen::DriveCleaner => "Scan and clean disk space safely.",
+            Screen::Wellbeing => "Screen time, app usage and daily habits on this PC.",
             Screen::Settings => "Appearance, startup, battery, data and updates.",
         }
     }
@@ -106,7 +102,7 @@ pub enum SettingsSection {
     Startup,
     Hotkey,
     Battery,
-    Wireless,
+    Wellbeing,
     Data,
     About,
 }
@@ -118,7 +114,7 @@ impl SettingsSection {
             SettingsSection::Startup => Icon::Restart,
             SettingsSection::Hotkey => Icon::Settings,
             SettingsSection::Battery => Icon::Battery,
-            SettingsSection::Wireless => Icon::Wireless,
+            SettingsSection::Wellbeing => Icon::Wellbeing,
             SettingsSection::Data => Icon::Folder,
             SettingsSection::About => Icon::Info,
         }
@@ -128,7 +124,7 @@ impl SettingsSection {
         (SettingsSection::Startup, "Startup & window"),
         (SettingsSection::Hotkey, "Global hotkey"),
         (SettingsSection::Battery, "Battery & history"),
-        (SettingsSection::Wireless, "Wireless devices"),
+        (SettingsSection::Wellbeing, "Digital Wellbeing"),
         (SettingsSection::Data, "Data"),
         (SettingsSection::About, "About"),
     ];
@@ -151,8 +147,8 @@ impl SettingsSection {
             SettingsSection::Battery => {
                 "Live status refresh, history recording and low battery alerts."
             }
-            SettingsSection::Wireless => {
-                "Battery monitoring for wireless mice, keyboards, headsets and controllers."
+            SettingsSection::Wellbeing => {
+                "Screen-time tracking, excluded apps and local usage history."
             }
             SettingsSection::Data => "Everything stays on this PC. Deryxen sends no telemetry.",
             SettingsSection::About => {
@@ -191,23 +187,11 @@ pub struct OptimizeNotice {
     pub hovered: bool,
 }
 
-/// The notification shown when a wireless device battery is low.
-#[derive(Clone)]
-pub struct WirelessNotice {
-    pub headline: String,
-    pub line: String,
-    pub shown_at: Instant,
-    pub expires_at: Instant,
-    pub closing_at: Option<Instant>,
-    pub hovered: bool,
-}
-
 /// Human reason text for the notification, based on the real run trigger.
 fn notice_reason(trigger: &str) -> String {
     match trigger {
         "Hotkey" => "Hotkey".to_string(),
         "Tray" => "Tray".to_string(),
-        "Dock" => "Dock".to_string(),
         other if other.starts_with("Auto") => other.to_string(),
         _ => "Manual".to_string(),
     }
@@ -221,22 +205,6 @@ pub struct Toast {
     pub ttl: f32,
 }
 
-#[derive(Clone, Debug)]
-pub struct PinPopup {
-    pub name: String,
-    pub pinned_path: String,
-    pub hwnds: Vec<isize>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PinAction {
-    Cancel,
-    Unpin,
-    Close,
-}
-
-pub const PINNED_POPUP_TEXT: &str = "App is pinned. Unpin it first to close the app.";
-
 pub struct DeryxenApp {
     pub(crate) paths: AppPaths,
     pub(crate) settings: Settings,
@@ -248,13 +216,9 @@ pub struct DeryxenApp {
     pub(crate) palette: Palette,
 
     pub(crate) memory: MemoryStats,
-    /// Brief flash window used by the dock memory ring to show a fresh reading.
-    pub(crate) memory_flash_until: Option<Instant>,
     pub(crate) battery: BatterySnapshot,
     pub(crate) network: deryxen_core::network::NetworkSpeed,
     pub(crate) processes: Vec<ProcessInfo>,
-    pub(crate) running: Vec<RunningApp>,
-    pub(crate) running_refreshed: Instant,
     pub(crate) elevated: bool,
 
     pub(crate) tx: Sender<WorkerCmd>,
@@ -272,10 +236,7 @@ pub struct DeryxenApp {
     pub(crate) cleaning_started: Option<Instant>,
 
     pub(crate) toasts: Vec<Toast>,
-    pub(crate) pin_popup: Option<PinPopup>,
     pub(crate) new_exclusion: String,
-    pub(crate) new_pin_name: String,
-    pub(crate) new_pin_path: String,
     pub(crate) hotkey_error: Option<String>,
     /// True while the shortcut recorder listens for a key combination.
     pub(crate) hotkey_recording: bool,
@@ -287,18 +248,6 @@ pub struct DeryxenApp {
     pub(crate) settings_section: SettingsSection,
     pub(crate) settings_section_started: Instant,
     pub(crate) notice: Option<OptimizeNotice>,
-    pub(crate) wireless: Vec<WirelessDevice>,
-    pub(crate) wireless_alerts: AlertTracker,
-    pub(crate) wireless_history: HashMap<String, Vec<WirelessSample>>,
-    pub(crate) wireless_sessions: HashMap<String, Vec<ChargingSession>>,
-    /// Device id whose dock hover card is open (kept across frames).
-    pub(crate) wireless_hover: Option<String>,
-    /// True while the in-dock Deryxen tray menu is open.
-    pub(crate) dock_app_menu_open: bool,
-    pub(crate) wireless_notice: Option<WirelessNotice>,
-    pub(crate) wireless_edit_id: Option<String>,
-    pub(crate) wireless_edit_name: String,
-    pub(crate) wireless_selected: Option<String>,
     pub(crate) update_phase: UpdatePhase,
     /// Release found by the last successful check.
     pub(crate) update_release: Option<ReleaseInfo>,
@@ -319,6 +268,14 @@ pub struct DeryxenApp {
     pub(crate) drive_space_node: Option<SpaceNode>,
     pub(crate) drive_space_scanning: bool,
     pub(crate) drive_space_rx: Option<Receiver<SpaceNode>>,
+    // Digital Wellbeing state
+    pub(crate) wellbeing_week_start: NaiveDate,
+    pub(crate) wellbeing_selected: NaiveDate,
+    pub(crate) wellbeing_week: Vec<(NaiveDate, i64)>,
+    pub(crate) wellbeing_apps: Vec<AppUsageRow>,
+    pub(crate) wellbeing_apps_expanded: bool,
+    pub(crate) wellbeing_clear_confirm: bool,
+    pub(crate) new_wellbeing_exclusion: String,
     pub(crate) icons: HashMap<String, Option<TextureHandle>>,
     pub(crate) started: Instant,
 
@@ -393,6 +350,8 @@ impl DeryxenApp {
             worker: worker_slot,
         });
 
+        let today = Local::now().date_naive();
+        let week_start = monday_of(today);
         let mut app = Self {
             paths,
             settings,
@@ -403,12 +362,9 @@ impl DeryxenApp {
             dark: palette.is_dark,
             palette,
             memory,
-            memory_flash_until: None,
             battery,
             network: deryxen_core::network::NetworkSpeed::unavailable(),
             processes: Vec::new(),
-            running: Vec::new(),
-            running_refreshed: Instant::now() - Duration::from_secs(10),
             elevated,
             tx,
             rx,
@@ -424,10 +380,7 @@ impl DeryxenApp {
             cleaning: false,
             cleaning_started: None,
             toasts: Vec::new(),
-            pin_popup: None,
             new_exclusion: String::new(),
-            new_pin_name: String::new(),
-            new_pin_path: String::new(),
             hotkey_error: None,
             hotkey_recording: false,
             hotkey_pending: None,
@@ -436,22 +389,19 @@ impl DeryxenApp {
             settings_section: SettingsSection::Appearance,
             settings_section_started: Instant::now(),
             notice: None,
-            wireless: Vec::new(),
-            wireless_alerts: AlertTracker::default(),
-            wireless_history: HashMap::new(),
-            wireless_sessions: HashMap::new(),
-            wireless_hover: None,
-            dock_app_menu_open: false,
-            wireless_notice: None,
-            wireless_edit_id: None,
-            wireless_edit_name: String::new(),
-            wireless_selected: None,
             update_phase: UpdatePhase::Idle,
             update_release: None,
             update_check_rx: None,
             update_download_rx: None,
             update_last_auto_attempt: None,
             quit_requested: false,
+            wellbeing_week_start: week_start,
+            wellbeing_selected: today,
+            wellbeing_week: Vec::new(),
+            wellbeing_apps: Vec::new(),
+            wellbeing_apps_expanded: false,
+            wellbeing_clear_confirm: false,
+            new_wellbeing_exclusion: String::new(),
             icons: HashMap::new(),
             drive_scan: None,
             drive_scanning: false,
@@ -524,7 +474,7 @@ impl DeryxenApp {
         }
 
         app.refresh_history();
-        app.refresh_running();
+        app.refresh_wellbeing();
         app
     }
 
@@ -595,102 +545,85 @@ impl DeryxenApp {
         self.last_clean_event = last_event;
     }
 
-    pub(crate) fn refresh_running(&mut self) {
-        self.running = dock::running_apps();
-        self.running_refreshed = Instant::now();
-    }
-
-    /// Reload stored wireless history for the current device list.
-    pub(crate) fn refresh_wireless_history(&mut self) {
-        let ids: Vec<String> = self.wireless.iter().map(|d| d.id.clone()).collect();
-        let mut history = HashMap::new();
-        let mut sessions = HashMap::new();
-        if let Ok(db) = self.db.lock() {
-            for id in ids {
-                if let Ok(samples) = db.recent_wireless_samples(&id, 240) {
-                    history.insert(id.clone(), samples);
-                }
-                if let Ok(list) = db.charging_sessions(&id, 6) {
-                    sessions.insert(id, list);
-                }
-            }
-        }
-        self.wireless_history = history;
-        self.wireless_sessions = sessions;
-    }
-
-    /// History points for estimates of one device.
-    pub(crate) fn wireless_estimate(&self, device: &WirelessDevice, now: i64) -> Option<String> {
-        let samples = self.wireless_history.get(&device.id)?;
-        let points: Vec<HistoryPoint> = samples
-            .iter()
-            .map(|s| HistoryPoint {
-                ts: s.ts,
-                percent: s.percent,
-                charging: s.charging,
-                connected: s.connected,
-            })
-            .collect();
-        let state = device.state(self.settings.wireless.low_battery_percent, now);
-        let secs = if state == deryxen_core::wireless::DeviceState::Charging {
-            deryxen_core::wireless::estimate_full(&points, now)
-        } else {
-            deryxen_core::wireless::estimate_remaining(&points, now)
-        }?;
-        if state == deryxen_core::wireless::DeviceState::Charging {
-            Some(format!(
-                "Full {}",
-                deryxen_core::wireless::estimate_text(secs)
-            ))
-        } else {
-            Some(format!(
-                "{} left",
-                deryxen_core::wireless::estimate_text(secs)
-            ))
-        }
-    }
-
-    pub(crate) fn request_wireless_refresh(&mut self) {
-        let _ = self.tx.send(WorkerCmd::RefreshWireless);
-    }
-
-    fn show_wireless_notice(&mut self, alert: &deryxen_core::wireless::LowBatteryAlert) {
-        let now = Instant::now();
-        let (headline, line) = alert
-            .text
-            .split_once('\n')
-            .unwrap_or(("Low battery", alert.text.as_str()));
-        self.wireless_notice = Some(WirelessNotice {
-            headline: headline.to_string(),
-            line: line.to_string(),
-            shown_at: now,
-            expires_at: now + Duration::from_secs(6),
-            closing_at: None,
-            hovered: false,
-        });
-    }
-
-    fn tick_wireless_notice(&mut self) {
-        let Some(notice) = self.wireless_notice.as_mut() else {
-            return;
-        };
-        let now = Instant::now();
-        if let Some(closing_at) = notice.closing_at {
-            if now.duration_since(closing_at).as_secs_f32() >= 0.16 {
-                self.wireless_notice = None;
-            }
-            return;
-        }
-        if now >= notice.expires_at && !notice.hovered {
-            notice.closing_at = Some(now);
-        }
-    }
-
     pub(crate) fn set_history_range(&mut self, range: HistoryRange) {
         if self.chart_range != range {
             self.chart_range = range;
             self.refresh_history();
         }
+    }
+
+    /// Reload the visible week and the selected day's application breakdown.
+    pub(crate) fn refresh_wellbeing(&mut self) {
+        let from = self.wellbeing_week_start.format("%Y-%m-%d").to_string();
+        let to = (self.wellbeing_week_start + ChronoDuration::days(6))
+            .format("%Y-%m-%d")
+            .to_string();
+        let selected_key = self.wellbeing_selected.format("%Y-%m-%d").to_string();
+        let Ok(db) = self.db.lock() else {
+            return;
+        };
+        let totals = db.daily_usage_totals(&from, &to).unwrap_or_default();
+        let apps = db.app_usage_for_day(&selected_key).unwrap_or_default();
+        drop(db);
+        self.wellbeing_week = (0..7)
+            .map(|i| {
+                let day = self.wellbeing_week_start + ChronoDuration::days(i);
+                let key = day.format("%Y-%m-%d").to_string();
+                let ms = totals
+                    .iter()
+                    .find(|(d, _)| *d == key)
+                    .map(|(_, ms)| *ms)
+                    .unwrap_or(0);
+                (day, ms)
+            })
+            .collect();
+        self.wellbeing_apps = apps;
+    }
+
+    /// Select one day in the current week and reload its breakdown.
+    pub(crate) fn select_wellbeing_day(&mut self, day: NaiveDate) {
+        if self.wellbeing_selected != day {
+            self.wellbeing_selected = day;
+            self.wellbeing_apps_expanded = false;
+            self.refresh_wellbeing();
+        }
+    }
+
+    /// Move to a week (Monday start) and select a day inside it.
+    pub(crate) fn set_wellbeing_week(&mut self, week_start: NaiveDate, selected: NaiveDate) {
+        self.wellbeing_week_start = monday_of(week_start);
+        self.wellbeing_selected = selected;
+        self.refresh_wellbeing();
+    }
+
+    /// Cached native application icon for a Digital Wellbeing row.
+    pub(crate) fn app_icon(
+        &mut self,
+        ctx: &egui::Context,
+        app: &AppUsageRow,
+    ) -> Option<TextureHandle> {
+        let key = format!("__app_icon:{}", app.app_key);
+        if let Some(cached) = self.icons.get(&key) {
+            return cached.clone();
+        }
+        let texture = app
+            .app_path
+            .as_deref()
+            .and_then(|path| platform::extract_file_icon(std::path::Path::new(path)))
+            .and_then(|(w, h, rgba)| {
+                if w == 0 || h == 0 || rgba.len() != (w as usize * h as usize * 4) {
+                    return None;
+                }
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                Some(ctx.load_texture(
+                    format!("deryxen_app_{}", app.app_key),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                ))
+            });
+        self.icons.insert(key, texture.clone());
+        texture
     }
 
     // ------------------------------------------------------------------
@@ -796,12 +729,8 @@ impl DeryxenApp {
             match self.rx.try_recv() {
                 Ok(AppEvent::Memory(stats)) => {
                     // Ignore zeroed readings from a temporary API failure so the
-                    // dock never shows a stale or invalid value as current.
+                    // UI never shows a stale or invalid value as current.
                     if stats.total_bytes > 0 {
-                        if stats != self.memory {
-                            self.memory_flash_until =
-                                Some(Instant::now() + Duration::from_millis(450));
-                        }
                         self.memory = stats;
                     }
                 }
@@ -848,35 +777,12 @@ impl DeryxenApp {
                     self.toast(text, tone);
                     self.show_clean_notice(&report);
                     self.last_report = Some(report);
-                    self.refresh_running();
                     self.refresh_history();
                 }
                 Ok(AppEvent::HistoryUpdated) => self.refresh_history(),
-                Ok(AppEvent::Wireless(devices)) => {
-                    self.wireless = devices;
-                    if self
-                        .wireless_hover
-                        .as_ref()
-                        .is_some_and(|id| !self.wireless.iter().any(|d| &d.id == id))
-                    {
-                        self.wireless_hover = None;
-                    }
-                    self.refresh_wireless_history();
-                    let now = now_ts();
-                    let s = &self.settings.wireless;
-                    let alerts = self.wireless_alerts.evaluate(
-                        &self.wireless,
-                        s.enabled && s.notifications,
-                        s.low_battery_percent,
-                        s.notify_cooldown_minutes as i64 * 60,
-                        now,
-                    );
-                    if let Some(first) = alerts.first() {
-                        self.show_wireless_notice(first);
-                    }
-                    for extra in alerts.iter().skip(1) {
-                        let text = extra.text.replace('\n', " ");
-                        self.toast(text, Tone::Warning);
+                Ok(AppEvent::WellbeingUpdated) => {
+                    if self.screen == Screen::Wellbeing {
+                        self.refresh_wellbeing();
                     }
                 }
                 Ok(AppEvent::LowBattery(snapshot)) => {
@@ -1151,168 +1057,6 @@ impl DeryxenApp {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Dock data helpers
-    // ------------------------------------------------------------------
-
-    pub(crate) fn icon_for_path(
-        &mut self,
-        ctx: &egui::Context,
-        path: &str,
-        icon_path: Option<&str>,
-    ) -> Option<TextureHandle> {
-        let key = format!(
-            "{}|{}",
-            path.to_ascii_lowercase(),
-            icon_path.unwrap_or("").to_ascii_lowercase()
-        );
-        if let Some(cached) = self.icons.get(&key) {
-            return cached.clone();
-        }
-        let pixels: Option<(u32, u32, Vec<u8>)> = if let Some(custom) = icon_path {
-            load_icon_file(custom)
-        } else {
-            dock::extract_icon_rgba(path).map(|i| (i.width, i.height, i.rgba))
-        };
-        let texture = pixels.and_then(|(w, h, rgba)| {
-            if w == 0 || h == 0 || rgba.len() != (w * h * 4) as usize {
-                return None;
-            }
-            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-            Some(ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR))
-        });
-        self.icons.insert(key, texture.clone());
-        texture
-    }
-
-    pub(crate) fn pin_running(&mut self, app: &RunningApp) {
-        if self
-            .settings
-            .dock
-            .pinned
-            .iter()
-            .any(|p| dock::paths_match(&app.process_path, &p.path))
-        {
-            return;
-        }
-        self.settings.dock.pinned.push(PinnedApp::new(
-            app.display_name.clone(),
-            app.process_path.clone(),
-        ));
-        self.save_settings();
-        self.toast(
-            format!("{} pinned to the dock.", app.display_name),
-            Tone::Success,
-        );
-    }
-
-    pub(crate) fn pin_manual(&mut self) {
-        let path = self.new_pin_path.trim().to_string();
-        if path.is_empty() {
-            self.toast("Enter an app path first, or use Browse.", Tone::Warning);
-            return;
-        }
-        let expanded = deryxen_core::settings::expand_env_vars(&path);
-        if !Path::new(&expanded).exists() {
-            self.toast(
-                format!("Deryxen could not find \"{expanded}\". Check the path and try again."),
-                Tone::Warning,
-            );
-            return;
-        }
-        if self
-            .settings
-            .dock
-            .pinned
-            .iter()
-            .any(|p| dock::paths_match(&expanded, &p.path))
-        {
-            self.toast("That app is already pinned.", Tone::Info);
-            return;
-        }
-        let name = if self.new_pin_name.trim().is_empty() {
-            dock::friendly_name(
-                Path::new(&expanded)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .as_deref()
-                    .unwrap_or("App"),
-            )
-        } else {
-            self.new_pin_name.trim().to_string()
-        };
-        self.settings
-            .dock
-            .pinned
-            .push(PinnedApp::new(name.clone(), path));
-        self.new_pin_name.clear();
-        self.new_pin_path.clear();
-        self.save_settings();
-        self.toast(format!("{name} pinned to the dock."), Tone::Success);
-    }
-
-    pub(crate) fn remove_pinned_exact(&mut self, pinned_path: &str, name: &str) {
-        self.settings
-            .dock
-            .pinned
-            .retain(|p| !(p.path == pinned_path && p.name == name));
-        self.save_settings();
-    }
-
-    pub(crate) fn unpin_by_index(&mut self, index: usize) {
-        if index < self.settings.dock.pinned.len() {
-            let removed = self.settings.dock.pinned.remove(index);
-            self.save_settings();
-            self.toast(format!("{} unpinned.", removed.name), Tone::Info);
-        }
-    }
-
-    pub(crate) fn move_pinned(&mut self, index: usize, delta: isize) {
-        let len = self.settings.dock.pinned.len();
-        if index >= len {
-            return;
-        }
-        let target = index as isize + delta;
-        if target < 0 || target >= len as isize {
-            return;
-        }
-        self.settings.dock.pinned.swap(index, target as usize);
-        self.save_settings();
-    }
-
-    pub(crate) fn close_app_windows(&mut self, name: &str, hwnds: &[isize]) {
-        let sent = dock::close_windows(hwnds);
-        self.refresh_running();
-        if sent > 0 {
-            self.toast(
-                format!("Asked {name} to close ({sent} window(s))."),
-                Tone::Info,
-            );
-        } else {
-            self.toast(
-                format!("{name} did not accept a close request."),
-                Tone::Warning,
-            );
-        }
-    }
-
-    pub(crate) fn resolve_pin_popup(&mut self, action: PinAction) {
-        let Some(popup) = self.pin_popup.take() else {
-            return;
-        };
-        match action {
-            PinAction::Cancel => {}
-            PinAction::Unpin => {
-                self.remove_pinned_exact(&popup.pinned_path, &popup.name);
-                self.toast(format!("{} was unpinned.", popup.name), Tone::Info);
-            }
-            PinAction::Close => {
-                self.remove_pinned_exact(&popup.pinned_path, &popup.name);
-                self.close_app_windows(&popup.name, &popup.hwnds);
-            }
-        }
-    }
-
     pub(crate) fn elevate_and_restart(&mut self, ctx: &egui::Context) {
         if platform::restart_as_admin() {
             self.quit_requested = true;
@@ -1379,11 +1123,10 @@ impl DeryxenApp {
                         ui.multiply_opacity(fade);
                         match self.screen {
                             Screen::Dashboard => self.dashboard_ui(ui),
-                            Screen::Dock => self.dock_screen_ui(ui),
                             Screen::Memory => self.memory_screen_ui(ui),
                             Screen::Battery => self.battery_screen_ui(ui),
-                            Screen::Wireless => self.wireless_screen_ui(ui),
                             Screen::DriveCleaner => self.drive_cleaner_screen_ui(ui),
+                            Screen::Wellbeing => self.wellbeing_screen_ui(ui),
                             Screen::Settings => self.settings_screen_ui(ui),
                         }
                         ui.add_space(18.0);
@@ -1421,14 +1164,14 @@ impl DeryxenApp {
 
         let mut navigate_to: Option<Screen> = None;
         let groups: [(&str, &[Screen]); 3] = [
-            ("Workspace", &[Screen::Dashboard, Screen::Dock]),
+            ("Workspace", &[Screen::Dashboard]),
             (
                 "Monitor",
                 &[
                     Screen::Memory,
                     Screen::Battery,
-                    Screen::Wireless,
                     Screen::DriveCleaner,
+                    Screen::Wellbeing,
                 ],
             ),
             ("System", &[Screen::Settings]),
@@ -1457,11 +1200,11 @@ impl DeryxenApp {
                 self.screen_started = Instant::now();
             }
             self.screen = target;
-            match target {
-                Screen::Dock => self.refresh_running(),
-                Screen::Battery => self.refresh_history(),
-                Screen::Wireless => self.refresh_wireless_history(),
-                _ => {}
+            if target == Screen::Battery {
+                self.refresh_history();
+            }
+            if target == Screen::Wellbeing {
+                self.refresh_wellbeing();
             }
         }
 
@@ -1681,7 +1424,7 @@ impl DeryxenApp {
             140.0
         };
         let ppp = ctx.pixels_per_point().max(1.0);
-        let (x, y) = match deryxen_core::dock::primary_work_area() {
+        let (x, y) = match platform::primary_work_area() {
             Some(w) => (
                 w.right as f32 / ppp - W - 16.0,
                 w.bottom as f32 / ppp - height - 12.0,
@@ -1719,84 +1462,6 @@ impl DeryxenApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
-    }
-
-    fn show_wireless_notice_overlay(&mut self, ctx: &egui::Context) {
-        let Some(notice) = self.wireless_notice.clone() else {
-            return;
-        };
-        let p = self.palette.clone();
-        const W: f32 = 336.0;
-        const H: f32 = 112.0;
-        let ppp = ctx.pixels_per_point().max(1.0);
-        let (x, y) = match deryxen_core::dock::primary_work_area() {
-            Some(w) => (
-                w.right as f32 / ppp - W - 16.0,
-                w.bottom as f32 / ppp - H - 12.0,
-            ),
-            None => (64.0, 64.0),
-        };
-        let builder = egui::ViewportBuilder::default()
-            .with_title("Deryxen Notification")
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(false)
-            .with_inner_size([W, H])
-            .with_position([x, y])
-            .with_taskbar(false)
-            .with_active(false)
-            .with_always_on_top();
-        let id = egui::ViewportId::from_hash_of("deryxen_wireless_notice");
-        let palette = p.clone();
-        let outcome = ctx.show_viewport_immediate(id, builder, |vctx, class| {
-            if matches!(class, egui::ViewportClass::Embedded) {
-                return NoticeOutcome::default();
-            }
-            render_wireless_notice(vctx, &palette, &notice)
-        });
-        if let Some(n) = self.wireless_notice.as_mut() {
-            n.hovered = outcome.hovered;
-            if outcome.dismiss && n.closing_at.is_none() {
-                n.closing_at = Some(Instant::now());
-            }
-        }
-        if outcome.open_main && !self.quit_requested {
-            self.screen = Screen::Wireless;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
-    }
-
-    fn show_pin_popup_modal(&mut self, ctx: &egui::Context) {
-        let Some(popup) = self.pin_popup.clone() else {
-            return;
-        };
-        let p = self.palette.clone();
-        let mut action = None;
-        egui::Area::new(egui::Id::new("deryxen_pin_modal"))
-            .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                Frame::new()
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1.0_f32, p.border_strong))
-                    .corner_radius(CornerRadius::same(theme::RADIUS_LG))
-                    .inner_margin(Margin::same(20))
-                    .shadow(egui::Shadow {
-                        offset: [0, 4],
-                        blur: 16,
-                        spread: 0,
-                        color: theme::alpha(p.shadow, if p.is_dark { 70 } else { 32 }),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(360.0);
-                        action = crate::dock_window::pin_popup_body(ui, &p, &popup);
-                    });
-            });
-        if let Some(a) = action {
-            self.resolve_pin_popup(a);
         }
     }
 
@@ -1963,33 +1628,17 @@ impl eframe::App for DeryxenApp {
         self.poll_updates(ctx);
         self.maybe_auto_update_check(ctx);
         self.tick_notice();
-        self.tick_wireless_notice();
-
-        if self.running_refreshed.elapsed() >= Duration::from_secs(2) {
-            self.refresh_running();
-        }
 
         self.handle_window_close(ctx);
 
         self.main_ui(ctx);
         self.show_toasts(ctx);
         self.show_optimize_notice(ctx);
-        self.show_wireless_notice_overlay(ctx);
 
-        let dock_visible = self.settings.dock.enabled && self.dock_supported();
-        if !dock_visible && self.pin_popup.is_some() {
-            self.show_pin_popup_modal(ctx);
-        }
-        if self.dock_supported() {
-            self.show_dock(ctx);
-        }
-
-        let repaint_ms = if self.notice.is_some() || self.wireless_notice.is_some() {
+        let repaint_ms = if self.notice.is_some() {
             16
         } else if self.update_busy() {
             100
-        } else if self.settings.dock.enabled && self.settings.dock.auto_hide {
-            70
         } else if self.cleaning || !self.toasts.is_empty() {
             100
         } else {
@@ -1998,16 +1647,6 @@ impl eframe::App for DeryxenApp {
         ctx.request_repaint_after(Duration::from_millis(repaint_ms));
         let _ = (&self.started, &self.paths, RichText::new(""));
     }
-}
-
-fn load_icon_file(path: &str) -> Option<(u32, u32, Vec<u8>)> {
-    let expanded = deryxen_core::settings::expand_env_vars(path);
-    let image = image::open(&expanded).ok()?;
-    let resized = image
-        .resize(64, 64, image::imageops::FilterType::Lanczos3)
-        .to_rgba8();
-    let (w, h) = resized.dimensions();
-    Some((w, h, resized.into_raw()))
 }
 
 // ---------------------------------------------------------------------------
@@ -2192,135 +1831,6 @@ fn render_optimize_notice(
                 outcome.dismiss = true;
             }
             let _ = more_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let _ = close_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            vctx.request_repaint_after(Duration::from_millis(16));
-        });
-    outcome
-}
-
-/// Low-battery notification for a wireless device, same visual language as the
-/// memory optimization notice.
-fn render_wireless_notice(
-    vctx: &egui::Context,
-    p: &Palette,
-    notice: &WirelessNotice,
-) -> NoticeOutcome {
-    let mut outcome = NoticeOutcome::default();
-    let now = Instant::now();
-    let enter = (now.duration_since(notice.shown_at).as_secs_f32() / 0.24).clamp(0.0, 1.0);
-    let enter = 1.0 - (1.0 - enter).powi(3);
-    let leave = notice
-        .closing_at
-        .map(|c| (now.duration_since(c).as_secs_f32() / 0.16).clamp(0.0, 1.0))
-        .unwrap_or(0.0);
-    let opacity = (enter * (1.0 - leave)).clamp(0.0, 1.0);
-    let slide = (1.0 - enter) * 26.0;
-
-    egui::CentralPanel::default()
-        .frame(
-            Frame::new()
-                .fill(egui::Color32::TRANSPARENT)
-                .inner_margin(Margin::same(0)),
-        )
-        .show(vctx, |ui| {
-            let full = ui.max_rect();
-            let toast = egui::Rect::from_min_size(
-                egui::Pos2::new(full.left() + 8.0 + slide, full.top() + 7.0),
-                egui::vec2(full.width() - 16.0, full.height() - 14.0),
-            );
-            let painter = ui.painter().with_clip_rect(full);
-            let body_resp = ui.interact(toast, ui.id().with("wnotice_body"), egui::Sense::click());
-            painter.rect_filled(
-                toast.translate(egui::vec2(0.0, 2.0)).expand(1.0),
-                CornerRadius::same(theme::RADIUS_LG + 1),
-                fade_color(p.shadow, opacity),
-            );
-            painter.rect_filled(
-                toast,
-                CornerRadius::same(theme::RADIUS_LG),
-                fade_color(p.surface, opacity),
-            );
-            painter.rect_stroke(
-                toast,
-                CornerRadius::same(theme::RADIUS_LG),
-                Stroke::new(1.0_f32, fade_color(p.border_strong, opacity)),
-                egui::StrokeKind::Inside,
-            );
-            let badge = egui::Rect::from_min_size(
-                egui::Pos2::new(toast.left() + 13.0, toast.top() + 10.0),
-                egui::Vec2::splat(18.0),
-            );
-            painter.rect_filled(badge, CornerRadius::same(5), fade_color(p.accent, opacity));
-            painter.text(
-                badge.center() + egui::vec2(0.0, -0.5),
-                Align2::CENTER_CENTER,
-                "D",
-                theme::font_bold(11.0),
-                fade_color(p.on_accent, opacity),
-            );
-            painter.text(
-                egui::Pos2::new(badge.right() + 7.0, badge.center().y),
-                Align2::LEFT_CENTER,
-                "Deryxen",
-                theme::font_medium(12.5),
-                fade_color(p.text_muted, opacity),
-            );
-            let close_rect = egui::Rect::from_min_size(
-                egui::Pos2::new(toast.right() - 8.0 - 24.0, toast.top() + 7.0),
-                egui::Vec2::splat(24.0),
-            );
-            let close_resp = ui.interact(
-                close_rect,
-                ui.id().with("wnotice_close"),
-                egui::Sense::click(),
-            );
-            if close_resp.hovered() {
-                painter.rect_filled(
-                    close_rect,
-                    CornerRadius::same(6),
-                    fade_color(p.surface_hover, opacity),
-                );
-            }
-            let ctrl_color = fade_color(p.text_muted, opacity);
-            let cc = close_rect.center();
-            let arm = 3.8_f32;
-            painter.line_segment(
-                [cc + egui::vec2(-arm, -arm), cc + egui::vec2(arm, arm)],
-                Stroke::new(1.4_f32, ctrl_color),
-            );
-            painter.line_segment(
-                [cc + egui::vec2(-arm, arm), cc + egui::vec2(arm, -arm)],
-                Stroke::new(1.4_f32, ctrl_color),
-            );
-            painter.text(
-                egui::Pos2::new(toast.left() + 13.0, toast.top() + 42.0),
-                Align2::LEFT_CENTER,
-                notice.headline.as_str(),
-                theme::font_semibold(18.0),
-                fade_color(p.warning, opacity),
-            );
-            painter.text(
-                egui::Pos2::new(toast.left() + 13.0, toast.top() + 65.0),
-                Align2::LEFT_CENTER,
-                notice.line.as_str(),
-                theme::font_regular(13.0),
-                fade_color(p.text, opacity),
-            );
-            painter.text(
-                egui::Pos2::new(toast.left() + 13.0, toast.top() + 84.0),
-                Align2::LEFT_CENTER,
-                "Click to open Wireless Devices",
-                theme::font_regular(10.5),
-                fade_color(p.text_faint, opacity),
-            );
-            let pointer = vctx.input(|i| i.pointer.latest_pos());
-            outcome.hovered = pointer.is_some_and(|pos| toast.contains(pos));
-            if close_resp.clicked() {
-                outcome.dismiss = true;
-            } else if body_resp.clicked() {
-                outcome.dismiss = true;
-                outcome.open_main = true;
-            }
             let _ = close_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             vctx.request_repaint_after(Duration::from_millis(16));
         });

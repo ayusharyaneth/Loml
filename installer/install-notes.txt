@@ -1,11 +1,12 @@
-Deryxen 2.4.0
+Deryxen 2.6.0
 =============
 
-Deryxen is a native Windows 11 desktop utility with three parts:
+Deryxen is a native Windows 11 desktop utility with:
 
-  * Dock          Pin and launch apps, and see apps that have open windows.
-  * Memory Cleaner Release cached and unused memory pages with Windows APIs.
-  * Battery Monitor Live battery status, health details and recorded history.
+  * Memory Cleaner     Release cached and unused memory pages with Windows APIs.
+  * Battery Monitor    Live battery status, health details and recorded history.
+  * Drive Cleaner      Scan and clean disk space safely.
+  * Digital Wellbeing  Local screen-time dashboard with app usage history.
 
 What Setup installs
 -------------------
@@ -32,7 +33,8 @@ need administrator rights unless you choose a protected folder.
 Your data
 ---------
   * Settings: %APPDATA%\Deryxen\settings.json
-  * History:  %LOCALAPPDATA%\Deryxen\battery.db
+  * History:  %LOCALAPPDATA%\Deryxen\battery.db (battery, optimizer and
+    screen-time history)
 
 The uninstaller removes the installed program and its shortcuts. It keeps your
 settings and history by default. Delete those two folders yourself if you want

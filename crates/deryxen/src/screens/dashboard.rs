@@ -14,9 +14,6 @@ impl DeryxenApp {
         let mem = self.memory;
         let bat = self.battery.clone();
         let cleaning = self.cleaning;
-        let running_count = self.running.len();
-        let pinned_count = self.settings.dock.pinned.len();
-        let dock_enabled = self.settings.dock.enabled;
         let auto_optimize = self.settings.cleaner.auto_optimize;
         let auto_mode = self.settings.cleaner.auto_mode;
         let interval = self.settings.cleaner.interval_minutes;
@@ -308,28 +305,10 @@ impl DeryxenApp {
 
         ui.add_space(16.0);
 
-        // Three small live cards.
-        let card_w = ((avail - 28.0) / 3.0).max(180.0);
+        // Two small live cards.
+        let card_w = ((avail - 14.0) / 2.0).max(180.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            ui.allocate_ui_with_layout(egui::vec2(card_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(card_w);
-                widgets::card_frame(&p).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::icon_label(ui, Icon::Dock, "Dock", p.text_muted, font_medium(12.5));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            widgets::status_pill(ui, if dock_enabled { "Visible" } else { "Hidden" }, if dock_enabled { Tone::Accent } else { Tone::Neutral }, &p);
-                        });
-                    });
-                    ui.add_space(6.0);
-                    widgets::label(ui, format!("{pinned_count} pinned"), font_semibold(20.0), p.text);
-                    widgets::label(ui, format!("{running_count} running app{}", if running_count == 1 { "" } else { "s" }), font_regular(12.5), p.text_muted);
-                    ui.add_space(6.0);
-                    if widgets::button(ui, "Configure dock", BtnKind::Ghost, &p, true).clicked() {
-                        self.screen = Screen::Dock;
-                    }
-                });
-            });
             ui.allocate_ui_with_layout(egui::vec2(card_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(card_w);
                 widgets::card_frame(&p).show(ui, |ui| {

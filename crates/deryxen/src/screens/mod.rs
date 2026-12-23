@@ -2,11 +2,10 @@
 
 mod battery;
 mod dashboard;
-mod dock;
 mod drive_cleaner;
 mod memory;
 mod settings;
-mod wireless;
+mod wellbeing;
 
 use crate::theme::*;
 use crate::widgets::*;

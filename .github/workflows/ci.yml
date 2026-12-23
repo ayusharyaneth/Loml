@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.5.0"
+  APP_VERSION: "2.6.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.5.0-x64.exe
+            installer: Deryxen-v2.6.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.5.0-ARM64.exe
+            installer: Deryxen-v2.6.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -166,19 +166,16 @@ jobs:
           body: |
             ## Deryxen v${{ env.APP_VERSION }}
 
-            Native Windows 11 desktop utility: dock, memory cleaner, battery monitor and wireless device battery monitoring.
+            Native Windows 11 desktop utility: memory cleaner, battery monitor, drive cleaner and screen-time tracker.
 
-            ### What's new in ${{ env.APP_VERSION }}
+            ### Highlights
 
-            - Wireless device battery monitoring for mice, keyboards, headsets, headphones, earbuds and gamepads, with a Wireless Devices screen, dock indicators, history and settings.
-            - Multiple wireless devices are tracked independently, including connect, disconnect, reconnect and battery changes.
-            - Customizable date and time in the dock, with independent show or hide, date and time formats, and saved preferences.
-            - Real-time network speed monitor with separate download and upload throughput, units and refresh settings.
-            - Laptop battery indicator in the dock with percentage, charging state and hover details.
-            - Working Windows system tray button and tray menu, including restore, memory optimization, status, settings, updates, about and exit.
-            - Unified dock component customization with enable or disable, ordering, preview and restore defaults.
+            - **Digital Wellbeing:** a dedicated screen-time dashboard with a Monday–Sunday usage graph, selectable days, a stacked app breakdown, top apps with native Windows icons, and daily and weekly summaries.
+            - **Accurate local tracking:** records the foreground app while you are active, pauses on idle time, and excludes Deryxen, Windows system processes, the lock screen and sleep gaps. History is stored in the local SQLite database and is never uploaded.
+            - **Privacy controls:** turn tracking on or off, exclude selected apps, set an inactivity limit, and clear screen-time history from Settings.
+            - **Focused app:** the floating dock and the wireless device battery tracker were removed. Memory Cleaner, Battery Monitor, Drive Cleaner, the Windows system tray, network speed, notifications and updates are kept.
 
-            Full notes: `docs/release-notes-v2.5.0.md` in the repository.
+            Release notes: `docs/release-notes-v2.6.0.md` in the repository.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

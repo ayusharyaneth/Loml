@@ -12,15 +12,12 @@ use eframe::egui::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Dashboard,
-    Dock,
     Memory,
     Battery,
     History,
     Settings,
     Close,
-    Plus,
     Trash,
-    ArrowUp,
     ArrowDown,
     Check,
     ChevronRight,
@@ -28,8 +25,8 @@ pub enum Icon {
     Folder,
     Restart,
     Info,
-    Wireless,
-    Tray,
+    Wellbeing,
+    ChevronLeft,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +34,6 @@ pub enum BtnKind {
     Primary,
     Secondary,
     Ghost,
-    Soft,
     Danger,
     DangerGhost,
 }
@@ -221,22 +217,6 @@ fn button_colors(
             },
             if hovered { p.text } else { p.text_muted },
             None,
-        ),
-        BtnKind::Soft => (
-            if hovered || pressed {
-                p.accent_soft
-            } else {
-                p.surface_alt
-            },
-            if hovered || pressed {
-                p.accent_text
-            } else {
-                p.text
-            },
-            Some(Stroke::new(
-                1.0_f32,
-                if hovered { p.accent } else { p.border },
-            )),
         ),
         BtnKind::Danger => (
             if hovered || pressed {
@@ -903,6 +883,255 @@ pub fn battery_chart(
     response
 }
 
+/// Seven-day screen-time bar chart (Monday to Sunday). Each bar can be clicked
+/// to select that day. Returns the clicked day, ignoring future days.
+#[allow(clippy::needless_range_loop)]
+pub fn week_bar_chart(
+    ui: &mut Ui,
+    days: &[(chrono::NaiveDate, i64)],
+    selected: chrono::NaiveDate,
+    today: chrono::NaiveDate,
+    p: &Palette,
+    height: f32,
+) -> Option<chrono::NaiveDate> {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let painter = ui.painter().with_clip_rect(rect);
+    if days.is_empty() || rect.width() < 140.0 || rect.height() < 100.0 {
+        return None;
+    }
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + 46.0, rect.top() + 20.0),
+        Pos2::new(rect.right() - 6.0, rect.bottom() - 38.0),
+    );
+    let max_ms = days.iter().map(|(_, ms)| (*ms).max(0)).max().unwrap_or(0);
+    let top = nice_time_ceiling(max_ms);
+
+    // Grid lines and time labels (0, half and top).
+    for step in 0..=2 {
+        let frac = step as f32 / 2.0;
+        let y = plot.bottom() - frac * plot.height();
+        painter.line_segment(
+            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
+            Stroke::new(1.0_f32, if step == 0 { p.border } else { p.divider }),
+        );
+        let value = (top as f64 * frac as f64) as i64;
+        painter.text(
+            Pos2::new(plot.left() - 8.0, y),
+            Align2::RIGHT_CENTER,
+            format::screen_time(value),
+            font_mono(9.5),
+            p.text_faint,
+        );
+    }
+
+    let n = days.len() as f32;
+    let slot_w = plot.width() / n;
+    let bar_w = (slot_w * 0.42).clamp(14.0, 34.0);
+    let in_plot_x = |x: f32| x >= plot.left() && x <= plot.right();
+    let hovered_idx = response.hover_pos().and_then(|pos| {
+        if in_plot_x(pos.x) && pos.y >= rect.top() && pos.y <= rect.bottom() {
+            let i = ((pos.x - plot.left()) / slot_w).floor() as isize;
+            Some(i.clamp(0, days.len() as isize - 1) as usize)
+        } else {
+            None
+        }
+    });
+
+    let mut clicked = None;
+    if response.clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            if in_plot_x(pos.x) && pos.y >= rect.top() && pos.y <= rect.bottom() {
+                let i = (((pos.x - plot.left()) / slot_w).floor() as isize)
+                    .clamp(0, days.len() as isize - 1) as usize;
+                if days[i].0 <= today {
+                    clicked = Some(days[i].0);
+                }
+            }
+        }
+    }
+
+    for (i, (day, ms)) in days.iter().enumerate() {
+        let center_x = plot.left() + (i as f32 + 0.5) * slot_w;
+        let future = *day > today;
+        let is_selected = *day == selected;
+        let is_hovered = hovered_idx == Some(i) && !future;
+        if is_selected || is_hovered {
+            let slot = Rect::from_min_max(
+                Pos2::new(center_x - slot_w * 0.44, plot.top() - 4.0),
+                Pos2::new(center_x + slot_w * 0.44, plot.bottom()),
+            );
+            painter.rect_filled(
+                slot,
+                CornerRadius::same(RADIUS_SM),
+                if is_selected {
+                    p.accent_soft
+                } else {
+                    p.surface_alt
+                },
+            );
+        }
+
+        let frac = if top > 0 {
+            (*ms as f32 / top as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let bar_h = (frac * plot.height()).max(if *ms > 0 { 4.0 } else { 0.0 });
+        let bar = Rect::from_min_max(
+            Pos2::new(center_x - bar_w / 2.0, plot.bottom() - bar_h),
+            Pos2::new(center_x + bar_w / 2.0, plot.bottom()),
+        );
+        if bar_h > 0.0 {
+            let color = if future {
+                alpha(p.accent, 70)
+            } else if is_selected {
+                p.accent
+            } else if is_hovered {
+                p.accent_hover
+            } else {
+                alpha(p.accent, if p.is_dark { 170 } else { 140 })
+            };
+            painter.rect_filled(
+                bar,
+                CornerRadius {
+                    nw: 4,
+                    ne: 4,
+                    sw: 0,
+                    se: 0,
+                },
+                color,
+            );
+        } else if !future {
+            let base = Rect::from_min_max(
+                Pos2::new(center_x - bar_w / 2.0, plot.bottom() - 2.0),
+                Pos2::new(center_x + bar_w / 2.0, plot.bottom()),
+            );
+            painter.rect_filled(base, CornerRadius::same(1), p.gauge_track);
+        }
+
+        // Duration label above the selected or hovered bar.
+        if (is_selected || is_hovered) && *ms > 0 {
+            let y = (plot.bottom() - bar_h - 3.0).max(rect.top() + 11.0);
+            painter.text(
+                Pos2::new(center_x, y),
+                Align2::CENTER_BOTTOM,
+                format::screen_time(*ms),
+                font_mono_medium(10.0),
+                if is_selected { p.text } else { p.text_muted },
+            );
+        }
+
+        // Weekday and date labels.
+        painter.text(
+            Pos2::new(center_x, plot.bottom() + 8.0),
+            Align2::CENTER_TOP,
+            day.format("%a").to_string(),
+            if is_selected {
+                font_medium(11.5)
+            } else {
+                font_regular(11.5)
+            },
+            if future {
+                alpha(p.text_faint, 120)
+            } else if is_selected {
+                p.text
+            } else {
+                p.text_muted
+            },
+        );
+        painter.text(
+            Pos2::new(center_x, plot.bottom() + 25.0),
+            Align2::CENTER_TOP,
+            day.format("%d %b").to_string(),
+            font_regular(10.0),
+            if is_selected {
+                p.accent_text
+            } else {
+                p.text_faint
+            },
+        );
+    }
+
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if let Some(i) = hovered_idx {
+        let (day, ms) = &days[i];
+        let text = format!(
+            "{}, {}",
+            day.format("%a %d %b"),
+            if *day > today {
+                "not yet".to_string()
+            } else {
+                format::screen_time(*ms)
+            }
+        );
+        let _ = response.on_hover_text(text);
+    }
+    clicked
+}
+
+/// Smallest clean upper bound for a screen-time axis, in milliseconds.
+fn nice_time_ceiling(max_ms: i64) -> i64 {
+    const STEPS: [i64; 10] = [
+        1_800_000,  // 30m
+        3_600_000,  // 1h
+        7_200_000,  // 2h
+        10_800_000, // 3h
+        14_400_000, // 4h
+        21_600_000, // 6h
+        28_800_000, // 8h
+        43_200_000, // 12h
+        57_600_000, // 16h
+        86_400_000, // 24h
+    ];
+    if max_ms <= 0 {
+        return 3_600_000;
+    }
+    for step in STEPS {
+        if max_ms <= step {
+            return step;
+        }
+    }
+    ((max_ms + 3_599_999) / 3_600_000) * 3_600_000
+}
+
+/// Horizontal stacked breakdown bar for one day's application usage.
+pub fn stacked_bar(
+    ui: &mut Ui,
+    segments: &[(String, i64, Color32)],
+    p: &Palette,
+    height: f32,
+) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let radius = CornerRadius::same((height / 2.0).round().clamp(2.0, 6.0) as u8);
+    ui.painter().rect_filled(rect, radius, p.gauge_track);
+    let total: i64 = segments.iter().map(|(_, ms, _)| (*ms).max(0)).sum();
+    if total <= 0 || rect.width() <= 2.0 {
+        return response;
+    }
+    let visible: Vec<&(String, i64, Color32)> =
+        segments.iter().filter(|(_, ms, _)| *ms > 0).collect();
+    let gap = 2.0_f32;
+    let mut x = rect.left();
+    for (i, (_, ms, color)) in visible.iter().enumerate() {
+        let frac = *ms as f32 / total as f32;
+        let full_w = frac * rect.width();
+        let w = if i + 1 == visible.len() {
+            rect.right() - x
+        } else {
+            (full_w - gap).max(2.0)
+        };
+        let w = w.min(rect.right() - x).max(0.0);
+        if w > 0.5 {
+            let seg = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(w, rect.height()));
+            ui.painter().rect_filled(seg, CornerRadius::same(2), *color);
+        }
+        x = (x + full_w).min(rect.right());
+    }
+    response
+}
+
 /// Sidebar navigation item. Returns the click response.
 pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette) -> Response {
     let width = ui.available_width();
@@ -1016,15 +1245,6 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             boxed(0.10, 0.57, 0.43, 0.90, 0.16, true);
             boxed(0.57, 0.57, 0.90, 0.90, 0.16, true);
         }
-        Icon::Dock => {
-            boxed(0.06, 0.52, 0.94, 0.90, 0.24, false);
-            boxed(0.20, 0.64, 0.34, 0.78, 0.22, true);
-            boxed(0.43, 0.64, 0.57, 0.78, 0.22, true);
-            boxed(0.66, 0.64, 0.80, 0.78, 0.22, true);
-            boxed(0.20, 0.14, 0.34, 0.28, 0.22, true);
-            boxed(0.43, 0.14, 0.57, 0.28, 0.22, true);
-            boxed(0.66, 0.14, 0.80, 0.28, 0.22, true);
-        }
         Icon::Memory => {
             boxed(0.27, 0.27, 0.73, 0.73, 0.14, false);
             boxed(0.42, 0.42, 0.58, 0.58, 0.12, true);
@@ -1054,19 +1274,12 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             line((0.22, 0.22), (0.78, 0.78));
             line((0.78, 0.22), (0.22, 0.78));
         }
-        Icon::Plus => {
-            line((0.5, 0.18), (0.5, 0.82));
-            line((0.18, 0.5), (0.82, 0.5));
-        }
         Icon::Trash => {
             line((0.16, 0.26), (0.84, 0.26));
             polyline(&[(0.38, 0.26), (0.40, 0.14), (0.60, 0.14), (0.62, 0.26)]);
             polyline(&[(0.24, 0.26), (0.28, 0.87), (0.72, 0.87), (0.76, 0.26)]);
             line((0.42, 0.40), (0.43, 0.74));
             line((0.58, 0.40), (0.57, 0.74));
-        }
-        Icon::ArrowUp => {
-            polyline(&[(0.22, 0.62), (0.5, 0.34), (0.78, 0.62)]);
         }
         Icon::ArrowDown => {
             polyline(&[(0.22, 0.38), (0.5, 0.66), (0.78, 0.38)]);
@@ -1120,27 +1333,19 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             painter.circle_filled(pt(0.5, 0.30), w * 0.06, color);
             line((0.5, 0.45), (0.5, 0.72));
         }
-        Icon::Tray => {
-            // Notification tray with an upward arrow.
-            polyline(&[(0.12, 0.60), (0.12, 0.86), (0.88, 0.86), (0.88, 0.60)]);
-            line((0.50, 0.14), (0.50, 0.60));
-            polyline(&[(0.30, 0.34), (0.50, 0.14), (0.70, 0.34)]);
+        Icon::Wellbeing => {
+            boxed(0.07, 0.07, 0.93, 0.93, 0.22, false);
+            polyline(&[
+                (0.20, 0.52),
+                (0.36, 0.52),
+                (0.44, 0.34),
+                (0.56, 0.68),
+                (0.64, 0.52),
+                (0.80, 0.52),
+            ]);
         }
-        Icon::Wireless => {
-            // Small mouse silhouette with a wireless signal arc.
-            boxed(0.14, 0.28, 0.56, 0.90, 0.34, false);
-            line((0.35, 0.30), (0.35, 0.50));
-            let center = pt(0.74, 0.34);
-            for r in [0.12f32, 0.22, 0.32] {
-                let pts: Vec<Pos2> = (0..=8)
-                    .map(|i| {
-                        let deg = -45.0 + 90.0 * i as f32 / 8.0;
-                        let rad = deg.to_radians();
-                        Pos2::new(center.x + w * r * rad.cos(), center.y + w * r * rad.sin())
-                    })
-                    .collect();
-                painter.add(Shape::line(pts, stroke));
-            }
+        Icon::ChevronLeft => {
+            polyline(&[(0.64, 0.18), (0.34, 0.5), (0.64, 0.82)]);
         }
     }
 }
@@ -1184,4 +1389,103 @@ pub fn mini_stat(
         ui.add_space(1.0);
         label(ui, value, font_mono_medium(15.5), value_color);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn sample_week() -> Vec<(NaiveDate, i64)> {
+        let monday = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let values = [1_800_000i64, 0, 3_600_000, 900_000, 0, 0, 0];
+        (0..7)
+            .map(|i| (monday + chrono::Duration::days(i), values[i as usize]))
+            .collect()
+    }
+
+    /// Run two frames (press, release) and return the day the chart reports.
+    fn click_chart(pos: Pos2) -> Option<NaiveDate> {
+        let p = Palette::dark();
+        let week = sample_week();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let selected = today;
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let mut result = None;
+        // Frame 0 hovers the chart, frame 1 presses, frame 2 releases.
+        for step in 0..3 {
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            if step > 0 {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: step == 1,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 500.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                                Pos2::new(20.0, 20.0),
+                                Vec2::new(760.0, 212.0),
+                            )),
+                            |ui| {
+                                result = week_bar_chart(ui, &week, selected, today, &p, 212.0);
+                            },
+                        );
+                    });
+            });
+        }
+        result
+    }
+
+    #[test]
+    fn week_chart_selects_clicked_day_and_ignores_future_days() {
+        let week = sample_week();
+        // Plot: left = 20 + 46, width = 760 - 52, seven equal slots.
+        let plot_left = 66.0;
+        let slot = (760.0 - 52.0) / 7.0;
+        let click =
+            |index: usize| click_chart(Pos2::new(plot_left + (index as f32 + 0.5) * slot, 120.0));
+        assert_eq!(click(3), Some(week[3].0));
+        assert_eq!(click(0), Some(week[0].0));
+        // Saturday and Sunday are after today (Friday), so they stay unselectable.
+        assert_eq!(click(5), None);
+        assert_eq!(click(6), None);
+    }
+
+    #[test]
+    fn stacked_bar_paints_segments() {
+        let p = Palette::dark();
+        let segments = vec![
+            ("Chrome".to_string(), 1_200_000i64, p.accent),
+            ("Code".to_string(), 600_000, p.info),
+            ("Other".to_string(), 200_000, p.text_faint),
+        ];
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 100.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let response = stacked_bar(ui, &segments, &p, 14.0);
+                    assert_eq!(response.rect.height(), 14.0);
+                    let empty: Vec<(String, i64, Color32)> = Vec::new();
+                    let _ = stacked_bar(ui, &empty, &p, 14.0);
+                });
+        });
+    }
 }

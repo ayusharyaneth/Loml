@@ -61,9 +61,6 @@ pub struct Palette {
     pub danger: Color32,
     pub danger_soft: Color32,
     pub gauge_track: Color32,
-    pub dock_bar: Color32,
-    pub dock_tile: Color32,
-    pub dock_tile_hover: Color32,
     pub shadow: Color32,
 }
 
@@ -97,9 +94,6 @@ impl Palette {
             danger: Color32::from_rgb(255, 120, 124),
             danger_soft: Color32::from_rgb(66, 30, 34),
             gauge_track: Color32::from_rgb(58, 58, 58),
-            dock_bar: Color32::from_rgba_premultiplied(36, 36, 36, 236),
-            dock_tile: Color32::from_rgb(48, 48, 48),
-            dock_tile_hover: Color32::from_rgb(66, 66, 66),
             shadow: Color32::from_rgba_premultiplied(0, 0, 0, 90),
         }
     }
@@ -133,9 +127,6 @@ impl Palette {
             danger: Color32::from_rgb(196, 43, 28),
             danger_soft: Color32::from_rgb(253, 231, 229),
             gauge_track: Color32::from_rgb(229, 229, 229),
-            dock_bar: Color32::from_rgba_premultiplied(250, 250, 250, 240),
-            dock_tile: Color32::from_rgb(240, 240, 240),
-            dock_tile_hover: Color32::from_rgb(230, 230, 230),
             shadow: Color32::from_rgba_premultiplied(0, 0, 0, 40),
         }
     }
