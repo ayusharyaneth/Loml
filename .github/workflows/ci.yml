@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.7.0"
+  APP_VERSION: "2.8.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.7.0-x64.exe
+            installer: Deryxen-v2.8.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.7.0-ARM64.exe
+            installer: Deryxen-v2.8.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,12 +170,12 @@ jobs:
 
             ### Highlights
 
-            - **Live Memory Watcher:** the notification-area icon now shows live physical RAM usage with a gauge or ring indicator. Its tooltip shows total, used and available memory with percentages.
-            - **Deryxen Optimizer:** click the tray icon to open a compact, dark memory window with a utilization bar, used and available memory, and one-click Optimize. Optimize runs the existing Memory Cleaner engine and shows real before and after values.
-            - **Memory Watcher settings:** enable or disable the watcher, start it with Deryxen, set the refresh interval, choose the tray icon style and click action, and keep the Optimizer on top.
-            - **Hidden-window support:** monitoring keeps running while the main window is minimized, hidden or closed to the tray. Closing the Optimizer hides it to the tray.
+            - **Seven tray display modes:** choose Deryxen Logo, Live Memory Usage, Percentage, Simple Memory Bar, Logo + Memory Usage, Logo + Percentage, or Hidden. Hidden mode keeps monitoring and turns off the visual indicator.
+            - **Live tray preview in Settings:** the Memory Watcher settings section shows the selected tray icon as it will appear.
+            - **Tray click always opens Optimizer:** a left click on the tray icon always opens or restores the single Deryxen Optimizer window, also when the main window is hidden or minimized.
+            - **Hidden-window fix:** the memory watcher no longer queues memory update events for the main window while it is hidden. Status and tray icon updates continue.
 
-            Release notes: `docs/release-notes-v2.7.0.md` in the repository.
+            Release notes: `docs/release-notes-v2.8.0.md` in the repository.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

@@ -292,6 +292,8 @@ pub struct DeryxenApp {
     pub(crate) wellbeing_clear_confirm: bool,
     pub(crate) new_wellbeing_exclusion: String,
     pub(crate) icons: HashMap<String, Option<TextureHandle>>,
+    /// Key of the cached live tray preview texture in the Memory Watcher settings.
+    pub(crate) tray_preview_key: Option<String>,
     pub(crate) started: Instant,
 
     #[cfg(windows)]
@@ -380,7 +382,6 @@ impl DeryxenApp {
             WatcherConfig::from_settings(&settings.memory_watcher, watcher_session_active);
         if let Ok(mut status) = tray_status.lock() {
             status.watcher_active = watcher_config.active;
-            status.tray_click_action = settings.memory_watcher.click_action;
             status.optimizer_always_on_top = settings.memory_watcher.always_on_top;
         }
         if let Ok(mut cfg) = runtime.lock() {
@@ -442,6 +443,7 @@ impl DeryxenApp {
             wellbeing_clear_confirm: false,
             new_wellbeing_exclusion: String::new(),
             icons: HashMap::new(),
+            tray_preview_key: None,
             drive_scan: None,
             drive_scanning: false,
             drive_scan_rx: None,
@@ -574,7 +576,6 @@ impl DeryxenApp {
         }
         if let Ok(mut status) = self.tray_status.lock() {
             status.watcher_active = active;
-            status.tray_click_action = self.settings.memory_watcher.click_action;
             status.optimizer_always_on_top = self.settings.memory_watcher.always_on_top;
         }
         self.watcher.update(WatcherConfig::from_settings(
@@ -610,7 +611,6 @@ impl DeryxenApp {
             status.network_unit = self.settings.network.unit;
             status.update_busy = self.update_busy();
             status.watcher_active = active;
-            status.tray_click_action = self.settings.memory_watcher.click_action;
             status.optimizer_always_on_top = self.settings.memory_watcher.always_on_top;
         }
     }
