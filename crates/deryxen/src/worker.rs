@@ -1,7 +1,7 @@
 //! Background worker: polls live memory/battery/process data, records battery
 //! history, runs optimizations and auto-optimization, and posts events to the UI.
 
-use crate::platform::{self, TrayStatus};
+use crate::platform::{self, TrayCleanResult, TrayStatus};
 use chrono::{Local, TimeZone, Utc};
 use deryxen_core::battery::{BatterySnapshot, PowerSource};
 use deryxen_core::battery_win::read_battery_snapshot;
@@ -41,6 +41,9 @@ pub struct RuntimeConfig {
     pub wellbeing_enabled: bool,
     pub wellbeing_idle_ms: u32,
     pub wellbeing_exclusions: Vec<String>,
+    /// True while the dedicated tray memory watcher reads memory. The worker
+    /// then reuses that reading instead of running a second monitor.
+    pub memory_watcher_active: bool,
 }
 
 impl From<&Settings> for RuntimeConfig {
@@ -65,6 +68,7 @@ impl From<&Settings> for RuntimeConfig {
             wellbeing_enabled: s.wellbeing.enabled,
             wellbeing_idle_ms: s.wellbeing.idle_seconds.saturating_mul(1000),
             wellbeing_exclusions: s.wellbeing.exclusions.clone(),
+            memory_watcher_active: s.memory_watcher.enabled && s.memory_watcher.auto_start,
         }
     }
 }
@@ -98,9 +102,9 @@ pub fn spawn_worker(
     db: Arc<Mutex<HistoryStore>>,
     config: Arc<Mutex<RuntimeConfig>>,
     status: Arc<Mutex<TrayStatus>>,
-) -> (Sender<WorkerCmd>, Receiver<AppEvent>, JoinHandle<()>) {
+    evt_tx: Sender<AppEvent>,
+) -> (Sender<WorkerCmd>, JoinHandle<()>) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
-    let (evt_tx, evt_rx) = mpsc::channel::<AppEvent>();
     let handle = match std::thread::Builder::new()
         .name("deryxen-worker".to_string())
         .spawn(move || {
@@ -128,10 +132,10 @@ pub fn spawn_worker(
         Ok(handle) => handle,
         Err(err) => {
             eprintln!("Deryxen worker thread could not start: {err}");
-            return (cmd_tx, evt_rx, std::thread::spawn(|| {}));
+            return (cmd_tx, std::thread::spawn(|| {}));
         }
     };
-    (cmd_tx, evt_rx, handle)
+    (cmd_tx, handle)
 }
 
 struct Worker {
@@ -177,9 +181,9 @@ impl Worker {
         self.last_auto_epoch = Utc::now().timestamp();
         loop {
             let now = Instant::now();
-            // Memory is cheap to read and feeds the live cards, so refresh it
-            // more often than the battery poll. Two seconds stays light.
-            if now >= next_memory {
+            // When the dedicated tray watcher is active it owns memory
+            // polling. Otherwise the worker refreshes the live cards itself.
+            if now >= next_memory && !self.cfg().memory_watcher_active {
                 let memory = memory_stats();
                 if let Ok(mut status) = self.status.lock() {
                     status.memory = memory;
@@ -237,7 +241,19 @@ impl Worker {
     fn poll(&mut self) {
         let cfg = self.cfg();
         let epoch = Utc::now().timestamp();
-        let memory = memory_stats();
+        let memory = if cfg.memory_watcher_active {
+            self.status
+                .lock()
+                .map(|status| status.memory)
+                .unwrap_or_else(|_| memory_stats())
+        } else {
+            let stats = memory_stats();
+            if let Ok(mut status) = self.status.lock() {
+                status.memory = stats;
+            }
+            let _ = self.tx.send(AppEvent::Memory(stats));
+            stats
+        };
         self.last_memory = memory;
 
         // Device details are slow, so load them once and retry only when nothing was found.
@@ -428,13 +444,31 @@ impl Worker {
         if low_priority {
             set_priority_low(false);
         }
+        let areas_ok = report.areas.iter().filter(|a| a.ok).count();
+        let areas_total = report.areas.len();
         if let Ok(mut status) = self.status.lock() {
             status.cleaning = false;
             status.memory = report.after;
+            status.last_clean = Some(TrayCleanResult {
+                requested_at: report.requested_at,
+                ok: report.ok,
+                freed_bytes: report.freed_bytes,
+                before: report.before,
+                after: report.after,
+                summary: report.summary.clone(),
+                trigger: report.trigger.clone(),
+                areas_ok,
+                areas_total,
+            });
         }
-        // When the main window is hidden, eframe does not repaint, so show the
-        // real result through a native tray notification instead.
-        if !platform::main_window_shown() {
+        let optimizer_visible = self
+            .status
+            .lock()
+            .map(|status| status.optimizer_visible)
+            .unwrap_or(false);
+        // When no Deryxen window is visible, eframe does not repaint, so show
+        // the real result through a native tray notification instead.
+        if !platform::main_window_shown() && !optimizer_visible {
             let (title, body, warning) = if report.ok {
                 if report.freed_bytes > 0 {
                     (

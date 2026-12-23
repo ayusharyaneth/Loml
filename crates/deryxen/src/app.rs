@@ -1,8 +1,10 @@
 //! Application state, event loop and the main window frame.
 
+use crate::optimizer::{self, OptimizerShared};
 use crate::platform;
 use crate::theme::{self, Palette, ThemeMode};
 use crate::updater::{self, DownloadEvent};
+use crate::watcher::{MemoryWatcher, WatcherConfig};
 use crate::widgets::{self, Icon, Tone};
 use crate::worker::{self, AppEvent, RuntimeConfig, WorkerCmd};
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
@@ -17,6 +19,7 @@ use deryxen_core::history::{AppUsageRow, CleanEventRow, HistoryStore};
 use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::network::format_rate;
 use deryxen_core::process::ProcessInfo;
+use deryxen_core::settings::MemoryWatcherSettings;
 use deryxen_core::settings::{AppPaths, HotkeySpec, Settings};
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update::ReleaseInfo;
@@ -90,7 +93,7 @@ impl Screen {
             Screen::Battery => "Live battery status, health details and recorded history.",
             Screen::DriveCleaner => "Scan and clean disk space safely.",
             Screen::Wellbeing => "Screen time, app usage and daily habits on this PC.",
-            Screen::Settings => "Appearance, startup, battery, data and updates.",
+            Screen::Settings => "Appearance, startup, memory watcher, battery, data and updates.",
         }
     }
 }
@@ -101,6 +104,7 @@ pub enum SettingsSection {
     Appearance,
     Startup,
     Hotkey,
+    MemoryWatcher,
     Battery,
     Wellbeing,
     Data,
@@ -113,16 +117,18 @@ impl SettingsSection {
             SettingsSection::Appearance => Icon::Settings,
             SettingsSection::Startup => Icon::Restart,
             SettingsSection::Hotkey => Icon::Settings,
+            SettingsSection::MemoryWatcher => Icon::Memory,
             SettingsSection::Battery => Icon::Battery,
             SettingsSection::Wellbeing => Icon::Wellbeing,
             SettingsSection::Data => Icon::Folder,
             SettingsSection::About => Icon::Info,
         }
     }
-    pub const ALL: [(SettingsSection, &'static str); 7] = [
+    pub const ALL: [(SettingsSection, &'static str); 8] = [
         (SettingsSection::Appearance, "Appearance"),
         (SettingsSection::Startup, "Startup & window"),
         (SettingsSection::Hotkey, "Global hotkey"),
+        (SettingsSection::MemoryWatcher, "Memory Watcher"),
         (SettingsSection::Battery, "Battery & history"),
         (SettingsSection::Wellbeing, "Digital Wellbeing"),
         (SettingsSection::Data, "Data"),
@@ -143,6 +149,9 @@ impl SettingsSection {
             SettingsSection::Startup => "How Deryxen starts and behaves when you close its window.",
             SettingsSection::Hotkey => {
                 "Start Optimize Memory from any app, even when Deryxen is hidden."
+            }
+            SettingsSection::MemoryWatcher => {
+                "Live RAM monitor in the notification area and the compact Optimizer window."
             }
             SettingsSection::Battery => {
                 "Live status refresh, history recording and low battery alerts."
@@ -268,6 +277,12 @@ pub struct DeryxenApp {
     pub(crate) drive_space_node: Option<SpaceNode>,
     pub(crate) drive_space_scanning: bool,
     pub(crate) drive_space_rx: Option<Receiver<SpaceNode>>,
+    // Live memory watcher and compact Optimizer
+    pub(crate) watcher: MemoryWatcher,
+    /// True once monitoring was started in this session by the user or the
+    /// Optimizer window while "start automatically" is off.
+    pub(crate) watcher_session_active: bool,
+    pub(crate) optimizer: Arc<OptimizerShared>,
     // Digital Wellbeing state
     pub(crate) wellbeing_week_start: NaiveDate,
     pub(crate) wellbeing_selected: NaiveDate,
@@ -298,6 +313,7 @@ impl DeryxenApp {
         cc: &eframe::CreationContext<'_>,
         force_minimized: bool,
         update_failed: Option<String>,
+        start_optimizer: bool,
     ) -> Self {
         let ctx = &cc.egui_ctx;
         let paths = AppPaths::discover();
@@ -337,18 +353,41 @@ impl DeryxenApp {
             network_unit: settings.network.unit,
             ..Default::default()
         }));
-        let (tx, rx, worker_handle) = worker::spawn_worker(
+        let (evt_tx, rx) = std::sync::mpsc::channel::<AppEvent>();
+        let (tx, worker_handle) = worker::spawn_worker(
             ctx.clone(),
             db.clone(),
             runtime.clone(),
             tray_status.clone(),
+            evt_tx.clone(),
         );
         let worker_slot = Arc::new(Mutex::new(Some(worker_handle)));
         let tray_control = Arc::new(platform::TrayControl {
             status: tray_status.clone(),
             clean_tx: tx.clone(),
-            worker: worker_slot,
+            worker: worker_slot.clone(),
+            optimizer: std::sync::OnceLock::new(),
         });
+        let optimizer = Arc::new(OptimizerShared::new(
+            tray_status.clone(),
+            tx.clone(),
+            worker_slot,
+            start_optimizer,
+        ));
+        let _ = tray_control.optimizer.set(optimizer.clone());
+        let watcher_session_active = start_optimizer;
+        let watcher_config =
+            WatcherConfig::from_settings(&settings.memory_watcher, watcher_session_active);
+        if let Ok(mut status) = tray_status.lock() {
+            status.watcher_active = watcher_config.active;
+            status.tray_click_action = settings.memory_watcher.click_action;
+            status.optimizer_always_on_top = settings.memory_watcher.always_on_top;
+        }
+        if let Ok(mut cfg) = runtime.lock() {
+            cfg.memory_watcher_active = watcher_config.active;
+        }
+        let watcher =
+            MemoryWatcher::spawn(tray_status.clone(), evt_tx, ctx.clone(), watcher_config);
 
         let today = Local::now().date_naive();
         let week_start = monday_of(today);
@@ -422,6 +461,9 @@ impl DeryxenApp {
             tray_status,
             tray_control,
             update_notified_from_tray: false,
+            watcher,
+            watcher_session_active,
+            optimizer,
         };
 
         if let Some(warning) = settings_warning {
@@ -459,6 +501,12 @@ impl DeryxenApp {
                 }
             }
         }
+
+        app.sync_tray_config();
+        app.watcher.update(WatcherConfig::from_settings(
+            &app.settings.memory_watcher,
+            app.watcher_session_active,
+        ));
 
         if force_minimized {
             // The window starts hidden via NativeOptions; nothing else to do.
@@ -505,20 +553,65 @@ impl DeryxenApp {
             self.toast(format!("Settings could not be saved: {err}"), Tone::Danger);
             return;
         }
-        if let Ok(mut runtime) = self.runtime.lock() {
-            *runtime = RuntimeConfig::from(&self.settings);
-        }
+        self.apply_runtime_config();
         self.sync_tray_config();
+    }
+
+    /// True when the dedicated tray memory watcher is active in this session.
+    pub(crate) fn watcher_active(&self) -> bool {
+        self.settings.memory_watcher.enabled
+            && (self.settings.memory_watcher.auto_start || self.watcher_session_active)
+    }
+
+    /// Push runtime settings to the worker and the memory watcher without
+    /// spawning another task. The single watcher thread wakes immediately.
+    pub(crate) fn apply_runtime_config(&self) {
+        let active = self.watcher_active();
+        let mut cfg = RuntimeConfig::from(&self.settings);
+        cfg.memory_watcher_active = active;
+        if let Ok(mut runtime) = self.runtime.lock() {
+            *runtime = cfg;
+        }
+        if let Ok(mut status) = self.tray_status.lock() {
+            status.watcher_active = active;
+            status.tray_click_action = self.settings.memory_watcher.click_action;
+            status.optimizer_always_on_top = self.settings.memory_watcher.always_on_top;
+        }
+        self.watcher.update(WatcherConfig::from_settings(
+            &self.settings.memory_watcher,
+            self.watcher_session_active,
+        ));
+    }
+
+    /// Open the compact Optimizer window and start monitoring if needed.
+    pub(crate) fn open_optimizer(&mut self, ctx: &egui::Context) {
+        if self.settings.memory_watcher.enabled && !self.watcher_session_active {
+            self.watcher_session_active = true;
+            self.apply_runtime_config();
+            self.sync_tray_config();
+        }
+        self.optimizer.request_open(ctx);
+    }
+
+    /// Restore default Memory Watcher preferences.
+    pub(crate) fn reset_memory_watcher_defaults(&mut self) {
+        self.settings.memory_watcher = MemoryWatcherSettings::default();
+        self.watcher_session_active = false;
+        self.save_settings();
     }
 
     /// Copy app-owned options into the shared tray status.
     pub(crate) fn sync_tray_config(&self) {
+        let active = self.watcher_active();
         if let Ok(mut status) = self.tray_status.lock() {
             status.elevated = self.elevated;
             status.areas = self.settings.cleaner.areas;
             status.exclusions = self.settings.cleaner.exclusions.clone();
             status.network_unit = self.settings.network.unit;
             status.update_busy = self.update_busy();
+            status.watcher_active = active;
+            status.tray_click_action = self.settings.memory_watcher.click_action;
+            status.optimizer_always_on_top = self.settings.memory_watcher.always_on_top;
         }
     }
 
@@ -1492,6 +1585,7 @@ impl DeryxenApp {
     pub(crate) fn handle_tray_action(&mut self, ctx: &egui::Context, action: platform::TrayAction) {
         match action {
             platform::TrayAction::Open => self.bring_main_forward(ctx),
+            platform::TrayAction::OpenOptimizer => self.open_optimizer(ctx),
             platform::TrayAction::Optimize | platform::TrayAction::Quit => {}
             platform::TrayAction::MemoryStatus => {
                 self.bring_main_forward(ctx);
@@ -1582,6 +1676,7 @@ impl DeryxenApp {
 
 impl Drop for DeryxenApp {
     fn drop(&mut self) {
+        self.watcher.shutdown();
         #[cfg(windows)]
         {
             self.tray = None;
@@ -1592,6 +1687,7 @@ impl Drop for DeryxenApp {
 
 impl eframe::App for DeryxenApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.watcher.shutdown();
         #[cfg(windows)]
         {
             self.tray = None;
@@ -1634,6 +1730,22 @@ impl eframe::App for DeryxenApp {
         self.main_ui(ctx);
         self.show_toasts(ctx);
         self.show_optimize_notice(ctx);
+
+        // Keep the single compact Optimizer viewport registered. It is created
+        // hidden and only becomes visible when the open flag is set.
+        let optimizer_shared = self.optimizer.clone();
+        let optimizer_builder = self
+            .optimizer
+            .builder(self.settings.memory_watcher.always_on_top);
+        ctx.show_viewport_deferred(
+            optimizer::viewport_id(),
+            optimizer_builder,
+            move |octx, class| {
+                if matches!(class, egui::ViewportClass::Deferred) {
+                    optimizer::render(octx, &optimizer_shared);
+                }
+            },
+        );
 
         let repaint_ms = if self.notice.is_some() {
             16

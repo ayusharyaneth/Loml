@@ -4,7 +4,9 @@ use super::page_header;
 use crate::app::{DeryxenApp, SettingsSection, UpdatePhase};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
-use deryxen_core::settings::{hotkey_from_key, parse_hotkey, HotkeySpec, DEFAULT_HOTKEY};
+use deryxen_core::settings::{
+    hotkey_from_key, parse_hotkey, HotkeySpec, TrayClickAction, TrayIndicatorStyle, DEFAULT_HOTKEY,
+};
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update as core_update;
 use eframe::egui::{
@@ -518,6 +520,189 @@ impl DeryxenApp {
         }
     }
 
+    /// Memory Watcher section: tray live RAM monitor and compact Optimizer
+    /// preferences. Every change saves at once and reaches the running watcher.
+    pub(crate) fn memory_watcher_settings_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        let mut changed = false;
+        let mut enabled_turned_on = false;
+        let mut open_optimizer = false;
+        let mut restore_defaults = false;
+        let ctx = ui.ctx().clone();
+
+        let _ = card(ui, p, |ui| {
+            let mut enabled = self.settings.memory_watcher.enabled;
+            if setting_toggle(
+                ui,
+                "Enable memory watcher",
+                "Shows live physical memory in the notification area and keeps the Optimizer window current. Works while the main window is hidden.",
+                &mut enabled,
+                p,
+            ) {
+                self.settings.memory_watcher.enabled = enabled;
+                if enabled {
+                    enabled_turned_on = true;
+                }
+                changed = true;
+            }
+
+            widgets::row_divider(ui, p);
+            let mut auto_start = self.settings.memory_watcher.auto_start;
+            if setting_toggle(
+                ui,
+                "Start monitoring automatically with Deryxen",
+                "When off, monitoring starts when you open Deryxen Optimizer.",
+                &mut auto_start,
+                p,
+            ) {
+                self.settings.memory_watcher.auto_start = auto_start;
+                changed = true;
+            }
+
+            widgets::row_divider(ui, p);
+            let refresh = self.settings.memory_watcher.refresh_seconds;
+            setting_row(
+                ui,
+                "Refresh interval",
+                "How often live RAM usage is read and the tray indicator updates.",
+                250.0,
+                p,
+                |ui| {
+                    value_text(ui, format!("{refresh} s"), p);
+                    if ui
+                        .add(
+                            egui::Slider::new(
+                                &mut self.settings.memory_watcher.refresh_seconds,
+                                1..=30,
+                            )
+                            .show_value(false),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
+
+            widgets::row_divider(ui, p);
+            let mut style = self.settings.memory_watcher.tray_style;
+            setting_row(
+                ui,
+                "Tray indicator style",
+                "Gauge fills a vertical level bar. Ring draws a circular utilization arc. The percentage is always in the tooltip.",
+                250.0,
+                p,
+                |ui| {
+                    if widgets::segmented(
+                        ui,
+                        &[
+                            (TrayIndicatorStyle::Gauge, "Gauge"),
+                            (TrayIndicatorStyle::Ring, "Ring"),
+                        ],
+                        &mut style,
+                        p,
+                    ) {
+                        self.settings.memory_watcher.tray_style = style;
+                        changed = true;
+                    }
+                },
+            );
+
+            widgets::row_divider(ui, p);
+            let mut click_action = self.settings.memory_watcher.click_action;
+            setting_row(
+                ui,
+                "Tray icon click",
+                "What a left click on the notification-area icon opens.",
+                300.0,
+                p,
+                |ui| {
+                    if widgets::segmented(
+                        ui,
+                        &[
+                            (TrayClickAction::OpenOptimizer, "Open Optimizer"),
+                            (TrayClickAction::OpenMainWindow, "Open Deryxen"),
+                        ],
+                        &mut click_action,
+                        p,
+                    ) {
+                        self.settings.memory_watcher.click_action = click_action;
+                        changed = true;
+                    }
+                },
+            );
+
+            widgets::row_divider(ui, p);
+            let mut always_on_top = self.settings.memory_watcher.always_on_top;
+            if setting_toggle(
+                ui,
+                "Keep Deryxen Optimizer on top",
+                "Pins the compact Optimizer window above other windows.",
+                &mut always_on_top,
+                p,
+            ) {
+                self.settings.memory_watcher.always_on_top = always_on_top;
+                changed = true;
+            }
+        });
+
+        if changed {
+            if enabled_turned_on {
+                self.watcher_session_active = true;
+            }
+            self.save_settings();
+        }
+
+        ui.add_space(16.0);
+        let _ = card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if widgets::button_ex(
+                    ui,
+                    "Open Deryxen Optimizer",
+                    Some(Icon::Memory),
+                    BtnKind::Primary,
+                    p,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    open_optimizer = true;
+                }
+                if widgets::button_ex(
+                    ui,
+                    "Restore defaults",
+                    Some(Icon::Restart),
+                    BtnKind::Secondary,
+                    p,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    restore_defaults = true;
+                }
+            });
+            ui.add_space(6.0);
+            widgets::label(
+                ui,
+                "The watcher reads real physical memory (GlobalMemoryStatusEx). Used memory is total minus available; it never counts cached pages as used. Settings save automatically and persist across restarts.",
+                font_regular(12.0),
+                p.text_faint,
+            );
+        });
+
+        if restore_defaults {
+            self.reset_memory_watcher_defaults();
+            self.toast(
+                "Memory Watcher settings were restored to defaults.",
+                Tone::Success,
+            );
+        } else if open_optimizer {
+            self.open_optimizer(&ctx);
+        }
+    }
+
     pub(crate) fn settings_screen_ui(&mut self, ui: &mut Ui) {
         let p = self.palette.clone();
         let settings_path = self.paths.settings_file.display().to_string();
@@ -774,6 +959,9 @@ impl DeryxenApp {
 
         ui.add_space(16.0);
 
+                        }
+                        SettingsSection::MemoryWatcher => {
+                            self.memory_watcher_settings_ui(ui, &p);
                         }
                         SettingsSection::Battery => {
         let mut changed = false;

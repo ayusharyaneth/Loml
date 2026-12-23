@@ -289,6 +289,79 @@ impl Default for WellbeingSettings {
     }
 }
 
+/// How the live memory tray icon shows utilization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayIndicatorStyle {
+    /// Filled level gauge in the icon.
+    #[default]
+    Gauge,
+    /// Circular utilization ring in the icon.
+    Ring,
+}
+
+impl TrayIndicatorStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            TrayIndicatorStyle::Gauge => "Gauge",
+            TrayIndicatorStyle::Ring => "Ring",
+        }
+    }
+}
+
+/// What a left click on the notification-area icon does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayClickAction {
+    /// Open the compact Deryxen Optimizer window.
+    #[default]
+    OpenOptimizer,
+    /// Open the main Deryxen window.
+    OpenMainWindow,
+}
+
+impl TrayClickAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            TrayClickAction::OpenOptimizer => "Open Optimizer",
+            TrayClickAction::OpenMainWindow => "Open Deryxen",
+        }
+    }
+}
+
+/// Live memory watcher preferences for the notification-area icon and the
+/// compact Deryxen Optimizer window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryWatcherSettings {
+    /// Master switch for live memory monitoring in the system tray.
+    pub enabled: bool,
+    /// Start monitoring as soon as Deryxen starts. When off, monitoring begins
+    /// when the user opens the Optimizer window.
+    pub auto_start: bool,
+    /// How often the watcher reads physical memory, in seconds.
+    pub refresh_seconds: u32,
+    /// Tray icon appearance.
+    pub tray_style: TrayIndicatorStyle,
+    /// Left-click action on the notification-area icon.
+    pub click_action: TrayClickAction,
+    /// Keep the compact Deryxen Optimizer window on top of other windows.
+    pub always_on_top: bool,
+}
+
+impl Default for MemoryWatcherSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_start: true,
+            refresh_seconds: 2,
+            tray_style: TrayIndicatorStyle::Gauge,
+            click_action: TrayClickAction::OpenOptimizer,
+            always_on_top: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -305,6 +378,7 @@ pub struct Settings {
     pub drive_cleaner: DriveCleanerSettings,
     pub network: NetworkSettings,
     pub wellbeing: WellbeingSettings,
+    pub memory_watcher: MemoryWatcherSettings,
 }
 
 impl Default for Settings {
@@ -323,6 +397,7 @@ impl Default for Settings {
             drive_cleaner: DriveCleanerSettings::default(),
             network: NetworkSettings::default(),
             wellbeing: WellbeingSettings::default(),
+            memory_watcher: MemoryWatcherSettings::default(),
         }
     }
 }
@@ -382,6 +457,7 @@ impl Settings {
             self.updates.last_checked = None;
         }
         self.wellbeing.idle_seconds = self.wellbeing.idle_seconds.clamp(15, 600);
+        self.memory_watcher.refresh_seconds = self.memory_watcher.refresh_seconds.clamp(1, 60);
         self.wellbeing.exclusions = self
             .wellbeing
             .exclusions
@@ -877,6 +953,47 @@ mod tests {
         let parsed: Settings = serde_json::from_str(old).unwrap();
         assert!(parsed.wellbeing.enabled);
         assert_eq!(parsed.wellbeing.idle_seconds, 60);
+    }
+
+    #[test]
+    fn memory_watcher_preferences_persist_and_clamp() {
+        let mut s = Settings::default();
+        assert!(s.memory_watcher.enabled);
+        assert!(s.memory_watcher.auto_start);
+        assert_eq!(s.memory_watcher.refresh_seconds, 2);
+        assert_eq!(s.memory_watcher.tray_style, TrayIndicatorStyle::Gauge);
+        assert_eq!(
+            s.memory_watcher.click_action,
+            TrayClickAction::OpenOptimizer
+        );
+        assert!(!s.memory_watcher.always_on_top);
+
+        s.memory_watcher.enabled = false;
+        s.memory_watcher.auto_start = false;
+        s.memory_watcher.refresh_seconds = 0;
+        s.memory_watcher.tray_style = TrayIndicatorStyle::Ring;
+        s.memory_watcher.click_action = TrayClickAction::OpenMainWindow;
+        s.memory_watcher.always_on_top = true;
+        let dir = std::env::temp_dir().join(format!("deryxen-test-watcher-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        s.save(&file).unwrap();
+        let (loaded, warning) = Settings::load(&file);
+        assert!(warning.is_none());
+        assert!(!loaded.memory_watcher.enabled);
+        assert!(!loaded.memory_watcher.auto_start);
+        assert_eq!(loaded.memory_watcher.refresh_seconds, 1);
+        assert_eq!(loaded.memory_watcher.tray_style, TrayIndicatorStyle::Ring);
+        assert_eq!(
+            loaded.memory_watcher.click_action,
+            TrayClickAction::OpenMainWindow
+        );
+        assert!(loaded.memory_watcher.always_on_top);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Older settings files get the new defaults without errors.
+        let old = r#"{"theme":"dark"}"#;
+        let parsed: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.memory_watcher, MemoryWatcherSettings::default());
     }
 
     #[test]
