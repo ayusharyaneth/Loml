@@ -4,14 +4,14 @@
 use crate::worker::WorkerCmd;
 use deryxen_core::battery::BatterySnapshot;
 use deryxen_core::format;
-use deryxen_core::memory::MemoryStats;
+use deryxen_core::memory::{memory_usage_parts, MemoryStats};
 use deryxen_core::network::{format_rate, NetworkSpeed};
-use deryxen_core::settings::{CleanAreas, SpeedUnit, TrayClickAction, TrayIndicatorStyle};
+use deryxen_core::settings::{CleanAreas, SpeedUnit, TrayDisplayMode};
 use eframe::egui;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -408,8 +408,6 @@ pub struct TrayStatus {
     pub tray_id: u32,
     /// True while the dedicated memory watcher is polling in the tray.
     pub watcher_active: bool,
-    /// Left-click behavior of the notification-area icon.
-    pub tray_click_action: TrayClickAction,
     /// Always-on-top preference for the compact Optimizer window.
     pub optimizer_always_on_top: bool,
     /// True while the compact Optimizer window is visible on screen.
@@ -432,7 +430,6 @@ impl Default for TrayStatus {
             update_busy: false,
             tray_id: 0,
             watcher_active: false,
-            tray_click_action: TrayClickAction::OpenOptimizer,
             optimizer_always_on_top: false,
             optimizer_visible: false,
             last_clean: None,
@@ -774,19 +771,9 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
             button: tray_icon::MouseButton::Left,
             ..
         } => {
-            let action = control_events
-                .status
-                .lock()
-                .map(|status| status.tray_click_action)
-                .unwrap_or_default();
-            match action {
-                TrayClickAction::OpenOptimizer => {
-                    open_optimizer_from_tray(&control_events, &ctx_events)
-                }
-                TrayClickAction::OpenMainWindow => {
-                    dispatch_ui_action(&ctx_events, TrayAction::Open)
-                }
-            }
+            // A left click on the watcher always opens or restores Deryxen
+            // Optimizer. It never opens the main dashboard.
+            open_optimizer_from_tray(&control_events, &ctx_events);
         }
         TrayIconEvent::Click {
             button: tray_icon::MouseButton::Right,
@@ -840,13 +827,108 @@ pub fn poll_tray_actions() -> Vec<TrayAction> {
 // Live memory tray icon
 // ---------------------------------------------------------------------------
 
-/// Render the 32x32 live memory tray icon as RGBA. `Gauge` fills a vertical
-/// level bar; `Ring` draws a circular utilization arc. The used part is
-/// orange (red when very full) and the available part is green. Missing
-/// readings show a neutral grey indicator.
+const TRAY_ICON_SIZE: usize = 32;
+
+/// Cached 32x32 RGBA application logo used for the Logo display modes.
+fn tray_logo_rgba() -> &'static [u8] {
+    static LOGO: OnceLock<Vec<u8>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        let bytes = include_bytes!("../assets/icon-32.png");
+        match image::load_from_memory(bytes) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                if rgba.width() == TRAY_ICON_SIZE as u32 && rgba.height() == TRAY_ICON_SIZE as u32 {
+                    rgba.into_raw()
+                } else {
+                    image::imageops::resize(
+                        &rgba,
+                        TRAY_ICON_SIZE as u32,
+                        TRAY_ICON_SIZE as u32,
+                        image::imageops::FilterType::Lanczos3,
+                    )
+                    .into_raw()
+                }
+            }
+            Err(_) => Vec::new(),
+        }
+    })
+    .as_slice()
+}
+
+/// Render the 32x32 live memory tray icon as RGBA for the selected display
+/// mode. Windows scales the HICON to the current notification-area size. The
+/// icon is transparent outside its rounded badge so it stays readable on dark
+/// and light taskbars. Missing readings show a neutral indicator or `N/A`.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn tray_icon_rgba(stats: &MemoryStats, style: TrayIndicatorStyle) -> (u32, u32, Vec<u8>) {
-    const OUT: usize = 32;
+pub fn tray_icon_rgba(stats: &MemoryStats, mode: TrayDisplayMode) -> (u32, u32, Vec<u8>) {
+    let out = match mode {
+        TrayDisplayMode::Logo | TrayDisplayMode::Hidden => {
+            let logo = tray_logo_rgba();
+            if logo.len() == TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4 {
+                logo.to_vec()
+            } else {
+                let mut fallback = vec![0u8; TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4];
+                tray_badge(&mut fallback, 0.4);
+                fallback
+            }
+        }
+        TrayDisplayMode::MemoryBar => tray_bar_icon(stats),
+        other => tray_text_icon(stats, other),
+    };
+    (TRAY_ICON_SIZE as u32, TRAY_ICON_SIZE as u32, out)
+}
+
+/// Stable key for the icon image of a display mode. The watcher recreates the
+/// HICON only when this key changes, never on every poll.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn tray_icon_key(stats: &MemoryStats, mode: TrayDisplayMode) -> String {
+    let unavailable = stats.total_bytes == 0;
+    match mode {
+        TrayDisplayMode::Logo => "logo".to_string(),
+        TrayDisplayMode::Hidden => "hidden".to_string(),
+        TrayDisplayMode::MemoryBar => format!(
+            "bar:{}",
+            if unavailable {
+                "unavailable".to_string()
+            } else {
+                stats.used_percent_rounded().to_string()
+            }
+        ),
+        TrayDisplayMode::Percentage | TrayDisplayMode::LogoPercentage => format!(
+            "pct:{}:{}",
+            mode_tag(mode),
+            if unavailable {
+                "unavailable".to_string()
+            } else {
+                stats.used_percent_rounded().to_string()
+            }
+        ),
+        TrayDisplayMode::MemoryUsage | TrayDisplayMode::LogoMemoryUsage => format!(
+            "usage:{}:{}",
+            mode_tag(mode),
+            memory_usage_parts(stats)
+                .map(|(value, unit)| format!("{value} {unit}"))
+                .unwrap_or_else(|| "unavailable".to_string())
+        ),
+    }
+}
+
+fn mode_tag(mode: TrayDisplayMode) -> &'static str {
+    match mode {
+        TrayDisplayMode::Logo => "logo",
+        TrayDisplayMode::MemoryUsage => "usage",
+        TrayDisplayMode::Percentage => "pct",
+        TrayDisplayMode::MemoryBar => "bar",
+        TrayDisplayMode::LogoMemoryUsage => "logo_usage",
+        TrayDisplayMode::LogoPercentage => "logo_pct",
+        TrayDisplayMode::Hidden => "hidden",
+    }
+}
+
+/// Vertical memory bar mode. Used memory is orange (red when very full) and
+/// available memory is green. Missing readings show a neutral grey indicator.
+fn tray_bar_icon(stats: &MemoryStats) -> Vec<u8> {
+    const OUT: usize = TRAY_ICON_SIZE;
     const SS: usize = 4;
     let unavailable = stats.total_bytes == 0;
     let frac = if unavailable {
@@ -869,21 +951,37 @@ pub fn tray_icon_rgba(stats: &MemoryStats, style: TrayIndicatorStyle) -> (u32, u
                 for sx in 0..SS {
                     let x = px as f32 + (sx as f32 + 0.5) / SS as f32;
                     let y = py as f32 + (sy as f32 + 0.5) / SS as f32;
-                    if let Some(c) = tray_icon_sample(
-                        x,
-                        y,
-                        style,
-                        frac,
-                        unavailable,
-                        used_color,
-                        avail_color,
-                        neutral,
-                    ) {
-                        sum[0] += c[0];
-                        sum[1] += c[1];
-                        sum[2] += c[2];
-                        sum[3] += 1.0;
+                    let round_rect = |cx: f32, cy: f32, hx: f32, hy: f32, r: f32| -> f32 {
+                        let qx = (x - cx).abs() - hx + r;
+                        let qy = (y - cy).abs() - hy + r;
+                        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+                        outside + qx.max(qy).min(0.0) - r
+                    };
+                    let outer = round_rect(16.0, 16.0, 13.0, 13.0, 6.0);
+                    if outer > 0.0 {
+                        continue;
                     }
+                    let c = if outer > -1.4 {
+                        [76.0, 86.0, 100.0]
+                    } else {
+                        let well = round_rect(16.0, 16.0, 9.0, 10.0, 3.0);
+                        if well <= 0.0 {
+                            let glyph = if unavailable {
+                                neutral
+                            } else if y >= 26.0 - 20.0 * frac {
+                                used_color
+                            } else {
+                                avail_color
+                            };
+                            [glyph.0, glyph.1, glyph.2]
+                        } else {
+                            [22.0, 24.0, 29.0]
+                        }
+                    };
+                    sum[0] += c[0];
+                    sum[1] += c[1];
+                    sum[2] += c[2];
+                    sum[3] += 1.0;
                 }
             }
             if sum[3] > 0.0 {
@@ -896,79 +994,222 @@ pub fn tray_icon_rgba(stats: &MemoryStats, style: TrayIndicatorStyle) -> (u32, u
             }
         }
     }
-    (OUT as u32, OUT as u32, out)
+    out
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-#[allow(clippy::too_many_arguments)]
-fn tray_icon_sample(
-    x: f32,
-    y: f32,
-    style: TrayIndicatorStyle,
-    frac: f32,
-    unavailable: bool,
-    used_color: (f32, f32, f32),
-    avail_color: (f32, f32, f32),
-    neutral: (f32, f32, f32),
-) -> Option<[f32; 3]> {
-    let round_rect_sdf = |cx: f32, cy: f32, hx: f32, hy: f32, r: f32| -> f32 {
-        let qx = (x - cx).abs() - hx + r;
-        let qy = (y - cy).abs() - hy + r;
-        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-        outside + qx.max(qy).min(0.0) - r
-    };
-    let outer = round_rect_sdf(16.0, 16.0, 13.0, 13.0, 6.0);
-    if outer > 0.0 {
-        return None;
-    }
-    if outer > -1.4 {
-        return Some([76.0, 86.0, 100.0]);
-    }
-    let glyph = match style {
-        TrayIndicatorStyle::Gauge => {
-            let well = round_rect_sdf(16.0, 16.0, 9.0, 10.0, 3.0);
-            if well <= 0.0 {
-                if unavailable {
-                    neutral
-                } else if y >= 26.0 - 20.0 * frac {
-                    used_color
-                } else {
-                    avail_color
+/// Fill a rounded dark badge behind the numeric and logo-combined icons.
+fn tray_badge(out: &mut [u8], inset: f32) {
+    const N: i32 = TRAY_ICON_SIZE as i32;
+    const SS: i32 = 4;
+    for py in 0..N {
+        for px in 0..N {
+            let mut fill = 0i32;
+            let mut edge = 0i32;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let x = px as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let y = py as f32 + (sy as f32 + 0.5) / SS as f32;
+                    let hx = 16.0 - inset;
+                    let r = 6.0;
+                    let qx = (x - 16.0).abs() - hx + r;
+                    let qy = (y - 16.0).abs() - hx + r;
+                    let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt()
+                        + qx.max(qy).min(0.0)
+                        - r;
+                    if d <= 0.0 {
+                        fill += 1;
+                        if d > -1.3 {
+                            edge += 1;
+                        }
+                    }
                 }
-            } else {
-                (22.0, 24.0, 29.0)
+            }
+            if fill > 0 {
+                let total = (SS * SS) as f32;
+                let e = edge as f32 / fill as f32;
+                let base = [25.0, 29.0, 36.0];
+                let border = [82.0, 94.0, 112.0];
+                let idx = ((py * N + px) * 4) as usize;
+                for (channel, (b, e_c)) in base.iter().zip(border.iter()).enumerate() {
+                    let c = b + (e_c - b) * e;
+                    out[idx + channel] = c.round().clamp(0.0, 255.0) as u8;
+                }
+                out[idx + 3] = ((fill as f32 / total) * 245.0).round().clamp(0.0, 255.0) as u8;
             }
         }
-        TrayIndicatorStyle::Ring => {
-            let dx = x - 16.0;
-            let dy = y - 16.0;
-            let d = (dx * dx + dy * dy).sqrt();
-            if (7.0..=12.4).contains(&d) {
-                if unavailable {
-                    neutral
-                } else {
-                    let mut angle = dx.atan2(-dy);
-                    if angle < 0.0 {
-                        angle += std::f32::consts::TAU;
+    }
+}
+
+/// 3x7 bitmap glyphs for the compact tray labels. Each row string is one
+/// bitmap row; `#` is a foreground pixel. Digits and letters include a blank
+/// column for spacing, so adjacent characters stay separate when scaled.
+fn tray_glyph(ch: char) -> Option<[&'static str; 7]> {
+    Some(match ch {
+        '0' => ["###.", "#.#.", "#.#.", "#.#.", "#.#.", "#.#.", "###."],
+        '1' => [".#..", "##..", ".#..", ".#..", ".#..", ".#..", "###."],
+        '2' => ["###.", "..#.", "..#.", "###.", "#...", "#...", "###."],
+        '3' => ["###.", "..#.", "..#.", "###.", "..#.", "..#.", "###."],
+        '4' => ["#.#.", "#.#.", "#.#.", "###.", "..#.", "..#.", "..#."],
+        '5' => ["###.", "#...", "#...", "###.", "..#.", "..#.", "###."],
+        '6' => ["###.", "#...", "#...", "###.", "#.#.", "#.#.", "###."],
+        '7' => ["###.", "..#.", "..#.", "..#.", "..#.", "..#.", "..#."],
+        '8' => ["###.", "#.#.", "#.#.", "###.", "#.#.", "#.#.", "###."],
+        '9' => ["###.", "#.#.", "#.#.", "###.", "..#.", "..#.", "###."],
+        '%' => [
+            "##..#", "##.#.", "...#.", "..#..", ".#...", ".#.##", "#..##",
+        ],
+        '.' => ["..", "..", "..", "..", "..", "..", "#."],
+        ' ' => ["..", "..", "..", "..", "..", "..", ".."],
+        '/' => ["..#.", "..#.", "..#.", ".#..", ".#..", "#...", "#..."],
+        'N' => ["#..#", "##.#", "##.#", "#.##", "#.##", "#..#", "#..#"],
+        'A' => ["###.", "#.#.", "#.#.", "###.", "#.#.", "#.#.", "#.#."],
+        'G' => ["###.", "#...", "#...", "#.##", "#.#.", "#.#.", "###."],
+        'B' => ["###.", "#.#.", "#.#.", "###.", "#.#.", "#.#.", "###."],
+        'M' => ["#.#.", "###.", "###.", "###.", "#.#.", "#.#.", "#.#."],
+        _ => return None,
+    })
+}
+
+fn tray_text_width(text: &str, scale: i32, gap: i32) -> i32 {
+    let mut width = 0;
+    let mut count = 0;
+    for ch in text.chars() {
+        let Some(glyph) = tray_glyph(ch) else {
+            continue;
+        };
+        if count > 0 {
+            width += gap;
+        }
+        width += glyph[0].len() as i32 * scale;
+        count += 1;
+    }
+    width
+}
+
+fn tray_draw_text(out: &mut [u8], text: &str, x0: i32, y0: i32, scale: i32, gap: i32) {
+    const WHITE: [u8; 3] = [249, 251, 253];
+    let n = TRAY_ICON_SIZE as i32;
+    let mut x = x0;
+    for ch in text.chars() {
+        let Some(glyph) = tray_glyph(ch) else {
+            continue;
+        };
+        let gw = glyph[0].len() as i32;
+        for (ry, row) in glyph.iter().enumerate() {
+            for (cx, byte) in row.bytes().enumerate() {
+                if byte != b'#' {
+                    continue;
+                }
+                for sy in 0..scale {
+                    for sx in 0..scale {
+                        let px = x + cx as i32 * scale + sx;
+                        let py = y0 + ry as i32 * scale + sy;
+                        if (0..n).contains(&px) && (0..n).contains(&py) {
+                            let idx = ((py * n + px) * 4) as usize;
+                            out[idx] = WHITE[0];
+                            out[idx + 1] = WHITE[1];
+                            out[idx + 2] = WHITE[2];
+                            out[idx + 3] = 255;
+                        }
                     }
-                    if angle <= frac * std::f32::consts::TAU {
-                        used_color
+                }
+            }
+        }
+        x += gw * scale + gap;
+    }
+}
+
+fn tray_draw_text_centered(out: &mut [u8], text: &str, center: i32, y: i32, scale: i32, gap: i32) {
+    let x = center - tray_text_width(text, scale, gap) / 2;
+    tray_draw_text(out, text, x, y, scale, gap);
+}
+
+fn tray_draw_logo_left(out: &mut [u8], size: u32) {
+    let logo = tray_logo_rgba();
+    if logo.len() != TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4 {
+        return;
+    }
+    let Some(canvas) =
+        image::RgbaImage::from_raw(TRAY_ICON_SIZE as u32, TRAY_ICON_SIZE as u32, out.to_vec())
+    else {
+        return;
+    };
+    let Some(logo) =
+        image::RgbaImage::from_raw(TRAY_ICON_SIZE as u32, TRAY_ICON_SIZE as u32, logo.to_vec())
+    else {
+        return;
+    };
+    let mut canvas = canvas;
+    let resized = image::imageops::resize(&logo, size, size, image::imageops::FilterType::Triangle);
+    let y = (TRAY_ICON_SIZE as i64 - size as i64) / 2;
+    image::imageops::overlay(&mut canvas, &resized, 1, y);
+    out.copy_from_slice(canvas.as_raw());
+}
+
+/// Numeric and logo-combined display modes. Each mode draws a dark rounded
+/// badge with crisp white bitmap text so the value stays readable when Windows
+/// scales the icon down to the current notification-area size.
+fn tray_text_icon(stats: &MemoryStats, mode: TrayDisplayMode) -> Vec<u8> {
+    let mut out = vec![0u8; TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4];
+    tray_badge(&mut out, 0.4);
+    let with_logo = matches!(
+        mode,
+        TrayDisplayMode::LogoMemoryUsage | TrayDisplayMode::LogoPercentage
+    );
+    let (text_left, text_right) = if with_logo {
+        // The logo takes the left 11 pixels; the value uses the remaining
+        // right-hand area.
+        tray_draw_logo_left(&mut out, 11);
+        (12, TRAY_ICON_SIZE as i32)
+    } else {
+        (0, TRAY_ICON_SIZE as i32)
+    };
+    let center = (text_left + text_right) / 2;
+    let unavailable = stats.total_bytes == 0;
+    match mode {
+        TrayDisplayMode::Percentage | TrayDisplayMode::LogoPercentage => {
+            let text = if unavailable {
+                "N/A".to_string()
+            } else {
+                format!("{}%", stats.used_percent_rounded())
+            };
+            if with_logo {
+                tray_draw_text_centered(&mut out, &text, center, 12, 1, 0);
+            } else {
+                tray_draw_text_centered(&mut out, &text, center, 9, 2, 0);
+            }
+        }
+        TrayDisplayMode::MemoryUsage | TrayDisplayMode::LogoMemoryUsage => {
+            match memory_usage_parts(stats) {
+                Some((value, unit)) if !unavailable => {
+                    if with_logo {
+                        tray_draw_text_centered(&mut out, &value, center, 8, 1, 0);
+                        tray_draw_text_centered(&mut out, unit, center, 17, 1, 0);
                     } else {
-                        avail_color
+                        let block_h = 14 + 2 + 7;
+                        let top = (TRAY_ICON_SIZE as i32 - block_h) / 2;
+                        tray_draw_text_centered(&mut out, &value, center, top, 2, 0);
+                        tray_draw_text_centered(&mut out, unit, center, top + 16, 1, 0);
                     }
                 }
-            } else {
-                (22.0, 24.0, 29.0)
+                _ => {
+                    if with_logo {
+                        tray_draw_text_centered(&mut out, "N/A", center, 12, 1, 0);
+                    } else {
+                        tray_draw_text_centered(&mut out, "N/A", center, 9, 2, 0);
+                    }
+                }
             }
         }
-    };
-    Some([glyph.0, glyph.1, glyph.2])
+        _ => {}
+    }
+    out
 }
 
 #[cfg(windows)]
 struct TrayMemoryIconState {
     tray_id: u32,
-    key: u64,
+    key: String,
     hicon: isize,
     tooltip: String,
 }
@@ -979,18 +1220,6 @@ static TRAY_MEMORY_ICON: Mutex<Option<TrayMemoryIconState>> = Mutex::new(None);
 /// The normal Deryxen tray icon, created once and reused when monitoring stops.
 #[cfg(windows)]
 static RESTORED_TRAY_ICON: Mutex<isize> = Mutex::new(0);
-
-#[cfg(windows)]
-fn tray_memory_key(stats: &MemoryStats, style: TrayIndicatorStyle) -> u64 {
-    if stats.total_bytes == 0 {
-        return u64::MAX;
-    }
-    let style_bit = match style {
-        TrayIndicatorStyle::Gauge => 0u64,
-        TrayIndicatorStyle::Ring => 1u64,
-    };
-    (style_bit << 32) | stats.used_percent_rounded() as u64
-}
 
 #[cfg(windows)]
 fn rgba_to_hicon(width: u32, height: u32, rgba: &[u8]) -> Option<isize> {
@@ -1018,15 +1247,13 @@ fn rgba_to_hicon(width: u32, height: u32, rgba: &[u8]) -> Option<isize> {
     }
 }
 
-/// Update the single Deryxen notification-area icon with live RAM usage. The
-/// icon image is recreated only when the whole percentage or style changes.
-/// The tooltip is updated only when its text changes.
+/// Update the single Deryxen notification-area icon with live RAM usage for
+/// the selected display mode. The icon image is recreated only when the
+/// rendered value or display mode changes. The tooltip is updated only when
+/// its text changes. In Hidden mode the normal Deryxen icon and tooltip are
+/// restored once while monitoring continues.
 #[cfg(windows)]
-pub fn update_tray_memory(
-    status: &Mutex<TrayStatus>,
-    stats: &MemoryStats,
-    style: TrayIndicatorStyle,
-) {
+pub fn update_tray_memory(status: &Mutex<TrayStatus>, stats: &MemoryStats, mode: TrayDisplayMode) {
     use windows_sys::Win32::UI::Shell::{
         Shell_NotifyIconW, NIF_ICON, NIF_TIP, NIM_MODIFY, NOTIFYICONDATAW,
     };
@@ -1036,12 +1263,22 @@ pub fn update_tray_memory(
     if tray_id == 0 {
         return;
     }
+    if mode == TrayDisplayMode::Hidden {
+        let custom_active = TRAY_MEMORY_ICON
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        if custom_active {
+            restore_tray_icon(status);
+        }
+        return;
+    }
     let hwnd = find_window(Some("tray_icon_app"), None, Some(std::process::id()));
     if hwnd.is_null() {
         return;
     }
     let tooltip = deryxen_core::memory::memory_watcher_tooltip(stats);
-    let key = tray_memory_key(stats, style);
+    let key = tray_icon_key(stats, mode);
     let Ok(mut guard) = TRAY_MEMORY_ICON.lock() else {
         return;
     };
@@ -1055,7 +1292,7 @@ pub fn update_tray_memory(
         return;
     }
     let new_hicon = if need_icon {
-        let (w, h, rgba) = tray_icon_rgba(stats, style);
+        let (w, h, rgba) = tray_icon_rgba(stats, mode);
         match rgba_to_hicon(w, h, &rgba) {
             Some(hicon) => hicon,
             None => return,
@@ -1119,7 +1356,7 @@ pub fn update_tray_memory(
 pub fn update_tray_memory(
     _status: &Mutex<TrayStatus>,
     _stats: &MemoryStats,
-    _style: TrayIndicatorStyle,
+    _mode: TrayDisplayMode,
 ) {
 }
 
@@ -1191,15 +1428,17 @@ pub fn restore_tray_icon(_status: &Mutex<TrayStatus>) {}
 
 /// Show, restore and focus the compact Deryxen Optimizer window of this
 /// process. Used when the main window is hidden so no eframe pass is needed.
+/// `always_on_top` keeps the window topmost when it is restored.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn show_optimizer_window() -> bool {
+pub fn show_optimizer_window(always_on_top: bool) -> bool {
     #[cfg(windows)]
     {
         let hwnd = find_window(None, Some("Deryxen Optimizer"), Some(std::process::id()));
-        restore_window(hwnd)
+        restore_window(hwnd, always_on_top)
     }
     #[cfg(not(windows))]
     {
+        let _ = always_on_top;
         false
     }
 }
@@ -1288,7 +1527,7 @@ fn find_window(
 }
 
 #[cfg(windows)]
-fn restore_window(hwnd: *mut std::ffi::c_void) -> bool {
+fn restore_window(hwnd: *mut std::ffi::c_void, always_on_top: bool) -> bool {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
@@ -1316,6 +1555,14 @@ fn restore_window(hwnd: *mut std::ffi::c_void) -> bool {
             && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
         BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
+        // A topmost Optimizer stays above other windows. The main window
+        // briefly becomes topmost so Windows lets it come to the front, then
+        // returns to the normal z-order.
+        let after = if always_on_top {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -1325,15 +1572,17 @@ fn restore_window(hwnd: *mut std::ffi::c_void) -> bool {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
         );
-        SetWindowPos(
-            hwnd,
-            HWND_NOTOPMOST,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
+        if !always_on_top {
+            SetWindowPos(
+                hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        }
         if attached {
             AttachThreadInput(current_thread, foreground_thread, 0);
         }
@@ -1347,7 +1596,7 @@ pub fn restore_main_window() -> bool {
     #[cfg(windows)]
     {
         let hwnd = find_window(None, Some("Deryxen"), Some(std::process::id()));
-        restore_window(hwnd)
+        restore_window(hwnd, false)
     }
     #[cfg(not(windows))]
     {
@@ -1361,7 +1610,7 @@ pub fn restore_existing_instance_window() -> bool {
     #[cfg(windows)]
     {
         let hwnd = find_window(None, Some("Deryxen"), None);
-        restore_window(hwnd)
+        restore_window(hwnd, false)
     }
     #[cfg(not(windows))]
     {
@@ -1796,7 +2045,7 @@ mod tests {
         assert!(!restore_main_window());
         assert!(!restore_existing_instance_window());
         assert!(!signal_restore_event());
-        assert!(!show_optimizer_window());
+        assert!(!show_optimizer_window(false));
         assert!(main_window_shown());
         assert!(poll_tray_actions().is_empty());
     }
@@ -1818,10 +2067,16 @@ mod tests {
             ..Default::default()
         };
         let samples = [
-            (TrayIndicatorStyle::Gauge, 62.0f32),
-            (TrayIndicatorStyle::Gauge, 91.0),
-            (TrayIndicatorStyle::Ring, 62.0),
-            (TrayIndicatorStyle::Ring, 23.0),
+            (TrayDisplayMode::Logo, 69.0f32),
+            (TrayDisplayMode::MemoryUsage, 69.0),
+            (TrayDisplayMode::Percentage, 69.0),
+            (TrayDisplayMode::MemoryBar, 69.0),
+            (TrayDisplayMode::LogoMemoryUsage, 69.0),
+            (TrayDisplayMode::LogoPercentage, 69.0),
+            (TrayDisplayMode::Hidden, 69.0),
+            (TrayDisplayMode::MemoryBar, 91.0),
+            (TrayDisplayMode::Percentage, 7.0),
+            (TrayDisplayMode::MemoryUsage, 12.5),
         ];
         let scale = 6u32;
         let cell = 32 * scale;
@@ -1830,12 +2085,12 @@ mod tests {
         let height = cell + 2 * gap;
         let mut canvas =
             image::RgbaImage::from_pixel(width, height, image::Rgba([42, 44, 50, 255]));
-        for (i, (style, pct)) in samples.iter().enumerate() {
+        for (i, (mode, pct)) in samples.iter().enumerate() {
             let mut stats = base;
             stats.used_percent = *pct;
             stats.used_bytes = (stats.total_bytes as f64 * (*pct as f64) / 100.0) as u64;
             stats.available_bytes = stats.total_bytes - stats.used_bytes;
-            let (w, h, rgba) = tray_icon_rgba(&stats, *style);
+            let (w, h, rgba) = tray_icon_rgba(&stats, *mode);
             let icon = image::RgbaImage::from_raw(w, h, rgba).unwrap();
             let big =
                 image::imageops::resize(&icon, cell, cell, image::imageops::FilterType::Lanczos3);
@@ -1854,23 +2109,73 @@ mod tests {
             used_percent: 75.0,
             ..Default::default()
         };
-        for style in [TrayIndicatorStyle::Gauge, TrayIndicatorStyle::Ring] {
-            let (w, h, rgba) = tray_icon_rgba(&stats, style);
+        for mode in TrayDisplayMode::ALL {
+            let (w, h, rgba) = tray_icon_rgba(&stats, mode);
             assert_eq!((w, h), (32, 32));
             assert_eq!(rgba.len(), 32 * 32 * 4);
             assert!(rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+            // Missing readings still give a visible icon, never a panic.
+            let (_, _, missing) = tray_icon_rgba(&MemoryStats::default(), mode);
+            assert!(missing.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
         }
-        // A full and an empty reading produce different icon images.
+        // A full and an empty reading produce different icon images in the
+        // bar, percentage and logo-combined modes.
         let mut full = stats;
         full.used_percent = 100.0;
+        full.used_bytes = full.total_bytes;
+        full.available_bytes = 0;
         let mut empty = stats;
         empty.used_percent = 0.0;
-        let (_, _, full_rgba) = tray_icon_rgba(&full, TrayIndicatorStyle::Gauge);
-        let (_, _, empty_rgba) = tray_icon_rgba(&empty, TrayIndicatorStyle::Gauge);
-        assert_ne!(full_rgba, empty_rgba);
-        // Missing readings still give a visible neutral icon, never a panic.
-        let (_, _, missing) = tray_icon_rgba(&MemoryStats::default(), TrayIndicatorStyle::Ring);
-        assert!(missing.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+        empty.used_bytes = 0;
+        empty.available_bytes = empty.total_bytes;
+        for mode in [
+            TrayDisplayMode::MemoryBar,
+            TrayDisplayMode::Percentage,
+            TrayDisplayMode::LogoPercentage,
+        ] {
+            let (_, _, full_rgba) = tray_icon_rgba(&full, mode);
+            let (_, _, empty_rgba) = tray_icon_rgba(&empty, mode);
+            assert_ne!(full_rgba, empty_rgba, "mode {mode:?} must show usage");
+        }
+        // The numeric usage modes follow the used byte count.
+        let mut more = stats;
+        more.used_bytes = 7 * 1024 * 1024 * 1024;
+        more.available_bytes = more.total_bytes - more.used_bytes;
+        for mode in [
+            TrayDisplayMode::MemoryUsage,
+            TrayDisplayMode::LogoMemoryUsage,
+        ] {
+            let (_, _, a) = tray_icon_rgba(&stats, mode);
+            let (_, _, b) = tray_icon_rgba(&more, mode);
+            assert_ne!(a, b, "mode {mode:?} must follow used memory");
+            assert_ne!(tray_icon_key(&stats, mode), tray_icon_key(&more, mode));
+        }
+        // Keys keep the same image for unchanged readings and for logo modes,
+        // so the watcher does not recreate the HICON on every poll.
+        assert_eq!(
+            tray_icon_key(&stats, TrayDisplayMode::Percentage),
+            tray_icon_key(&stats, TrayDisplayMode::Percentage)
+        );
+        assert_eq!("logo", tray_icon_key(&stats, TrayDisplayMode::Logo));
+        assert_eq!("hidden", tray_icon_key(&stats, TrayDisplayMode::Hidden));
+        let mut slightly = stats;
+        slightly.used_percent = 75.2;
+        assert_eq!(
+            tray_icon_key(&stats, TrayDisplayMode::MemoryBar),
+            tray_icon_key(&slightly, TrayDisplayMode::MemoryBar)
+        );
+        let mut next = stats;
+        next.used_percent = 76.0;
+        assert_ne!(
+            tray_icon_key(&stats, TrayDisplayMode::MemoryBar),
+            tray_icon_key(&next, TrayDisplayMode::MemoryBar)
+        );
+        let missing = MemoryStats::default();
+        assert!(tray_icon_key(&missing, TrayDisplayMode::MemoryUsage).contains("unavailable"));
+        // The two logo-only modes show the bundled application logo.
+        let (_, _, logo) = tray_icon_rgba(&stats, TrayDisplayMode::Logo);
+        let (_, _, hidden) = tray_icon_rgba(&stats, TrayDisplayMode::Hidden);
+        assert_eq!(logo, hidden);
     }
 }
 

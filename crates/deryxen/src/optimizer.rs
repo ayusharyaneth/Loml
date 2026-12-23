@@ -121,7 +121,12 @@ impl OptimizerShared {
     /// The native show wakes the hidden window without showing the main one.
     pub fn request_open(&self, ctx: &egui::Context) {
         self.open.store(true, Ordering::SeqCst);
-        platform::show_optimizer_window();
+        let topmost = self
+            .status
+            .lock()
+            .map(|status| status.optimizer_always_on_top)
+            .unwrap_or(false);
+        platform::show_optimizer_window(topmost);
         let id = viewport_id();
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
@@ -739,6 +744,26 @@ mod tests {
     #[test]
     fn viewport_id_is_stable() {
         assert_eq!(viewport_id(), viewport_id());
+    }
+
+    #[test]
+    fn watcher_open_reuses_one_optimizer_and_close_hides_it() {
+        let status = Arc::new(Mutex::new(crate::platform::TrayStatus {
+            optimizer_always_on_top: true,
+            ..Default::default()
+        }));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let shared = OptimizerShared::new(status.clone(), tx, Arc::new(Mutex::new(None)), false);
+        let ctx = egui::Context::default();
+        assert!(!shared.is_open());
+        // Repeated watcher clicks only set the same shared open state; they do
+        // not create another window.
+        shared.request_open(&ctx);
+        shared.request_open(&ctx);
+        assert!(shared.is_open());
+        shared.close();
+        assert!(!shared.is_open());
+        assert!(!status.lock().unwrap().optimizer_visible);
     }
 
     /// Visual check helper. Renders the real Optimizer UI with egui into a

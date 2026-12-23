@@ -289,42 +289,61 @@ impl Default for WellbeingSettings {
     }
 }
 
-/// How the live memory tray icon shows utilization.
+/// How the live memory tray icon shows memory information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum TrayIndicatorStyle {
-    /// Filled level gauge in the icon.
+pub enum TrayDisplayMode {
+    /// Deryxen application logo with the live memory tooltip.
+    Logo,
+    /// Current used physical memory as a compact number, for example `5.5 GB`.
+    MemoryUsage,
+    /// Current memory utilization percentage, for example `69%`.
+    #[serde(alias = "ring")]
+    Percentage,
+    /// Compact visual memory utilization bar.
     #[default]
-    Gauge,
-    /// Circular utilization ring in the icon.
-    Ring,
+    #[serde(alias = "gauge", alias = "simple_memory_bar")]
+    MemoryBar,
+    /// Deryxen logo alongside the live used memory value.
+    LogoMemoryUsage,
+    /// Deryxen logo alongside the memory utilization percentage.
+    LogoPercentage,
+    /// Default Deryxen icon; monitoring continues without a memory indicator.
+    Hidden,
 }
 
-impl TrayIndicatorStyle {
+impl TrayDisplayMode {
+    pub const ALL: [Self; 7] = [
+        Self::Logo,
+        Self::MemoryUsage,
+        Self::Percentage,
+        Self::MemoryBar,
+        Self::LogoMemoryUsage,
+        Self::LogoPercentage,
+        Self::Hidden,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
-            TrayIndicatorStyle::Gauge => "Gauge",
-            TrayIndicatorStyle::Ring => "Ring",
+            Self::Logo => "Deryxen Logo",
+            Self::MemoryUsage => "Live Memory Usage",
+            Self::Percentage => "Percentage",
+            Self::MemoryBar => "Simple Memory Bar",
+            Self::LogoMemoryUsage => "Logo + Memory Usage",
+            Self::LogoPercentage => "Logo + Percentage",
+            Self::Hidden => "Hidden",
         }
     }
-}
 
-/// What a left click on the notification-area icon does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TrayClickAction {
-    /// Open the compact Deryxen Optimizer window.
-    #[default]
-    OpenOptimizer,
-    /// Open the main Deryxen window.
-    OpenMainWindow,
-}
-
-impl TrayClickAction {
-    pub fn label(self) -> &'static str {
+    pub fn description(self) -> &'static str {
         match self {
-            TrayClickAction::OpenOptimizer => "Open Optimizer",
-            TrayClickAction::OpenMainWindow => "Open Deryxen",
+            Self::Logo => "Shows the Deryxen logo in the notification area. The live memory value stays in the tooltip.",
+            Self::MemoryUsage => "Shows current used physical memory as a number, for example 5.5 GB.",
+            Self::Percentage => "Shows current memory utilization as a percentage, for example 69%.",
+            Self::MemoryBar => "Shows a compact visual bar with used memory in orange or red and available memory in green.",
+            Self::LogoMemoryUsage => "Shows the Deryxen logo with the live used memory value, for example 5.5 GB.",
+            Self::LogoPercentage => "Shows the Deryxen logo with the live memory percentage, for example 69%.",
+            Self::Hidden => "Shows the normal Deryxen icon without a memory indicator. Monitoring and Deryxen Optimizer continue to work.",
         }
     }
 }
@@ -341,10 +360,10 @@ pub struct MemoryWatcherSettings {
     pub auto_start: bool,
     /// How often the watcher reads physical memory, in seconds.
     pub refresh_seconds: u32,
-    /// Tray icon appearance.
-    pub tray_style: TrayIndicatorStyle,
-    /// Left-click action on the notification-area icon.
-    pub click_action: TrayClickAction,
+    /// Tray icon display mode. The `tray_style` name from v2.7.0 is accepted
+    /// when an older settings file is loaded.
+    #[serde(alias = "tray_style")]
+    pub display_mode: TrayDisplayMode,
     /// Keep the compact Deryxen Optimizer window on top of other windows.
     pub always_on_top: bool,
 }
@@ -355,8 +374,7 @@ impl Default for MemoryWatcherSettings {
             enabled: true,
             auto_start: true,
             refresh_seconds: 2,
-            tray_style: TrayIndicatorStyle::Gauge,
-            click_action: TrayClickAction::OpenOptimizer,
+            display_mode: TrayDisplayMode::MemoryBar,
             always_on_top: false,
         }
     }
@@ -457,7 +475,7 @@ impl Settings {
             self.updates.last_checked = None;
         }
         self.wellbeing.idle_seconds = self.wellbeing.idle_seconds.clamp(15, 600);
-        self.memory_watcher.refresh_seconds = self.memory_watcher.refresh_seconds.clamp(1, 60);
+        self.memory_watcher.refresh_seconds = self.memory_watcher.refresh_seconds.clamp(1, 30);
         self.wellbeing.exclusions = self
             .wellbeing
             .exclusions
@@ -961,31 +979,35 @@ mod tests {
         assert!(s.memory_watcher.enabled);
         assert!(s.memory_watcher.auto_start);
         assert_eq!(s.memory_watcher.refresh_seconds, 2);
-        assert_eq!(s.memory_watcher.tray_style, TrayIndicatorStyle::Gauge);
-        assert_eq!(
-            s.memory_watcher.click_action,
-            TrayClickAction::OpenOptimizer
-        );
+        assert_eq!(s.memory_watcher.display_mode, TrayDisplayMode::MemoryBar);
         assert!(!s.memory_watcher.always_on_top);
+
+        let dir = std::env::temp_dir().join(format!("deryxen-test-watcher-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        // Every display mode survives a save and load round trip.
+        for mode in TrayDisplayMode::ALL {
+            let mut sample = Settings::default();
+            sample.memory_watcher.display_mode = mode;
+            sample.save(&file).unwrap();
+            let (loaded, warning) = Settings::load(&file);
+            assert!(warning.is_none());
+            assert_eq!(loaded.memory_watcher.display_mode, mode);
+        }
 
         s.memory_watcher.enabled = false;
         s.memory_watcher.auto_start = false;
         s.memory_watcher.refresh_seconds = 0;
-        s.memory_watcher.tray_style = TrayIndicatorStyle::Ring;
-        s.memory_watcher.click_action = TrayClickAction::OpenMainWindow;
+        s.memory_watcher.display_mode = TrayDisplayMode::LogoPercentage;
         s.memory_watcher.always_on_top = true;
-        let dir = std::env::temp_dir().join(format!("deryxen-test-watcher-{}", std::process::id()));
-        let file = dir.join("settings.json");
         s.save(&file).unwrap();
         let (loaded, warning) = Settings::load(&file);
         assert!(warning.is_none());
         assert!(!loaded.memory_watcher.enabled);
         assert!(!loaded.memory_watcher.auto_start);
         assert_eq!(loaded.memory_watcher.refresh_seconds, 1);
-        assert_eq!(loaded.memory_watcher.tray_style, TrayIndicatorStyle::Ring);
         assert_eq!(
-            loaded.memory_watcher.click_action,
-            TrayClickAction::OpenMainWindow
+            loaded.memory_watcher.display_mode,
+            TrayDisplayMode::LogoPercentage
         );
         assert!(loaded.memory_watcher.always_on_top);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -994,6 +1016,22 @@ mod tests {
         let old = r#"{"theme":"dark"}"#;
         let parsed: Settings = serde_json::from_str(old).unwrap();
         assert_eq!(parsed.memory_watcher, MemoryWatcherSettings::default());
+
+        // v2.7.0 files used tray_style; "gauge" maps to MemoryBar and "ring"
+        // maps to Percentage. The removed click_action field is ignored.
+        let old_gauge =
+            r#"{"memory_watcher":{"tray_style":"gauge","click_action":"open_main_window"}}"#;
+        let parsed: Settings = serde_json::from_str(old_gauge).unwrap();
+        assert_eq!(
+            parsed.memory_watcher.display_mode,
+            TrayDisplayMode::MemoryBar
+        );
+        let old_ring = r#"{"memory_watcher":{"tray_style":"ring"}}"#;
+        let parsed: Settings = serde_json::from_str(old_ring).unwrap();
+        assert_eq!(
+            parsed.memory_watcher.display_mode,
+            TrayDisplayMode::Percentage
+        );
     }
 
     #[test]

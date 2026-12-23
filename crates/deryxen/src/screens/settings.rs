@@ -2,17 +2,21 @@
 
 use super::page_header;
 use crate::app::{DeryxenApp, SettingsSection, UpdatePhase};
+use crate::platform;
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
+use deryxen_core::memory::MemoryStats;
 use deryxen_core::settings::{
-    hotkey_from_key, parse_hotkey, HotkeySpec, TrayClickAction, TrayIndicatorStyle, DEFAULT_HOTKEY,
+    hotkey_from_key, parse_hotkey, HotkeySpec, MemoryWatcherSettings, TrayDisplayMode,
+    DEFAULT_HOTKEY,
 };
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update as core_update;
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Stroke, Ui,
-    Vec2,
+    self, Align, Align2, Color32, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Stroke,
+    TextureHandle, Ui, Vec2,
 };
+use std::collections::HashMap;
 use std::time::Duration;
 
 // ---------------------------------------------------------------------------
@@ -301,6 +305,232 @@ fn about_row(ui: &mut Ui, label: &str, value: &str, p: &Palette) {
     });
 }
 
+/// State needed to draw the Memory Watcher settings section. Kept separate
+/// from the full app so the section can be rendered in a visual snapshot test.
+pub(super) struct MemoryWatcherSectionState<'a> {
+    pub settings: &'a mut MemoryWatcherSettings,
+    pub memory: &'a MemoryStats,
+    pub icons: &'a mut HashMap<String, Option<TextureHandle>>,
+    pub preview_key: &'a mut Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct MemoryWatcherSectionActions {
+    pub changed: bool,
+    pub enabled_turned_on: bool,
+    pub open_optimizer: bool,
+    pub restore_defaults: bool,
+}
+
+/// Draw the complete Memory Watcher settings section. Returns the actions the
+/// caller must apply after the UI borrow ends.
+pub(super) fn memory_watcher_section_ui(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut MemoryWatcherSectionState<'_>,
+) -> MemoryWatcherSectionActions {
+    let mut changed = false;
+    let mut enabled_turned_on = false;
+    let mut open_optimizer = false;
+    let mut restore_defaults = false;
+    let ctx = ui.ctx().clone();
+
+    let _ = card(ui, p, |ui| {
+        let mut enabled = state.settings.enabled;
+        if setting_toggle(
+            ui,
+            "Enable memory watcher",
+            "Shows live physical memory in the notification area and keeps the Optimizer window current. Works while the main window is hidden.",
+            &mut enabled,
+            p,
+        ) {
+            state.settings.enabled = enabled;
+            if enabled {
+                enabled_turned_on = true;
+            }
+            changed = true;
+        }
+
+        widgets::row_divider(ui, p);
+        let mut auto_start = state.settings.auto_start;
+        if setting_toggle(
+            ui,
+            "Start monitoring automatically with Deryxen",
+            "When off, monitoring starts when you open Deryxen Optimizer.",
+            &mut auto_start,
+            p,
+        ) {
+            state.settings.auto_start = auto_start;
+            changed = true;
+        }
+
+        widgets::row_divider(ui, p);
+        let refresh = state.settings.refresh_seconds;
+        setting_row(
+            ui,
+            "Refresh interval",
+            "How often live RAM usage is read and the tray indicator updates.",
+            250.0,
+            p,
+            |ui| {
+                value_text(ui, format!("{refresh} s"), p);
+                if ui
+                    .add(
+                        egui::Slider::new(&mut state.settings.refresh_seconds, 1..=30)
+                            .show_value(false),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+            },
+        );
+
+        widgets::row_divider(ui, p);
+        let mut mode = state.settings.display_mode;
+        setting_row(
+            ui,
+            "Tray display mode",
+            mode.description(),
+            260.0,
+            p,
+            |ui| {
+                egui::ComboBox::from_id_salt("memory_watcher_display_mode")
+                    .selected_text(mode.label())
+                    .width(210.0)
+                    .show_ui(ui, |ui| {
+                        for option in TrayDisplayMode::ALL {
+                            if ui
+                                .selectable_value(&mut mode, option, option.label())
+                                .changed()
+                            {
+                                state.settings.display_mode = mode;
+                                changed = true;
+                            }
+                        }
+                    });
+            },
+        );
+
+        widgets::row_divider(ui, p);
+        let preview_mode = state.settings.display_mode;
+        let preview_key = platform::tray_icon_key(state.memory, preview_mode);
+        if state.preview_key.as_deref() != Some(preview_key.as_str())
+            || !state.icons.contains_key("__tray_preview")
+        {
+            let (w, h, rgba) = platform::tray_icon_rgba(state.memory, preview_mode);
+            if w > 0 && h > 0 && rgba.len() == (w * h * 4) as usize {
+                let image =
+                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                let texture =
+                    ctx.load_texture("deryxen_tray_preview", image, egui::TextureOptions::NEAREST);
+                state
+                    .icons
+                    .insert("__tray_preview".to_string(), Some(texture));
+                *state.preview_key = Some(preview_key);
+            }
+        }
+        let preview = state.icons.get("__tray_preview").cloned().flatten();
+        setting_row(
+            ui,
+            "Live preview",
+            "Shows the selected tray appearance with the current memory reading. Windows scales the icon to the notification-area size.",
+            160.0,
+            p,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if let Some(texture) = &preview {
+                        ui.add(
+                            egui::Image::new((texture.id(), Vec2::splat(48.0)))
+                                .corner_radius(CornerRadius::same(10)),
+                        );
+                    }
+                    widgets::label(ui, preview_mode.label(), font_medium(12.5), p.text);
+                });
+            },
+        );
+
+        widgets::row_divider(ui, p);
+        setting_row(
+            ui,
+            "Tray click behavior",
+            "A left click always opens or restores Deryxen Optimizer, even while the main Deryxen window is hidden or minimized. Right click opens the tray menu.",
+            140.0,
+            p,
+            |ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(140.0, 22.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        widgets::label(ui, "Open Optimizer", font_mono_medium(12.5), p.text);
+                    },
+                );
+            },
+        );
+
+        widgets::row_divider(ui, p);
+        let mut always_on_top = state.settings.always_on_top;
+        if setting_toggle(
+            ui,
+            "Keep Deryxen Optimizer on top",
+            "Pins the compact Optimizer window above other windows.",
+            &mut always_on_top,
+            p,
+        ) {
+            state.settings.always_on_top = always_on_top;
+            changed = true;
+        }
+    });
+
+    ui.add_space(16.0);
+    let _ = card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if widgets::button_ex(
+                ui,
+                "Open Deryxen Optimizer",
+                Some(Icon::Memory),
+                BtnKind::Primary,
+                p,
+                true,
+                0.0,
+            )
+            .clicked()
+            {
+                open_optimizer = true;
+            }
+            if widgets::button_ex(
+                ui,
+                "Restore defaults",
+                Some(Icon::Restart),
+                BtnKind::Secondary,
+                p,
+                true,
+                0.0,
+            )
+            .clicked()
+            {
+                restore_defaults = true;
+            }
+        });
+        ui.add_space(6.0);
+        widgets::label(
+            ui,
+            "The watcher reads real physical memory (GlobalMemoryStatusEx). Used memory is total minus available; it never counts cached pages as used. Every display mode keeps the live total, used and available RAM in the tray tooltip. Settings save automatically and persist across restarts.",
+            font_regular(12.0),
+            p.text_faint,
+        );
+    });
+
+    MemoryWatcherSectionActions {
+        changed,
+        enabled_turned_on,
+        open_optimizer,
+        restore_defaults,
+    }
+}
+
 impl DeryxenApp {
     /// Validate, register and persist a new global hotkey. On failure the old
     /// shortcut stays active and the error stays on screen.
@@ -523,182 +753,31 @@ impl DeryxenApp {
     /// Memory Watcher section: tray live RAM monitor and compact Optimizer
     /// preferences. Every change saves at once and reaches the running watcher.
     pub(crate) fn memory_watcher_settings_ui(&mut self, ui: &mut Ui, p: &Palette) {
-        let mut changed = false;
-        let mut enabled_turned_on = false;
-        let mut open_optimizer = false;
-        let mut restore_defaults = false;
         let ctx = ui.ctx().clone();
+        let actions = {
+            let mut state = MemoryWatcherSectionState {
+                settings: &mut self.settings.memory_watcher,
+                memory: &self.memory,
+                icons: &mut self.icons,
+                preview_key: &mut self.tray_preview_key,
+            };
+            memory_watcher_section_ui(ui, p, &mut state)
+        };
 
-        let _ = card(ui, p, |ui| {
-            let mut enabled = self.settings.memory_watcher.enabled;
-            if setting_toggle(
-                ui,
-                "Enable memory watcher",
-                "Shows live physical memory in the notification area and keeps the Optimizer window current. Works while the main window is hidden.",
-                &mut enabled,
-                p,
-            ) {
-                self.settings.memory_watcher.enabled = enabled;
-                if enabled {
-                    enabled_turned_on = true;
-                }
-                changed = true;
-            }
-
-            widgets::row_divider(ui, p);
-            let mut auto_start = self.settings.memory_watcher.auto_start;
-            if setting_toggle(
-                ui,
-                "Start monitoring automatically with Deryxen",
-                "When off, monitoring starts when you open Deryxen Optimizer.",
-                &mut auto_start,
-                p,
-            ) {
-                self.settings.memory_watcher.auto_start = auto_start;
-                changed = true;
-            }
-
-            widgets::row_divider(ui, p);
-            let refresh = self.settings.memory_watcher.refresh_seconds;
-            setting_row(
-                ui,
-                "Refresh interval",
-                "How often live RAM usage is read and the tray indicator updates.",
-                250.0,
-                p,
-                |ui| {
-                    value_text(ui, format!("{refresh} s"), p);
-                    if ui
-                        .add(
-                            egui::Slider::new(
-                                &mut self.settings.memory_watcher.refresh_seconds,
-                                1..=30,
-                            )
-                            .show_value(false),
-                        )
-                        .changed()
-                    {
-                        changed = true;
-                    }
-                },
-            );
-
-            widgets::row_divider(ui, p);
-            let mut style = self.settings.memory_watcher.tray_style;
-            setting_row(
-                ui,
-                "Tray indicator style",
-                "Gauge fills a vertical level bar. Ring draws a circular utilization arc. The percentage is always in the tooltip.",
-                250.0,
-                p,
-                |ui| {
-                    if widgets::segmented(
-                        ui,
-                        &[
-                            (TrayIndicatorStyle::Gauge, "Gauge"),
-                            (TrayIndicatorStyle::Ring, "Ring"),
-                        ],
-                        &mut style,
-                        p,
-                    ) {
-                        self.settings.memory_watcher.tray_style = style;
-                        changed = true;
-                    }
-                },
-            );
-
-            widgets::row_divider(ui, p);
-            let mut click_action = self.settings.memory_watcher.click_action;
-            setting_row(
-                ui,
-                "Tray icon click",
-                "What a left click on the notification-area icon opens.",
-                300.0,
-                p,
-                |ui| {
-                    if widgets::segmented(
-                        ui,
-                        &[
-                            (TrayClickAction::OpenOptimizer, "Open Optimizer"),
-                            (TrayClickAction::OpenMainWindow, "Open Deryxen"),
-                        ],
-                        &mut click_action,
-                        p,
-                    ) {
-                        self.settings.memory_watcher.click_action = click_action;
-                        changed = true;
-                    }
-                },
-            );
-
-            widgets::row_divider(ui, p);
-            let mut always_on_top = self.settings.memory_watcher.always_on_top;
-            if setting_toggle(
-                ui,
-                "Keep Deryxen Optimizer on top",
-                "Pins the compact Optimizer window above other windows.",
-                &mut always_on_top,
-                p,
-            ) {
-                self.settings.memory_watcher.always_on_top = always_on_top;
-                changed = true;
-            }
-        });
-
-        if changed {
-            if enabled_turned_on {
+        if actions.changed {
+            if actions.enabled_turned_on {
                 self.watcher_session_active = true;
             }
             self.save_settings();
         }
 
-        ui.add_space(16.0);
-        let _ = card(ui, p, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                if widgets::button_ex(
-                    ui,
-                    "Open Deryxen Optimizer",
-                    Some(Icon::Memory),
-                    BtnKind::Primary,
-                    p,
-                    true,
-                    0.0,
-                )
-                .clicked()
-                {
-                    open_optimizer = true;
-                }
-                if widgets::button_ex(
-                    ui,
-                    "Restore defaults",
-                    Some(Icon::Restart),
-                    BtnKind::Secondary,
-                    p,
-                    true,
-                    0.0,
-                )
-                .clicked()
-                {
-                    restore_defaults = true;
-                }
-            });
-            ui.add_space(6.0);
-            widgets::label(
-                ui,
-                "The watcher reads real physical memory (GlobalMemoryStatusEx). Used memory is total minus available; it never counts cached pages as used. Settings save automatically and persist across restarts.",
-                font_regular(12.0),
-                p.text_faint,
-            );
-        });
-
-        if restore_defaults {
+        if actions.restore_defaults {
             self.reset_memory_watcher_defaults();
             self.toast(
                 "Memory Watcher settings were restored to defaults.",
                 Tone::Success,
             );
-        } else if open_optimizer {
+        } else if actions.open_optimizer {
             self.open_optimizer(&ctx);
         }
     }
@@ -1508,5 +1587,198 @@ impl DeryxenApp {
         if download_clicked {
             self.start_update_download(ui.ctx());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deryxen_core::memory::memory_stats;
+    use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive};
+    use eframe::egui::{ColorImage, TextureId};
+
+    /// Visual check helper. Renders the real Memory Watcher settings section,
+    /// including the live tray preview, into a software-rasterized PNG on a
+    /// machine without a display. Run with DERYXEN_SETTINGS_SNAPSHOT=<path>
+    /// and --ignored.
+    #[test]
+    #[ignore]
+    #[allow(clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
+    fn snapshot_memory_watcher_settings() {
+        let Ok(path) = std::env::var("DERYXEN_SETTINGS_SNAPSHOT") else {
+            return;
+        };
+        let width = 760usize;
+        let height = 900usize;
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let p = Palette::for_mode(ThemeMode::Dark, true);
+        crate::theme::apply_style(&ctx, &p);
+        let mut settings = MemoryWatcherSettings::default();
+        if std::env::var("DERYXEN_SETTINGS_SNAPSHOT_MODE").as_deref() == Ok("logo_pct") {
+            settings.display_mode = TrayDisplayMode::LogoPercentage;
+        }
+        let memory = memory_stats();
+        let mut icons: HashMap<String, Option<TextureHandle>> = HashMap::new();
+        let mut preview_key = None;
+        let mut textures: HashMap<TextureId, ColorImage> = HashMap::new();
+        let mut primitives: Vec<ClippedPrimitive> = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(width as f32, height as f32),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(raw, |octx| {
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(p.bg))
+                    .show(octx, |ui| {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.set_width((width as f32 - 24.0).max(320.0));
+                                widgets::section_header(
+                                    ui,
+                                    "Settings",
+                                    "Memory Watcher",
+                                    "Live RAM monitor in the notification area and the compact Optimizer window.",
+                                    &p,
+                                );
+                                ui.add_space(14.0);
+                                let mut state = MemoryWatcherSectionState {
+                                    settings: &mut settings,
+                                    memory: &memory,
+                                    icons: &mut icons,
+                                    preview_key: &mut preview_key,
+                                };
+                                let _ = memory_watcher_section_ui(ui, &p, &mut state);
+                            });
+                        });
+                    });
+            });
+            for (id, delta) in &out.textures_delta.set {
+                let image = match &delta.image {
+                    ImageData::Color(image) => (**image).clone(),
+                    ImageData::Font(font) => ColorImage {
+                        size: font.size,
+                        pixels: font.srgba_pixels(None).collect(),
+                    },
+                };
+                textures.insert(*id, image);
+            }
+            primitives = ctx.tessellate(out.shapes, 1.0);
+        }
+
+        let mut fb = vec![[p.bg.r() as f32, p.bg.g() as f32, p.bg.b() as f32]; width * height];
+        let edge = |a: Pos2, b: Pos2, c: Pos2| -> f32 {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        };
+        for cp in &primitives {
+            let Primitive::Mesh(mesh) = &cp.primitive else {
+                continue;
+            };
+            let Some(tex) = textures.get(&mesh.texture_id) else {
+                continue;
+            };
+            let tw = tex.size[0] as f32;
+            let th = tex.size[1] as f32;
+            let clip = cp.clip_rect;
+            for tri in mesh.indices.chunks_exact(3) {
+                let v = [
+                    mesh.vertices[tri[0] as usize],
+                    mesh.vertices[tri[1] as usize],
+                    mesh.vertices[tri[2] as usize],
+                ];
+                let area = edge(v[0].pos, v[1].pos, v[2].pos);
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let min_x = v.iter().map(|p| p.pos.x).fold(f32::MAX, f32::min).floor() as i32;
+                let max_x = v.iter().map(|p| p.pos.x).fold(f32::MIN, f32::max).ceil() as i32;
+                let min_y = v.iter().map(|p| p.pos.y).fold(f32::MAX, f32::min).floor() as i32;
+                let max_y = v.iter().map(|p| p.pos.y).fold(f32::MIN, f32::max).ceil() as i32;
+                for y in min_y.max(0)..=max_y.min(height as i32 - 1) {
+                    for x in min_x.max(0)..=max_x.min(width as i32 - 1) {
+                        let pos = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        if !clip.contains(pos) {
+                            continue;
+                        }
+                        let w0 = edge(v[1].pos, v[2].pos, pos) / area;
+                        let w1 = edge(v[2].pos, v[0].pos, pos) / area;
+                        let w2 = edge(v[0].pos, v[1].pos, pos) / area;
+                        if w0 < -0.001 || w1 < -0.001 || w2 < -0.001 {
+                            continue;
+                        }
+                        let u =
+                            (w0 * v[0].uv.x + w1 * v[1].uv.x + w2 * v[2].uv.x).clamp(0.0, 0.9999);
+                        let vv =
+                            (w0 * v[0].uv.y + w1 * v[1].uv.y + w2 * v[2].uv.y).clamp(0.0, 0.9999);
+                        let texel =
+                            tex.pixels[((vv * th) as usize) * tex.size[0] + (u * tw) as usize];
+                        let mut chan = [0.0f32; 4];
+                        let cols = [v[0].color, v[1].color, v[2].color];
+                        let ws = [w0, w1, w2];
+                        for i in 0..4 {
+                            let c = match i {
+                                0 => cols
+                                    .iter()
+                                    .zip(ws)
+                                    .map(|(c, w)| c.r() as f32 * w)
+                                    .sum::<f32>(),
+                                1 => cols
+                                    .iter()
+                                    .zip(ws)
+                                    .map(|(c, w)| c.g() as f32 * w)
+                                    .sum::<f32>(),
+                                2 => cols
+                                    .iter()
+                                    .zip(ws)
+                                    .map(|(c, w)| c.b() as f32 * w)
+                                    .sum::<f32>(),
+                                _ => cols
+                                    .iter()
+                                    .zip(ws)
+                                    .map(|(c, w)| c.a() as f32 * w)
+                                    .sum::<f32>(),
+                            };
+                            let t = match i {
+                                0 => texel.r() as f32,
+                                1 => texel.g() as f32,
+                                2 => texel.b() as f32,
+                                _ => texel.a() as f32,
+                            };
+                            chan[i] = c / 255.0 * t / 255.0;
+                        }
+                        let dst = &mut fb[y as usize * width + x as usize];
+                        let inv = 1.0 - chan[3];
+                        dst[0] = chan[0] * 255.0 + dst[0] * inv;
+                        dst[1] = chan[1] * 255.0 + dst[1] * inv;
+                        dst[2] = chan[2] * 255.0 + dst[2] * inv;
+                    }
+                }
+            }
+        }
+        let raw: Vec<u8> = fb
+            .iter()
+            .flat_map(|p| {
+                [
+                    p[0].round().clamp(0.0, 255.0) as u8,
+                    p[1].round().clamp(0.0, 255.0) as u8,
+                    p[2].round().clamp(0.0, 255.0) as u8,
+                    255,
+                ]
+            })
+            .collect();
+        let img = image::RgbaImage::from_raw(width as u32, height as u32, raw).unwrap();
+        let big = image::imageops::resize(
+            &img,
+            (width as u32 * 3) / 2,
+            (height as u32 * 3) / 2,
+            image::imageops::FilterType::Lanczos3,
+        );
+        big.save(&path).unwrap();
     }
 }

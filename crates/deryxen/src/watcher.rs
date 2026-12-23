@@ -6,7 +6,7 @@ use crate::platform::{self, TrayStatus};
 use crate::worker::AppEvent;
 use deryxen_core::memory::memory_stats;
 use deryxen_core::settings::MemoryWatcherSettings;
-use deryxen_core::settings::TrayIndicatorStyle;
+use deryxen_core::settings::TrayDisplayMode;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -19,7 +19,7 @@ pub struct WatcherConfig {
     /// True when the watcher should read memory and update the tray icon.
     pub active: bool,
     pub interval: Duration,
-    pub style: TrayIndicatorStyle,
+    pub display_mode: TrayDisplayMode,
 }
 
 impl WatcherConfig {
@@ -28,8 +28,8 @@ impl WatcherConfig {
     pub fn from_settings(settings: &MemoryWatcherSettings, session_active: bool) -> Self {
         Self {
             active: settings.enabled && (settings.auto_start || session_active),
-            interval: Duration::from_secs(settings.refresh_seconds.clamp(1, 60) as u64),
-            style: settings.tray_style,
+            interval: Duration::from_secs(settings.refresh_seconds.clamp(1, 30) as u64),
+            display_mode: settings.display_mode,
         }
     }
 }
@@ -54,6 +54,21 @@ impl MemoryWatcher {
         ctx: egui::Context,
         config: WatcherConfig,
     ) -> Self {
+        Self::spawn_with_visibility(status, events, ctx, config, platform::main_window_shown)
+    }
+
+    /// Spawn the watcher with an explicit check for whether the main window can
+    /// drain UI events. Tests use this to simulate a hidden main window.
+    fn spawn_with_visibility<F>(
+        status: Arc<Mutex<TrayStatus>>,
+        events: Sender<AppEvent>,
+        ctx: egui::Context,
+        config: WatcherConfig,
+        visible: F,
+    ) -> Self
+    where
+        F: Fn() -> bool + Send + 'static,
+    {
         let shared = Arc::new(WatcherShared {
             config: Mutex::new(config),
             wake: Condvar::new(),
@@ -62,7 +77,7 @@ impl MemoryWatcher {
         let thread_shared = shared.clone();
         let handle = std::thread::Builder::new()
             .name("deryxen-memory-watcher".to_string())
-            .spawn(move || run_watcher(thread_shared, status, events, ctx))
+            .spawn(move || run_watcher(thread_shared, status, events, ctx, visible))
             .ok();
         Self {
             shared,
@@ -99,12 +114,15 @@ impl MemoryWatcher {
     }
 }
 
-fn run_watcher(
+fn run_watcher<F>(
     shared: Arc<WatcherShared>,
     status: Arc<Mutex<TrayStatus>>,
     events: Sender<AppEvent>,
     ctx: egui::Context,
-) {
+    main_window_visible: F,
+) where
+    F: Fn() -> bool,
+{
     let mut tray_applied = false;
     loop {
         if shared.stop.load(Ordering::SeqCst) {
@@ -133,9 +151,14 @@ fn run_watcher(
             if let Ok(mut status) = status.lock() {
                 status.memory = stats;
             }
-            let _ = events.send(AppEvent::Memory(stats));
+            // A hidden main window does not run eframe updates, so nothing
+            // drains the event channel. Keep the shared status and tray icon
+            // live, but skip UI events until the window is visible again.
+            if main_window_visible() {
+                let _ = events.send(AppEvent::Memory(stats));
+            }
         }
-        platform::update_tray_memory(status.as_ref(), &stats, cfg.style);
+        platform::update_tray_memory(status.as_ref(), &stats, cfg.display_mode);
         ctx.request_repaint();
         let guard = match shared.config.lock() {
             Ok(guard) => guard,
@@ -175,12 +198,80 @@ mod tests {
         settings.refresh_seconds = 999;
         assert_eq!(
             WatcherConfig::from_settings(&settings, true).interval,
-            Duration::from_secs(60)
+            Duration::from_secs(30)
         );
-        settings.tray_style = TrayIndicatorStyle::Ring;
+        settings.display_mode = TrayDisplayMode::LogoPercentage;
         assert_eq!(
-            WatcherConfig::from_settings(&settings, true).style,
-            TrayIndicatorStyle::Ring
+            WatcherConfig::from_settings(&settings, true).display_mode,
+            TrayDisplayMode::LogoPercentage
+        );
+    }
+
+    fn test_config() -> WatcherConfig {
+        WatcherConfig {
+            active: true,
+            interval: Duration::from_millis(10),
+            display_mode: TrayDisplayMode::MemoryBar,
+        }
+    }
+
+    #[test]
+    fn hidden_main_window_does_not_pile_up_memory_events() {
+        let status = Arc::new(Mutex::new(TrayStatus::default()));
+        let (events, rx) = std::sync::mpsc::channel();
+        let watcher = MemoryWatcher::spawn_with_visibility(
+            status.clone(),
+            events,
+            egui::Context::default(),
+            test_config(),
+            || false,
+        );
+        // Let the watcher poll several times while the main window is hidden.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let read_memory = status
+                .lock()
+                .map(|s| s.memory.total_bytes > 0)
+                .unwrap_or(false);
+            if read_memory {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        // The shared status still updates, but no UI event is queued.
+        assert!(status.lock().unwrap().memory.total_bytes > 0);
+        for _ in 0..10 {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                Ok(_) => panic!("hidden window must not queue memory events"),
+            }
+        }
+        watcher.shutdown();
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+                | Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn visible_main_window_receives_memory_events() {
+        let status = Arc::new(Mutex::new(TrayStatus::default()));
+        let (events, rx) = std::sync::mpsc::channel();
+        let watcher = MemoryWatcher::spawn_with_visibility(
+            status,
+            events,
+            egui::Context::default(),
+            test_config(),
+            || true,
+        );
+        let received = rx.recv_timeout(Duration::from_secs(2));
+        watcher.shutdown();
+        assert!(
+            matches!(received, Ok(AppEvent::Memory(stats)) if stats.total_bytes > 0),
+            "visible window should receive live memory events"
         );
     }
 }

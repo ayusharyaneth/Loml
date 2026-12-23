@@ -146,6 +146,35 @@ impl MemoryStats {
     }
 }
 
+/// Split used physical memory into a compact number and unit for the tray
+/// icon, for example `("5.5", "GB")`. Values below 1 GB use MB. Returns
+/// `None` when statistics are unavailable.
+pub fn memory_usage_parts(stats: &MemoryStats) -> Option<(String, &'static str)> {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    if stats.total_bytes == 0 {
+        return None;
+    }
+    let used = stats.used_bytes as f64;
+    if used >= GIB {
+        let gb = used / GIB;
+        let value = if gb >= 100.0 {
+            format!("{gb:.0}")
+        } else {
+            format!("{gb:.1}")
+        };
+        Some((value, "GB"))
+    } else {
+        Some((format!("{:.0}", used / MIB), "MB"))
+    }
+}
+
+/// Compact used physical memory text for labels, for example `5.5 GB` or
+/// `512 MB`. Returns `None` when statistics are unavailable.
+pub fn memory_usage_short(stats: &MemoryStats) -> Option<String> {
+    memory_usage_parts(stats).map(|(value, unit)| format!("{value} {unit}"))
+}
+
 /// Tooltip text for the live memory tray icon. It always shows total, used
 /// and available physical memory with percentages. Missing readings are
 /// reported as unavailable, never as zero.
@@ -789,6 +818,36 @@ mod tests {
             memory_watcher_tooltip(&MemoryStats::default()),
             "Deryxen Memory: memory information unavailable"
         );
+    }
+
+    #[test]
+    fn usage_parts_format_gb_and_mb_without_inventing_values() {
+        assert_eq!(memory_usage_parts(&MemoryStats::default()), None);
+        assert_eq!(memory_usage_short(&MemoryStats::default()), None);
+        let gib = 1024u64 * 1024 * 1024;
+        let s = MemoryStats {
+            total_bytes: 8 * gib,
+            available_bytes: 2 * gib + gib / 2,
+            used_bytes: 5 * gib + gib / 2,
+            ..Default::default()
+        };
+        assert_eq!(memory_usage_parts(&s), Some(("5.5".to_string(), "GB")));
+        assert_eq!(memory_usage_short(&s).as_deref(), Some("5.5 GB"));
+        let mb = MemoryStats {
+            total_bytes: 1024 * 1024 * 1024,
+            available_bytes: 512 * 1024 * 1024,
+            used_bytes: 512 * 1024 * 1024,
+            ..Default::default()
+        };
+        assert_eq!(memory_usage_parts(&mb), Some(("512".to_string(), "MB")));
+        assert_eq!(memory_usage_short(&mb).as_deref(), Some("512 MB"));
+        let large = MemoryStats {
+            total_bytes: 128 * gib,
+            available_bytes: 28 * gib,
+            used_bytes: 100 * gib,
+            ..Default::default()
+        };
+        assert_eq!(memory_usage_parts(&large), Some(("100".to_string(), "GB")));
     }
 
     #[cfg(target_os = "linux")]
