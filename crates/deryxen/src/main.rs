@@ -3,14 +3,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod dock_widgets;
-mod dock_window;
 mod platform;
 mod screens;
 mod theme;
 mod updater;
 mod widgets;
-mod wireless_ui;
 mod worker;
 
 use app::DeryxenApp;

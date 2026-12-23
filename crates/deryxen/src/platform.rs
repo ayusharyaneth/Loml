@@ -30,6 +30,137 @@ pub fn decode_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((w, h, rgba.into_raw()))
 }
 
+/// Extract the native shell icon for an executable as top-down RGBA.
+/// Returns `None` when the file has no icon or the shell cannot read it.
+pub fn extract_file_icon(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(windows)]
+    {
+        icon_imp::extract_file_icon(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+#[cfg(windows)]
+mod icon_imp {
+    use std::ffi::c_void;
+    use std::path::Path;
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC,
+        BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+    use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+
+    pub fn extract_file_icon(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let mut info: SHFILEINFOW = std::mem::zeroed();
+            let ok = SHGetFileInfoW(
+                wide.as_ptr(),
+                0,
+                &mut info,
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_LARGEICON,
+            );
+            if ok == 0 || info.hIcon.is_null() {
+                return None;
+            }
+            let icon = info.hIcon;
+            let mut icon_info: ICONINFO = std::mem::zeroed();
+            if GetIconInfo(icon, &mut icon_info) == 0 {
+                DestroyIcon(icon);
+                return None;
+            }
+            let result = icon_to_rgba(&icon_info);
+            if !icon_info.hbmColor.is_null() {
+                DeleteObject(icon_info.hbmColor);
+            }
+            if !icon_info.hbmMask.is_null() {
+                DeleteObject(icon_info.hbmMask);
+            }
+            DestroyIcon(icon);
+            result
+        }
+    }
+
+    #[allow(clippy::chunks_exact_to_as_chunks)]
+    unsafe fn icon_to_rgba(icon_info: &ICONINFO) -> Option<(u32, u32, Vec<u8>)> {
+        if icon_info.hbmColor.is_null() {
+            // Monochrome icons have no colour bitmap; skip them safely.
+            return None;
+        }
+        let mut bmp: BITMAP = std::mem::zeroed();
+        if GetObjectW(
+            icon_info.hbmColor,
+            std::mem::size_of::<BITMAP>() as i32,
+            &mut bmp as *mut _ as *mut c_void,
+        ) == 0
+        {
+            return None;
+        }
+        let w = bmp.bmWidth;
+        let h = bmp.bmHeight.abs();
+        if w <= 0 || h <= 0 || w > 512 || h > 512 {
+            return None;
+        }
+        let screen = GetDC(std::ptr::null_mut());
+        if screen.is_null() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(screen);
+        if mem.is_null() {
+            ReleaseDC(std::ptr::null_mut(), screen);
+            return None;
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        // Negative height asks for a top-down bitmap.
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let lines = GetDIBits(
+            mem,
+            icon_info.hbmColor,
+            0,
+            h as u32,
+            buf.as_mut_ptr() as *mut c_void,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+        DeleteDC(mem);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        if lines == 0 {
+            return None;
+        }
+        let mut any_alpha = false;
+        for px in buf.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            if px[3] != 0 {
+                any_alpha = true;
+            }
+        }
+        // Some icons have no alpha channel in the colour bitmap.
+        if !any_alpha {
+            for px in buf.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+        Some((w as u32, h as u32, buf))
+    }
+}
+
 /// Window icon for the main viewport.
 pub fn window_icon() -> egui::IconData {
     match decode_rgba(include_bytes!("../assets/icon-64.png")) {
@@ -608,7 +739,7 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
     let icon = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("Deryxen - dock, memory cleaner and battery monitor")
+        .with_tooltip("Deryxen - memory cleaner and battery monitor")
         .with_icon(icon)
         .build()
         .ok()?;
@@ -804,6 +935,46 @@ pub fn restore_existing_instance_window() -> bool {
     #[cfg(not(windows))]
     {
         false
+    }
+}
+
+/// Primary screen work area (the desktop minus the taskbar).
+#[allow(dead_code)]
+pub struct WorkArea {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+pub fn primary_work_area() -> Option<WorkArea> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                &mut rect as *mut RECT as *mut std::ffi::c_void,
+                0,
+            )
+        };
+        if ok == 0 {
+            None
+        } else {
+            Some(WorkArea {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            })
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -1028,6 +1199,7 @@ pub fn register_hotkey(spec: &deryxen_core::settings::HotkeySpec) -> Result<Hotk
     })
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;

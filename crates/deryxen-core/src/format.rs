@@ -62,6 +62,29 @@ pub fn duration(seconds: u64) -> String {
     }
 }
 
+/// Format screen-time milliseconds for dashboards, for example `0m`, `14m`,
+/// `2h 14m`. Seconds are shown only for durations under one minute.
+pub fn screen_time(ms: i64) -> String {
+    let secs = ((ms.max(0) as f64) / 1000.0).round() as u64;
+    if secs < 60 {
+        if secs == 0 {
+            "0m".to_string()
+        } else {
+            format!("{secs}s")
+        }
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
+    }
+}
+
 /// Format a storage capacity in milliwatt-hours as watt-hours.
 pub fn capacity_mwh(mwh: u32) -> String {
     format!("{:.1} Wh", mwh as f64 / 1000.0)
@@ -138,6 +161,17 @@ mod tests {
         assert_eq!(duration(60), "1m");
         assert_eq!(duration(134), "2m 14s");
         assert_eq!(duration(8000), "2h 13m");
+    }
+
+    #[test]
+    fn formats_screen_time() {
+        assert_eq!(screen_time(0), "0m");
+        assert_eq!(screen_time(-500), "0m");
+        assert_eq!(screen_time(20_000), "20s");
+        assert_eq!(screen_time(60_000), "1m");
+        assert_eq!(screen_time(840_000), "14m");
+        assert_eq!(screen_time(3_600_000), "1h");
+        assert_eq!(screen_time(8_040_000), "2h 14m");
     }
 
     #[test]
