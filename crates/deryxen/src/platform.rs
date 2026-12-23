@@ -6,7 +6,7 @@ use deryxen_core::battery::BatterySnapshot;
 use deryxen_core::format;
 use deryxen_core::memory::MemoryStats;
 use deryxen_core::network::{format_rate, NetworkSpeed};
-use deryxen_core::settings::{CleanAreas, SpeedUnit};
+use deryxen_core::settings::{CleanAreas, SpeedUnit, TrayClickAction, TrayIndicatorStyle};
 use eframe::egui;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -344,6 +344,7 @@ pub fn restart_as_admin() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
     Open,
+    OpenOptimizer,
     Optimize,
     MemoryStatus,
     BatteryStatus,
@@ -359,6 +360,7 @@ impl TrayAction {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "open" => Some(Self::Open),
+            "open_optimizer" => Some(Self::OpenOptimizer),
             "optimize" => Some(Self::Optimize),
             "memory_status" => Some(Self::MemoryStatus),
             "battery_status" => Some(Self::BatteryStatus),
@@ -372,8 +374,25 @@ impl TrayAction {
     }
 }
 
-/// Latest system data and app state read by the tray menu. The worker updates
-/// the live values even while the main window is hidden.
+/// Result of the latest memory optimization, shared with the compact
+/// Deryxen Optimizer window so it can show real before and after values even
+/// while the main window is hidden.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrayCleanResult {
+    pub requested_at: i64,
+    pub ok: bool,
+    pub freed_bytes: u64,
+    pub before: MemoryStats,
+    pub after: MemoryStats,
+    pub summary: String,
+    pub trigger: String,
+    pub areas_ok: usize,
+    pub areas_total: usize,
+}
+
+/// Latest system data and app state read by the tray menu. The watcher and
+/// worker update the live values even while the main window is hidden.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone)]
 pub struct TrayStatus {
@@ -387,6 +406,16 @@ pub struct TrayStatus {
     pub cleaning: bool,
     pub update_busy: bool,
     pub tray_id: u32,
+    /// True while the dedicated memory watcher is polling in the tray.
+    pub watcher_active: bool,
+    /// Left-click behavior of the notification-area icon.
+    pub tray_click_action: TrayClickAction,
+    /// Always-on-top preference for the compact Optimizer window.
+    pub optimizer_always_on_top: bool,
+    /// True while the compact Optimizer window is visible on screen.
+    pub optimizer_visible: bool,
+    /// Latest finished optimization, used by the Optimizer window.
+    pub last_clean: Option<TrayCleanResult>,
 }
 
 impl Default for TrayStatus {
@@ -402,6 +431,11 @@ impl Default for TrayStatus {
             cleaning: false,
             update_busy: false,
             tray_id: 0,
+            watcher_active: false,
+            tray_click_action: TrayClickAction::OpenOptimizer,
+            optimizer_always_on_top: false,
+            optimizer_visible: false,
+            last_clean: None,
         }
     }
 }
@@ -413,6 +447,8 @@ pub struct TrayControl {
     pub status: Arc<Mutex<TrayStatus>>,
     pub clean_tx: Sender<WorkerCmd>,
     pub worker: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Compact Optimizer state, filled once at startup.
+    pub optimizer: std::sync::OnceLock<Arc<crate::optimizer::OptimizerShared>>,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -599,6 +635,16 @@ fn dispatch_ui_action(ctx: &egui::Context, action: TrayAction) {
     ctx.request_repaint();
 }
 
+/// Open the compact Optimizer window from the tray icon or tray menu. This
+/// path never shows the main window and works while it is hidden.
+#[cfg(windows)]
+fn open_optimizer_from_tray(control: &TrayControl, ctx: &egui::Context) {
+    match control.optimizer.get() {
+        Some(optimizer) => optimizer.request_open(ctx),
+        None => dispatch_ui_action(ctx, TrayAction::OpenOptimizer),
+    }
+}
+
 #[cfg(windows)]
 fn run_tray_optimize(control: &TrayControl, ctx: &egui::Context) {
     let result = match control.status.lock() {
@@ -666,6 +712,7 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
     use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
 
     let menu = Menu::new();
+    let open_optimizer = MenuItem::with_id("open_optimizer", "Open Deryxen Optimizer", true, None);
     let open = MenuItem::with_id("open", "Open Deryxen", true, None);
     let optimize = MenuItem::with_id("optimize", "Optimize Memory", true, None);
     let memory_status = MenuItem::with_id("memory_status", "Memory Status", false, None);
@@ -678,6 +725,7 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
     let sep1 = PredefinedMenuItem::separator();
     let sep2 = PredefinedMenuItem::separator();
     let sep3 = PredefinedMenuItem::separator();
+    menu.append(&open_optimizer).ok()?;
     menu.append(&open).ok()?;
     menu.append(&optimize).ok()?;
     menu.append(&sep1).ok()?;
@@ -708,6 +756,7 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
             match action {
                 TrayAction::Optimize => run_tray_optimize(&control_menu, &ctx_menu),
                 TrayAction::Quit => quit_from_tray(&control_menu),
+                TrayAction::OpenOptimizer => open_optimizer_from_tray(&control_menu, &ctx_menu),
                 other => dispatch_ui_action(&ctx_menu, other),
             }
         },
@@ -724,7 +773,21 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
         | TrayIconEvent::DoubleClick {
             button: tray_icon::MouseButton::Left,
             ..
-        } => dispatch_ui_action(&ctx_events, TrayAction::Open),
+        } => {
+            let action = control_events
+                .status
+                .lock()
+                .map(|status| status.tray_click_action)
+                .unwrap_or_default();
+            match action {
+                TrayClickAction::OpenOptimizer => {
+                    open_optimizer_from_tray(&control_events, &ctx_events)
+                }
+                TrayClickAction::OpenMainWindow => {
+                    dispatch_ui_action(&ctx_events, TrayAction::Open)
+                }
+            }
+        }
         TrayIconEvent::Click {
             button: tray_icon::MouseButton::Right,
             ..
@@ -771,6 +834,374 @@ pub fn poll_tray_actions() -> Vec<TrayAction> {
         }
     }
     Vec::new()
+}
+
+// ---------------------------------------------------------------------------
+// Live memory tray icon
+// ---------------------------------------------------------------------------
+
+/// Render the 32x32 live memory tray icon as RGBA. `Gauge` fills a vertical
+/// level bar; `Ring` draws a circular utilization arc. The used part is
+/// orange (red when very full) and the available part is green. Missing
+/// readings show a neutral grey indicator.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn tray_icon_rgba(stats: &MemoryStats, style: TrayIndicatorStyle) -> (u32, u32, Vec<u8>) {
+    const OUT: usize = 32;
+    const SS: usize = 4;
+    let unavailable = stats.total_bytes == 0;
+    let frac = if unavailable {
+        0.0
+    } else {
+        (stats.used_percent / 100.0).clamp(0.0, 1.0)
+    };
+    let used_color = if stats.used_percent >= 85.0 {
+        (238.0, 82.0, 70.0)
+    } else {
+        (242.0, 153.0, 74.0)
+    };
+    let avail_color = (63.0, 166.0, 108.0);
+    let neutral = (120.0, 128.0, 138.0);
+    let mut out = vec![0u8; OUT * OUT * 4];
+    for py in 0..OUT {
+        for px in 0..OUT {
+            let mut sum = [0.0f32; 4];
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let x = px as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let y = py as f32 + (sy as f32 + 0.5) / SS as f32;
+                    if let Some(c) = tray_icon_sample(
+                        x,
+                        y,
+                        style,
+                        frac,
+                        unavailable,
+                        used_color,
+                        avail_color,
+                        neutral,
+                    ) {
+                        sum[0] += c[0];
+                        sum[1] += c[1];
+                        sum[2] += c[2];
+                        sum[3] += 1.0;
+                    }
+                }
+            }
+            if sum[3] > 0.0 {
+                let n = (SS * SS) as f32;
+                let idx = (py * OUT + px) * 4;
+                out[idx] = (sum[0] / sum[3]).round().clamp(0.0, 255.0) as u8;
+                out[idx + 1] = (sum[1] / sum[3]).round().clamp(0.0, 255.0) as u8;
+                out[idx + 2] = (sum[2] / sum[3]).round().clamp(0.0, 255.0) as u8;
+                out[idx + 3] = (sum[3] / n * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    (OUT as u32, OUT as u32, out)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn tray_icon_sample(
+    x: f32,
+    y: f32,
+    style: TrayIndicatorStyle,
+    frac: f32,
+    unavailable: bool,
+    used_color: (f32, f32, f32),
+    avail_color: (f32, f32, f32),
+    neutral: (f32, f32, f32),
+) -> Option<[f32; 3]> {
+    let round_rect_sdf = |cx: f32, cy: f32, hx: f32, hy: f32, r: f32| -> f32 {
+        let qx = (x - cx).abs() - hx + r;
+        let qy = (y - cy).abs() - hy + r;
+        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+        outside + qx.max(qy).min(0.0) - r
+    };
+    let outer = round_rect_sdf(16.0, 16.0, 13.0, 13.0, 6.0);
+    if outer > 0.0 {
+        return None;
+    }
+    if outer > -1.4 {
+        return Some([76.0, 86.0, 100.0]);
+    }
+    let glyph = match style {
+        TrayIndicatorStyle::Gauge => {
+            let well = round_rect_sdf(16.0, 16.0, 9.0, 10.0, 3.0);
+            if well <= 0.0 {
+                if unavailable {
+                    neutral
+                } else if y >= 26.0 - 20.0 * frac {
+                    used_color
+                } else {
+                    avail_color
+                }
+            } else {
+                (22.0, 24.0, 29.0)
+            }
+        }
+        TrayIndicatorStyle::Ring => {
+            let dx = x - 16.0;
+            let dy = y - 16.0;
+            let d = (dx * dx + dy * dy).sqrt();
+            if (7.0..=12.4).contains(&d) {
+                if unavailable {
+                    neutral
+                } else {
+                    let mut angle = dx.atan2(-dy);
+                    if angle < 0.0 {
+                        angle += std::f32::consts::TAU;
+                    }
+                    if angle <= frac * std::f32::consts::TAU {
+                        used_color
+                    } else {
+                        avail_color
+                    }
+                }
+            } else {
+                (22.0, 24.0, 29.0)
+            }
+        }
+    };
+    Some([glyph.0, glyph.1, glyph.2])
+}
+
+#[cfg(windows)]
+struct TrayMemoryIconState {
+    tray_id: u32,
+    key: u64,
+    hicon: isize,
+    tooltip: String,
+}
+
+#[cfg(windows)]
+static TRAY_MEMORY_ICON: Mutex<Option<TrayMemoryIconState>> = Mutex::new(None);
+
+/// The normal Deryxen tray icon, created once and reused when monitoring stops.
+#[cfg(windows)]
+static RESTORED_TRAY_ICON: Mutex<isize> = Mutex::new(0);
+
+#[cfg(windows)]
+fn tray_memory_key(stats: &MemoryStats, style: TrayIndicatorStyle) -> u64 {
+    if stats.total_bytes == 0 {
+        return u64::MAX;
+    }
+    let style_bit = match style {
+        TrayIndicatorStyle::Gauge => 0u64,
+        TrayIndicatorStyle::Ring => 1u64,
+    };
+    (style_bit << 32) | stats.used_percent_rounded() as u64
+}
+
+#[cfg(windows)]
+fn rgba_to_hicon(width: u32, height: u32, rgba: &[u8]) -> Option<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::CreateIconFromResourceEx;
+    let image = image::RgbaImage::from_raw(width, height, rgba.to_vec())?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    let hicon = unsafe {
+        CreateIconFromResourceEx(
+            png.as_ptr(),
+            png.len() as u32,
+            1,
+            0x0003_0000,
+            width as i32,
+            height as i32,
+            0,
+        )
+    };
+    if hicon.is_null() {
+        None
+    } else {
+        Some(hicon as isize)
+    }
+}
+
+/// Update the single Deryxen notification-area icon with live RAM usage. The
+/// icon image is recreated only when the whole percentage or style changes.
+/// The tooltip is updated only when its text changes.
+#[cfg(windows)]
+pub fn update_tray_memory(
+    status: &Mutex<TrayStatus>,
+    stats: &MemoryStats,
+    style: TrayIndicatorStyle,
+) {
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_TIP, NIM_MODIFY, NOTIFYICONDATAW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+    let tray_id = status.lock().map(|s| s.tray_id).unwrap_or(0);
+    if tray_id == 0 {
+        return;
+    }
+    let hwnd = find_window(Some("tray_icon_app"), None, Some(std::process::id()));
+    if hwnd.is_null() {
+        return;
+    }
+    let tooltip = deryxen_core::memory::memory_watcher_tooltip(stats);
+    let key = tray_memory_key(stats, style);
+    let Ok(mut guard) = TRAY_MEMORY_ICON.lock() else {
+        return;
+    };
+    let need_icon = guard
+        .as_ref()
+        .is_none_or(|state| state.tray_id != tray_id || state.key != key || state.hicon == 0);
+    let need_tip = guard
+        .as_ref()
+        .is_none_or(|state| state.tooltip != tooltip || state.tray_id != tray_id);
+    if !need_icon && !need_tip {
+        return;
+    }
+    let new_hicon = if need_icon {
+        let (w, h, rgba) = tray_icon_rgba(stats, style);
+        match rgba_to_hicon(w, h, &rgba) {
+            Some(hicon) => hicon,
+            None => return,
+        }
+    } else {
+        0
+    };
+    let ok = unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = tray_id;
+        let mut flags = 0u32;
+        if need_icon {
+            flags |= NIF_ICON;
+            nid.hIcon = new_hicon as *mut std::ffi::c_void;
+        }
+        if need_tip {
+            flags |= NIF_TIP;
+            copy_wide(&mut nid.szTip, &tooltip);
+        }
+        nid.uFlags = flags;
+        Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
+    };
+    if !ok {
+        if new_hicon != 0 {
+            unsafe {
+                DestroyIcon(new_hicon as *mut std::ffi::c_void);
+            }
+        }
+        return;
+    }
+    let old_hicon = guard.as_ref().map(|state| state.hicon).unwrap_or(0);
+    match guard.as_mut() {
+        Some(state) => {
+            if need_icon {
+                state.hicon = new_hicon;
+                state.key = key;
+            }
+            state.tooltip = tooltip;
+            state.tray_id = tray_id;
+        }
+        None => {
+            *guard = Some(TrayMemoryIconState {
+                tray_id,
+                key,
+                hicon: new_hicon,
+                tooltip,
+            });
+        }
+    }
+    drop(guard);
+    if need_icon && old_hicon != 0 && old_hicon != new_hicon {
+        unsafe {
+            DestroyIcon(old_hicon as *mut std::ffi::c_void);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn update_tray_memory(
+    _status: &Mutex<TrayStatus>,
+    _stats: &MemoryStats,
+    _style: TrayIndicatorStyle,
+) {
+}
+
+/// Put the normal Deryxen icon and tooltip back when monitoring is disabled.
+#[cfg(windows)]
+pub fn restore_tray_icon(status: &Mutex<TrayStatus>) {
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_ICON, NIF_TIP, NIM_MODIFY, NOTIFYICONDATAW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon};
+
+    let tray_id = status.lock().map(|s| s.tray_id).unwrap_or(0);
+    if tray_id == 0 {
+        return;
+    }
+    let hwnd = find_window(Some("tray_icon_app"), None, Some(std::process::id()));
+    if hwnd.is_null() {
+        return;
+    }
+    let png = include_bytes!("../assets/icon-32.png");
+    let mut hicon = RESTORED_TRAY_ICON
+        .lock()
+        .map(|slot| *slot as *mut std::ffi::c_void)
+        .unwrap_or(std::ptr::null_mut());
+    if hicon.is_null() {
+        hicon = unsafe {
+            CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, 32, 32, 0)
+        };
+        if hicon.is_null() {
+            return;
+        }
+        // Keep the restored icon for the life of the process to avoid leaks.
+        if let Ok(mut slot) = RESTORED_TRAY_ICON.lock() {
+            *slot = hicon as isize;
+        }
+    }
+    let tooltip = "Deryxen - memory cleaner and battery monitor";
+    let ok = unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = tray_id;
+        nid.uFlags = NIF_ICON | NIF_TIP;
+        nid.hIcon = hicon;
+        copy_wide(&mut nid.szTip, tooltip);
+        Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
+    };
+    if !ok {
+        unsafe {
+            DestroyIcon(hicon);
+        }
+        return;
+    }
+    if let Ok(mut guard) = TRAY_MEMORY_ICON.lock() {
+        if let Some(state) = guard.take() {
+            if state.hicon != 0 {
+                unsafe {
+                    DestroyIcon(state.hicon as *mut std::ffi::c_void);
+                }
+            }
+        }
+    }
+    // The icon created from PNG bytes is still owned by the shell after
+    // NOTIFYICONDATAW is processed, so keep it alive until the process ends.
+}
+
+#[cfg(not(windows))]
+pub fn restore_tray_icon(_status: &Mutex<TrayStatus>) {}
+
+/// Show, restore and focus the compact Deryxen Optimizer window of this
+/// process. Used when the main window is hidden so no eframe pass is needed.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn show_optimizer_window() -> bool {
+    #[cfg(windows)]
+    {
+        let hwnd = find_window(None, Some("Deryxen Optimizer"), Some(std::process::id()));
+        restore_window(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -1209,6 +1640,7 @@ mod tests {
     fn tray_action_ids_map_correctly() {
         for (id, expected) in [
             ("open", TrayAction::Open),
+            ("open_optimizer", TrayAction::OpenOptimizer),
             ("optimize", TrayAction::Optimize),
             ("memory_status", TrayAction::MemoryStatus),
             ("battery_status", TrayAction::BatteryStatus),
@@ -1350,6 +1782,7 @@ mod tests {
             status: Arc::new(Mutex::new(TrayStatus::default())),
             clean_tx: tx,
             worker: Arc::new(Mutex::new(Some(handle))),
+            optimizer: std::sync::OnceLock::new(),
         };
         shutdown_worker(&control);
         assert!(control.worker.lock().unwrap().is_none());
@@ -1363,8 +1796,81 @@ mod tests {
         assert!(!restore_main_window());
         assert!(!restore_existing_instance_window());
         assert!(!signal_restore_event());
+        assert!(!show_optimizer_window());
         assert!(main_window_shown());
         assert!(poll_tray_actions().is_empty());
+    }
+
+    /// Writes an enlarged strip of real rendered tray icons for visual review.
+    /// Run with DERYXEN_TRAY_SNAPSHOT=<path> and --ignored on a machine without
+    /// a Windows notification area.
+    #[test]
+    #[ignore]
+    fn snapshot_tray_icons() {
+        let Ok(path) = std::env::var("DERYXEN_TRAY_SNAPSHOT") else {
+            return;
+        };
+        let base = MemoryStats {
+            total_bytes: 8 * 1024 * 1024 * 1024,
+            used_bytes: 0,
+            available_bytes: 0,
+            used_percent: 0.0,
+            ..Default::default()
+        };
+        let samples = [
+            (TrayIndicatorStyle::Gauge, 62.0f32),
+            (TrayIndicatorStyle::Gauge, 91.0),
+            (TrayIndicatorStyle::Ring, 62.0),
+            (TrayIndicatorStyle::Ring, 23.0),
+        ];
+        let scale = 6u32;
+        let cell = 32 * scale;
+        let gap = 12u32;
+        let width = samples.len() as u32 * cell + (samples.len() as u32 + 1) * gap;
+        let height = cell + 2 * gap;
+        let mut canvas =
+            image::RgbaImage::from_pixel(width, height, image::Rgba([42, 44, 50, 255]));
+        for (i, (style, pct)) in samples.iter().enumerate() {
+            let mut stats = base;
+            stats.used_percent = *pct;
+            stats.used_bytes = (stats.total_bytes as f64 * (*pct as f64) / 100.0) as u64;
+            stats.available_bytes = stats.total_bytes - stats.used_bytes;
+            let (w, h, rgba) = tray_icon_rgba(&stats, *style);
+            let icon = image::RgbaImage::from_raw(w, h, rgba).unwrap();
+            let big =
+                image::imageops::resize(&icon, cell, cell, image::imageops::FilterType::Lanczos3);
+            let x = gap + i as u32 * (cell + gap);
+            image::imageops::overlay(&mut canvas, &big, x as i64, gap as i64);
+        }
+        canvas.save(&path).unwrap();
+    }
+
+    #[test]
+    fn tray_icon_renders_usage_and_handles_missing_data() {
+        let stats = MemoryStats {
+            total_bytes: 8 * 1024 * 1024 * 1024,
+            available_bytes: 2 * 1024 * 1024 * 1024,
+            used_bytes: 6 * 1024 * 1024 * 1024,
+            used_percent: 75.0,
+            ..Default::default()
+        };
+        for style in [TrayIndicatorStyle::Gauge, TrayIndicatorStyle::Ring] {
+            let (w, h, rgba) = tray_icon_rgba(&stats, style);
+            assert_eq!((w, h), (32, 32));
+            assert_eq!(rgba.len(), 32 * 32 * 4);
+            assert!(rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+        }
+        // A full and an empty reading produce different icon images.
+        let mut full = stats;
+        full.used_percent = 100.0;
+        let mut empty = stats;
+        empty.used_percent = 0.0;
+        let (_, _, full_rgba) = tray_icon_rgba(&full, TrayIndicatorStyle::Gauge);
+        let (_, _, empty_rgba) = tray_icon_rgba(&empty, TrayIndicatorStyle::Gauge);
+        assert_ne!(full_rgba, empty_rgba);
+        // Missing readings still give a visible neutral icon, never a panic.
+        let (_, _, missing) = tray_icon_rgba(&MemoryStats::default(), TrayIndicatorStyle::Ring);
+        assert!(missing.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
     }
 }
 

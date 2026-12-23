@@ -42,6 +42,19 @@ impl DeryxenApp {
             {
                 self.request_clean("Overview");
             }
+            if widgets::button_ex(
+                ui,
+                "Optimizer",
+                Some(Icon::Memory),
+                BtnKind::Secondary,
+                &p,
+                true,
+                120.0,
+            )
+            .clicked()
+            {
+                self.open_optimizer(ui.ctx());
+            }
         });
         ui.add_space(16.0);
 

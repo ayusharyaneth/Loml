@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.6.0"
+  APP_VERSION: "2.7.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.6.0-x64.exe
+            installer: Deryxen-v2.7.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.6.0-ARM64.exe
+            installer: Deryxen-v2.7.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,12 +170,12 @@ jobs:
 
             ### Highlights
 
-            - **Digital Wellbeing:** a dedicated screen-time dashboard with a Monday–Sunday usage graph, selectable days, a stacked app breakdown, top apps with native Windows icons, and daily and weekly summaries.
-            - **Accurate local tracking:** records the foreground app while you are active, pauses on idle time, and excludes Deryxen, Windows system processes, the lock screen and sleep gaps. History is stored in the local SQLite database and is never uploaded.
-            - **Privacy controls:** turn tracking on or off, exclude selected apps, set an inactivity limit, and clear screen-time history from Settings.
-            - **Focused app:** the floating dock and the wireless device battery tracker were removed. Memory Cleaner, Battery Monitor, Drive Cleaner, the Windows system tray, network speed, notifications and updates are kept.
+            - **Live Memory Watcher:** the notification-area icon now shows live physical RAM usage with a gauge or ring indicator. Its tooltip shows total, used and available memory with percentages.
+            - **Deryxen Optimizer:** click the tray icon to open a compact, dark memory window with a utilization bar, used and available memory, and one-click Optimize. Optimize runs the existing Memory Cleaner engine and shows real before and after values.
+            - **Memory Watcher settings:** enable or disable the watcher, start it with Deryxen, set the refresh interval, choose the tray icon style and click action, and keep the Optimizer on top.
+            - **Hidden-window support:** monitoring keeps running while the main window is minimized, hidden or closed to the tray. Closing the Optimizer hides it to the tray.
 
-            Release notes: `docs/release-notes-v2.6.0.md` in the repository.
+            Release notes: `docs/release-notes-v2.7.0.md` in the repository.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

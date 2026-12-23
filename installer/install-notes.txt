@@ -1,9 +1,11 @@
-Deryxen 2.6.0
+Deryxen 2.7.0
 =============
 
 Deryxen is a native Windows 11 desktop utility with:
 
   * Memory Cleaner     Release cached and unused memory pages with Windows APIs.
+  * Memory Watcher     Live RAM indicator in the notification area that opens
+                       the compact Deryxen Optimizer window.
   * Battery Monitor    Live battery status, health details and recorded history.
   * Drive Cleaner      Scan and clean disk space safely.
   * Digital Wellbeing  Local screen-time dashboard with app usage history.

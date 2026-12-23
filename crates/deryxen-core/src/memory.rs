@@ -11,6 +11,7 @@
 //! Cleaning needs administrator rights (SeProfileSingleProcessPrivilege and
 //! SeIncreaseQuotaPrivilege). On other platforms every function is a safe stub.
 
+use crate::format;
 use crate::settings::CleanAreas;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,43 @@ impl MemoryStats {
             (self.available_bytes as f64 / self.total_bytes as f64 * 100.0) as f32
         }
     }
+
+    /// Used physical memory as a whole percentage. Used memory is always
+    /// total minus available physical memory.
+    pub fn used_percent_rounded(&self) -> u8 {
+        if self.total_bytes == 0 {
+            0
+        } else {
+            self.used_percent.clamp(0.0, 100.0).round() as u8
+        }
+    }
+
+    /// Available physical memory as a whole percentage, derived from the used
+    /// percentage so that both values always add up to 100%.
+    pub fn available_percent_rounded(&self) -> u8 {
+        if self.total_bytes == 0 {
+            0
+        } else {
+            100u8.saturating_sub(self.used_percent_rounded())
+        }
+    }
+}
+
+/// Tooltip text for the live memory tray icon. It always shows total, used
+/// and available physical memory with percentages. Missing readings are
+/// reported as unavailable, never as zero.
+pub fn memory_watcher_tooltip(stats: &MemoryStats) -> String {
+    if stats.total_bytes == 0 {
+        return "Deryxen Memory: memory information unavailable".to_string();
+    }
+    format!(
+        "Deryxen Memory: {}% used | {} of {} used | {} available ({}%)",
+        stats.used_percent_rounded(),
+        format::bytes(stats.used_bytes),
+        format::bytes(stats.total_bytes),
+        format::bytes(stats.available_bytes),
+        stats.available_percent_rounded()
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -159,7 +197,49 @@ impl CleanReport {
     }
 }
 
-#[cfg(not(windows))]
+/// Read real physical memory from `/proc/meminfo` on Linux. Used memory is
+/// total minus `MemAvailable`, the same definition as Windows available
+/// physical memory (it includes reclaimable cache, not only free pages).
+#[cfg(target_os = "linux")]
+pub fn memory_stats() -> MemoryStats {
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+        return MemoryStats::default();
+    };
+    parse_meminfo(&text)
+}
+
+/// Parse `MemTotal` and `MemAvailable` (in kB) from `/proc/meminfo` text.
+#[cfg(target_os = "linux")]
+fn parse_meminfo(text: &str) -> MemoryStats {
+    let field = |name: &str| -> Option<u64> {
+        text.lines().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            if parts.next()? != name {
+                return None;
+            }
+            parts.next()?.parse::<u64>().ok()
+        })
+    };
+    let total = field("MemTotal:").unwrap_or(0) * 1024;
+    let available = field("MemAvailable:")
+        .or_else(|| field("MemFree:"))
+        .unwrap_or(0)
+        * 1024;
+    if total == 0 {
+        return MemoryStats::default();
+    }
+    let available = available.min(total);
+    let used = total.saturating_sub(available);
+    MemoryStats {
+        total_bytes: total,
+        available_bytes: available,
+        used_bytes: used,
+        used_percent: (used as f64 / total as f64 * 100.0) as f32,
+        ..Default::default()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn memory_stats() -> MemoryStats {
     MemoryStats::default()
 }
@@ -685,5 +765,40 @@ mod tests {
             ..Default::default()
         };
         assert!((s.free_percent() - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn watcher_percentages_add_up_and_tooltip_has_all_values() {
+        let total = 8 * 1024u64 * 1024 * 1024;
+        let available = (total as f64 * 0.31) as u64;
+        let used = total - available;
+        let s = MemoryStats {
+            total_bytes: total,
+            available_bytes: available,
+            used_bytes: used,
+            used_percent: (used as f64 / total as f64 * 100.0) as f32,
+            ..Default::default()
+        };
+        let used_pct = s.used_percent_rounded();
+        assert_eq!(s.available_percent_rounded(), 100 - used_pct);
+        let tip = memory_watcher_tooltip(&s);
+        assert!(tip.contains("used"));
+        assert!(tip.contains("available"));
+        assert!(tip.contains(&format!("{}%", used_pct)));
+        assert_eq!(
+            memory_watcher_tooltip(&MemoryStats::default()),
+            "Deryxen Memory: memory information unavailable"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn meminfo_uses_available_not_free() {
+        let text = "MemTotal:        8192000 kB\nMemFree:         1024000 kB\nMemAvailable:    2516582 kB\n";
+        let s = parse_meminfo(text);
+        assert_eq!(s.total_bytes, 8192000 * 1024);
+        assert_eq!(s.available_bytes, 2516582 * 1024);
+        assert_eq!(s.used_bytes, s.total_bytes - s.available_bytes);
+        assert!(s.used_percent > 69.0 && s.used_percent < 70.0);
     }
 }

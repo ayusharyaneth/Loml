@@ -3,10 +3,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod optimizer;
 mod platform;
 mod screens;
 mod theme;
 mod updater;
+mod watcher;
 mod widgets;
 mod worker;
 
@@ -62,6 +64,7 @@ fn main() -> eframe::Result<()> {
     }
 
     let force_minimized = args.iter().any(|a| a == "--minimized");
+    let start_optimizer = args.iter().any(|a| a == "--optimizer");
     let update_failed = args
         .iter()
         .position(|a| a == "--update-failed")
@@ -102,7 +105,7 @@ fn main() -> eframe::Result<()> {
         "Deryxen",
         options,
         Box::new(move |cc| {
-            let app = DeryxenApp::new(cc, start_hidden, update_failed.clone());
+            let app = DeryxenApp::new(cc, start_hidden, update_failed.clone(), start_optimizer);
             if start_hidden {
                 cc.egui_ctx
                     .send_viewport_cmd(egui::ViewportCommand::Visible(false));
