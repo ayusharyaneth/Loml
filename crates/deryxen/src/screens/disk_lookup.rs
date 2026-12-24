@@ -128,6 +128,10 @@ impl DeryxenApp {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.disk_lookup.scanning = false;
                         self.disk_lookup.scan_rx = None;
+                        self.toast(
+                            "Scan stopped unexpectedly. Check the path and try again.".to_string(),
+                            crate::widgets::Tone::Danger,
+                        );
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
@@ -166,6 +170,10 @@ impl DeryxenApp {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.disk_lookup.cleaning = false;
                         self.disk_lookup.clean_rx = None;
+                        self.toast(
+                            "Cleanup stopped unexpectedly.".to_string(),
+                            crate::widgets::Tone::Danger,
+                        );
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
@@ -203,6 +211,10 @@ impl DeryxenApp {
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.disk_lookup.dup_scanning = false;
                         self.disk_lookup.dup_rx = None;
+                        self.toast(
+                            "Duplicate scan stopped unexpectedly.".to_string(),
+                            crate::widgets::Tone::Danger,
+                        );
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
