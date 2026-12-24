@@ -702,16 +702,31 @@ pub struct DuplicateGroup {
 }
 
 pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateGroup> {
+    // Empty and tiny files are common, cheap to recreate, and produce noisy
+    // matches on large drives, so they are never considered duplicates.
+    const MIN_DUPLICATE_SIZE: u64 = 1024;
+    // A size bucket with too many files is usually a cache or generated tree,
+    // not a useful duplicate set. Skip it instead of forming a huge group.
+    const MAX_FILES_PER_SIZE: usize = 128;
+    // Cap the number of copies in one group. Larger sets are noisy and make
+    // the UI and cleanup actions unwieldy.
+    const MAX_GROUP_FILES: usize = 64;
+    // Bound the total number of groups returned for very large drives.
+    const MAX_GROUPS: usize = 1000;
+
     let mut by_size: BTreeMap<u64, Vec<&FileEntry>> = BTreeMap::new();
     for f in &scan.files {
+        if f.size < MIN_DUPLICATE_SIZE {
+            continue;
+        }
         if is_duplicate_excluded_path(&f.path) {
             continue;
         }
         by_size.entry(f.size).or_default().push(f);
     }
     let mut groups = Vec::new();
-    for (size, entries) in by_size {
-        if entries.len() < 2 {
+    'sizes: for (size, entries) in by_size {
+        if entries.len() < 2 || entries.len() > MAX_FILES_PER_SIZE {
             continue;
         }
         if cancel.load(Ordering::Relaxed) {
@@ -727,11 +742,11 @@ pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateG
             by_fp.entry(fp).or_default().push(e);
         }
         for (_fp, cands) in by_fp {
-            if cands.len() < 2 {
+            if cands.len() < 2 || cands.len() > MAX_GROUP_FILES {
                 continue;
             }
             if cancel.load(Ordering::Relaxed) {
-                break;
+                break 'sizes;
             }
             // Verify byte-by-byte and form maximal disjoint groups of identical
             // content. Filename or size alone is never enough.
@@ -744,6 +759,9 @@ pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateG
                 for j in (i + 1)..cands.len() {
                     if used[j] {
                         continue;
+                    }
+                    if group_indices.len() >= MAX_GROUP_FILES {
+                        break;
                     }
                     if bytes_equal(cands[i].path.as_str(), cands[j].path.as_str()) {
                         group_indices.push(j);
@@ -766,6 +784,9 @@ pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateG
                         .map(|idx| cands[*idx].modified)
                         .collect(),
                 });
+                if groups.len() >= MAX_GROUPS {
+                    break 'sizes;
+                }
             }
         }
     }

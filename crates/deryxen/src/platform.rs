@@ -672,11 +672,6 @@ fn open_optimizer_from_tray(control: &TrayControl, ctx: &egui::Context) {
 
 #[cfg(windows)]
 fn execute_tray_click_action(control: &TrayControl, ctx: &egui::Context, action: TrayClickAction) {
-    // The configured actions belong to the Live Memory Watcher icon. Never run
-    // them for the normal Deryxen tray icon.
-    if !live_memory_icon_active() {
-        return;
-    }
     match action {
         TrayClickAction::OpenOptimizer => open_optimizer_from_tray(control, ctx),
         TrayClickAction::OpenMainWindow => {
@@ -698,12 +693,6 @@ fn schedule_single_left_click(control: Arc<TrayControl>, ctx: egui::Context) {
         if PENDING_SINGLE_CLICK.load(Ordering::SeqCst) != token {
             return;
         }
-        // The configured action belongs to the Live Memory Watcher icon. If the
-        // icon has returned to the normal Deryxen icon while the click was
-        // waiting, do nothing instead of applying a watcher setting.
-        if !live_memory_icon_active() {
-            return;
-        }
         let action = control
             .status
             .lock()
@@ -715,10 +704,9 @@ fn schedule_single_left_click(control: Arc<TrayControl>, ctx: egui::Context) {
 
 #[cfg(windows)]
 pub fn live_memory_icon_active() -> bool {
-    TRAY_MEMORY_ICON
-        .lock()
-        .map(|guard| guard.is_some())
-        .unwrap_or(false)
+    // Deryxen now has a single tray icon: the Live Memory Watcher. Treat it as
+    // active at all times so every tray interaction uses the watcher settings.
+    true
 }
 
 #[cfg(not(windows))]
@@ -899,52 +887,35 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
             button_state: tray_icon::MouseButtonState::Up,
             ..
         } => {
-            if live_memory_icon_active() {
-                // Delay the single click so a following double click can cancel it.
-                schedule_single_left_click(control_events.clone(), ctx_events.clone());
-            } else {
-                // The normal Deryxen tray icon keeps its own application-level
-                // behaviour: a left click opens the main window.
-                dispatch_ui_action(&ctx_events, TrayAction::Open);
-            }
+            // The single Live Memory Watcher icon owns all tray clicks.
+            schedule_single_left_click(control_events.clone(), ctx_events.clone());
         }
         TrayIconEvent::DoubleClick {
             button: tray_icon::MouseButton::Left,
             ..
         } => {
-            if live_memory_icon_active() {
-                // Cancel any pending single click, then run the double-click action.
-                PENDING_SINGLE_CLICK.fetch_add(1, Ordering::SeqCst);
-                let action = control_events
-                    .status
-                    .lock()
-                    .map(|s| s.tray_double_click)
-                    .unwrap_or(TrayClickAction::DoNothing);
-                if !live_memory_icon_active() {
-                    return;
-                }
-                execute_tray_click_action(&control_events, &ctx_events, action);
-            } else {
-                // The normal Deryxen tray icon opens the main window.
-                dispatch_ui_action(&ctx_events, TrayAction::Open);
-            }
+            // Cancel any pending single click, then run the double-click action.
+            PENDING_SINGLE_CLICK.fetch_add(1, Ordering::SeqCst);
+            let action = control_events
+                .status
+                .lock()
+                .map(|s| s.tray_double_click)
+                .unwrap_or(TrayClickAction::DoNothing);
+            execute_tray_click_action(&control_events, &ctx_events, action);
         }
         TrayIconEvent::Click {
             button: tray_icon::MouseButton::Right,
             button_state: tray_icon::MouseButtonState::Up,
             ..
         } => {
-            if live_memory_icon_active() {
-                let action = control_events
-                    .status
-                    .lock()
-                    .map(|s| s.tray_right_click)
-                    .unwrap_or(TrayClickAction::ShowContextMenu);
-                if action != TrayClickAction::ShowContextMenu {
-                    execute_tray_click_action(&control_events, &ctx_events, action);
-                }
+            let action = control_events
+                .status
+                .lock()
+                .map(|s| s.tray_right_click)
+                .unwrap_or(TrayClickAction::ShowContextMenu);
+            if action != TrayClickAction::ShowContextMenu {
+                execute_tray_click_action(&control_events, &ctx_events, action);
             } else {
-                // The normal Deryxen tray icon keeps its context menu.
                 refresh_tray_menu(&control_events);
             }
         }
