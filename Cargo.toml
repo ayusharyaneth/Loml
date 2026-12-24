@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/deryxen-core", "crates/deryxen"]
 
 [workspace.package]
-version = "2.9.2"
+version = "2.9.3"
 edition = "2021"
 license = "MIT"
 authors = ["Ayush"]
