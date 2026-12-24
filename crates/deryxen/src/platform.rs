@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 static TRAY_ACTIONS: Mutex<Vec<TrayAction>> = Mutex::new(Vec::new());
+
+static HIDE_MAIN_AFTER_OPTIMIZER: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
 static TRAY_MENU_HMENU: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 #[cfg(windows)]
@@ -649,10 +652,22 @@ fn dispatch_ui_action(ctx: &egui::Context, action: TrayAction) {
 /// path never shows the main window and works while it is hidden.
 #[cfg(windows)]
 fn open_optimizer_from_tray(control: &TrayControl, ctx: &egui::Context) {
+    // The deferred Optimizer viewport is only created while the eframe update
+    // loop runs. A hidden main window does not pump repaints on its own, so
+    // restore it temporarily to wake the loop, then hide it again once the
+    // Optimizer viewport has been registered.
+    if !main_window_shown() {
+        restore_main_window();
+        request_hide_main_after_optimizer();
+    }
     match control.optimizer.get() {
         Some(optimizer) => optimizer.request_open(ctx),
-        None => dispatch_ui_action(ctx, TrayAction::OpenOptimizer),
+        None => {
+            request_hide_main_after_optimizer();
+            dispatch_ui_action(ctx, TrayAction::OpenOptimizer)
+        }
     }
+    ctx.request_repaint();
 }
 
 #[cfg(windows)]
@@ -1777,6 +1792,19 @@ pub fn primary_work_area() -> Option<WorkArea> {
     {
         None
     }
+}
+
+/// Set when the main window had to be restored to pump the optimizer open.
+/// The app hides it again once the optimizer viewport has been registered.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn request_hide_main_after_optimizer() {
+    HIDE_MAIN_AFTER_OPTIMIZER.store(true, Ordering::SeqCst);
+}
+
+/// Take the pending request to hide the main window after opening the optimizer.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn take_hide_main_after_optimizer() -> bool {
+    HIDE_MAIN_AFTER_OPTIMIZER.swap(false, Ordering::SeqCst)
 }
 
 /// True when the main window is visible and not minimized. Used to choose
