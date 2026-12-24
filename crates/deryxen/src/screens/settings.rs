@@ -454,13 +454,20 @@ pub(super) fn memory_watcher_section_ui(
         widgets::row_divider(ui, p);
         widgets::label(ui, "Tray click behaviour", font_semibold(13.5), p.text);
         ui.add_space(2.0);
+        widgets::label(
+            ui,
+            "These actions apply only to the Live Memory Watcher tray icon. The main Deryxen tray icon keeps its own behaviour.",
+            font_regular(11.5),
+            p.text_faint,
+        );
+        ui.add_space(2.0);
 
         widgets::row_divider(ui, p);
         let mut single = state.settings.tray_single_click;
         setting_row(
             ui,
             "Single left click",
-            "Action performed when you single-click the tray icon.",
+            "Action performed when you single-click the Live Memory Watcher tray icon.",
             210.0,
             p,
             |ui| {
@@ -487,7 +494,7 @@ pub(super) fn memory_watcher_section_ui(
         setting_row(
             ui,
             "Double left click",
-            "Action performed when you double-click the tray icon.",
+            "Action performed when you double-click the Live Memory Watcher tray icon.",
             210.0,
             p,
             |ui| {
@@ -514,7 +521,7 @@ pub(super) fn memory_watcher_section_ui(
         setting_row(
             ui,
             "Right click",
-            "Action performed when you right-click the tray icon. Choose Show Context Menu to keep the existing menu.",
+            "Action performed when you right-click the Live Memory Watcher tray icon. Choose Show Context Menu to keep its menu.",
             210.0,
             p,
             |ui| {

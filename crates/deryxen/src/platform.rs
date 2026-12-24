@@ -678,6 +678,12 @@ fn schedule_single_left_click(control: Arc<TrayControl>, ctx: egui::Context) {
         if PENDING_SINGLE_CLICK.load(Ordering::SeqCst) != token {
             return;
         }
+        // The configured action belongs to the Live Memory Watcher icon. If the
+        // icon has returned to the normal Deryxen icon while the click was
+        // waiting, do nothing instead of applying a watcher setting.
+        if !live_memory_icon_active() {
+            return;
+        }
         let action = control
             .status
             .lock()
@@ -688,12 +694,27 @@ fn schedule_single_left_click(control: Arc<TrayControl>, ctx: egui::Context) {
 }
 
 #[cfg(windows)]
-pub fn sync_tray_menu_visibility(control: &TrayControl) {
-    let enabled = control
-        .status
+fn live_memory_icon_active() -> bool {
+    TRAY_MEMORY_ICON
         .lock()
-        .map(|s| s.tray_right_click == TrayClickAction::ShowContextMenu)
-        .unwrap_or(true);
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+pub fn sync_tray_menu_visibility(control: &TrayControl) {
+    // The configured right-click action belongs to the Live Memory Watcher
+    // icon. The main Deryxen tray icon always keeps its context menu.
+    let live_active = live_memory_icon_active();
+    let enabled = if live_active {
+        control
+            .status
+            .lock()
+            .map(|s| s.tray_right_click == TrayClickAction::ShowContextMenu)
+            .unwrap_or(true)
+    } else {
+        true
+    };
     set_tray_menu_enabled(enabled);
 }
 
@@ -852,34 +873,53 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
             button_state: tray_icon::MouseButtonState::Up,
             ..
         } => {
-            // Delay the single click so a following double click can cancel it.
-            schedule_single_left_click(control_events.clone(), ctx_events.clone());
+            if live_memory_icon_active() {
+                // Delay the single click so a following double click can cancel it.
+                schedule_single_left_click(control_events.clone(), ctx_events.clone());
+            } else {
+                // The normal Deryxen tray icon keeps its own application-level
+                // behaviour: a left click opens the main window.
+                dispatch_ui_action(&ctx_events, TrayAction::Open);
+            }
         }
         TrayIconEvent::DoubleClick {
             button: tray_icon::MouseButton::Left,
             ..
         } => {
-            // Cancel any pending single click, then run the double-click action.
-            PENDING_SINGLE_CLICK.fetch_add(1, Ordering::SeqCst);
-            let action = control_events
-                .status
-                .lock()
-                .map(|s| s.tray_double_click)
-                .unwrap_or(TrayClickAction::DoNothing);
-            execute_tray_click_action(&control_events, &ctx_events, action);
+            if live_memory_icon_active() {
+                // Cancel any pending single click, then run the double-click action.
+                PENDING_SINGLE_CLICK.fetch_add(1, Ordering::SeqCst);
+                let action = control_events
+                    .status
+                    .lock()
+                    .map(|s| s.tray_double_click)
+                    .unwrap_or(TrayClickAction::DoNothing);
+                if !live_memory_icon_active() {
+                    return;
+                }
+                execute_tray_click_action(&control_events, &ctx_events, action);
+            } else {
+                // The normal Deryxen tray icon opens the main window.
+                dispatch_ui_action(&ctx_events, TrayAction::Open);
+            }
         }
         TrayIconEvent::Click {
             button: tray_icon::MouseButton::Right,
             button_state: tray_icon::MouseButtonState::Up,
             ..
         } => {
-            let action = control_events
-                .status
-                .lock()
-                .map(|s| s.tray_right_click)
-                .unwrap_or(TrayClickAction::ShowContextMenu);
-            if action != TrayClickAction::ShowContextMenu {
-                execute_tray_click_action(&control_events, &ctx_events, action);
+            if live_memory_icon_active() {
+                let action = control_events
+                    .status
+                    .lock()
+                    .map(|s| s.tray_right_click)
+                    .unwrap_or(TrayClickAction::ShowContextMenu);
+                if action != TrayClickAction::ShowContextMenu {
+                    execute_tray_click_action(&control_events, &ctx_events, action);
+                }
+            } else {
+                // The normal Deryxen tray icon keeps its context menu.
+                refresh_tray_menu(&control_events);
             }
         }
         TrayIconEvent::DoubleClick {
@@ -1313,6 +1353,9 @@ pub fn update_tray_memory(status: &Mutex<TrayStatus>, stats: &MemoryStats, mode:
         if custom_active {
             restore_tray_icon(status);
         }
+        // Hidden mode shows the normal Deryxen icon, so its context menu stays
+        // available.
+        set_tray_menu_enabled(true);
         return;
     }
     let hwnd = find_window(Some("tray_icon_app"), None, Some(std::process::id()));
@@ -1392,6 +1435,13 @@ pub fn update_tray_memory(status: &Mutex<TrayStatus>, stats: &MemoryStats, mode:
             DestroyIcon(old_hicon as *mut std::ffi::c_void);
         }
     }
+    // The Live Memory Watcher icon now owns the notification area. Keep its
+    // context-menu availability aligned with the configured right click.
+    let menu_enabled = status
+        .lock()
+        .map(|s| s.tray_right_click == TrayClickAction::ShowContextMenu)
+        .unwrap_or(true);
+    set_tray_menu_enabled(menu_enabled);
 }
 
 #[cfg(not(windows))]
@@ -1463,6 +1513,8 @@ pub fn restore_tray_icon(status: &Mutex<TrayStatus>) {
     }
     // The icon created from PNG bytes is still owned by the shell after
     // NOTIFYICONDATAW is processed, so keep it alive until the process ends.
+    // Restoring the normal Deryxen icon re-enables its context menu.
+    set_tray_menu_enabled(true);
 }
 
 #[cfg(not(windows))]
