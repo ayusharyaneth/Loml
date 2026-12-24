@@ -7,8 +7,8 @@ use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
 use deryxen_core::memory::MemoryStats;
 use deryxen_core::settings::{
-    hotkey_from_key, parse_hotkey, HotkeySpec, MemoryWatcherSettings, TrayDisplayMode,
-    DEFAULT_HOTKEY,
+    hotkey_from_key, parse_hotkey, HotkeySpec, MemoryWatcherSettings, TrayClickAction,
+    TrayDisplayMode, DEFAULT_HOTKEY,
 };
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update as core_update;
@@ -452,22 +452,86 @@ pub(super) fn memory_watcher_section_ui(
         );
 
         widgets::row_divider(ui, p);
+        widgets::label(ui, "Tray click behaviour", font_semibold(13.5), p.text);
+        ui.add_space(2.0);
+
+        widgets::row_divider(ui, p);
+        let mut single = state.settings.tray_single_click;
         setting_row(
             ui,
-            "Tray click behavior",
-            "A left click always opens or restores Deryxen Optimizer, even while the main Deryxen window is hidden or minimized. Right click opens the tray menu.",
-            140.0,
+            "Single left click",
+            "Action performed when you single-click the tray icon.",
+            210.0,
             p,
             |ui| {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(140.0, 22.0),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        widgets::label(ui, "Open Optimizer", font_mono_medium(12.5), p.text);
-                    },
-                );
+                egui::ComboBox::from_id_salt("tray_single_click")
+                    .selected_text(single.label())
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        for option in TrayClickAction::SINGLE_OPTIONS {
+                            if ui
+                                .selectable_value(&mut single, option, option.label())
+                                .changed()
+                            {
+                                state.settings.tray_single_click = single;
+                                changed = true;
+                            }
+                        }
+                    });
             },
         );
+        state.settings.tray_single_click = single;
+
+        widgets::row_divider(ui, p);
+        let mut double = state.settings.tray_double_click;
+        setting_row(
+            ui,
+            "Double left click",
+            "Action performed when you double-click the tray icon.",
+            210.0,
+            p,
+            |ui| {
+                egui::ComboBox::from_id_salt("tray_double_click")
+                    .selected_text(double.label())
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        for option in TrayClickAction::DOUBLE_OPTIONS {
+                            if ui
+                                .selectable_value(&mut double, option, option.label())
+                                .changed()
+                            {
+                                state.settings.tray_double_click = double;
+                                changed = true;
+                            }
+                        }
+                    });
+            },
+        );
+        state.settings.tray_double_click = double;
+
+        widgets::row_divider(ui, p);
+        let mut right = state.settings.tray_right_click;
+        setting_row(
+            ui,
+            "Right click",
+            "Action performed when you right-click the tray icon. Choose Show Context Menu to keep the existing menu.",
+            210.0,
+            p,
+            |ui| {
+                egui::ComboBox::from_id_salt("tray_right_click")
+                    .selected_text(right.label())
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        for option in TrayClickAction::RIGHT_OPTIONS {
+                            if ui.selectable_value(&mut right, option, option.label()).changed() {
+                                state.settings.tray_right_click = right;
+                                changed = true;
+                            }
+                        }
+                    });
+            },
+        );
+        state.settings.tray_right_click = right;
 
         widgets::row_divider(ui, p);
         let mut always_on_top = state.settings.always_on_top;
@@ -1615,8 +1679,8 @@ mod tests {
         let p = Palette::for_mode(ThemeMode::Dark, true);
         crate::theme::apply_style(&ctx, &p);
         let mut settings = MemoryWatcherSettings::default();
-        if std::env::var("DERYXEN_SETTINGS_SNAPSHOT_MODE").as_deref() == Ok("logo_pct") {
-            settings.display_mode = TrayDisplayMode::LogoPercentage;
+        if std::env::var("DERYXEN_SETTINGS_SNAPSHOT_MODE").as_deref() == Ok("percentage") {
+            settings.display_mode = TrayDisplayMode::Percentage;
         }
         let memory = memory_stats();
         let mut icons: HashMap<String, Option<TextureHandle>> = HashMap::new();

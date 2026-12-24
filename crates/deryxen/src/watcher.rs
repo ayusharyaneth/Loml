@@ -200,10 +200,10 @@ mod tests {
             WatcherConfig::from_settings(&settings, true).interval,
             Duration::from_secs(30)
         );
-        settings.display_mode = TrayDisplayMode::LogoPercentage;
+        settings.display_mode = TrayDisplayMode::Percentage;
         assert_eq!(
             WatcherConfig::from_settings(&settings, true).display_mode,
-            TrayDisplayMode::LogoPercentage
+            TrayDisplayMode::Percentage
         );
     }
 

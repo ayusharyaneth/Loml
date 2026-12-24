@@ -2,6 +2,7 @@
 
 mod battery;
 mod dashboard;
+pub mod disk_lookup;
 mod drive_cleaner;
 mod memory;
 mod settings;

@@ -126,7 +126,21 @@ impl OptimizerShared {
             .lock()
             .map(|status| status.optimizer_always_on_top)
             .unwrap_or(false);
-        platform::show_optimizer_window(topmost);
+        if !platform::show_optimizer_window(topmost) {
+            log::warn!("Optimizer window not found on first try; scheduling retry");
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if platform::show_optimizer_window(topmost) {
+                        ctx.request_repaint();
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+                log::error!("Optimizer window could not be shown after retry");
+            });
+        }
         let id = viewport_id();
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
