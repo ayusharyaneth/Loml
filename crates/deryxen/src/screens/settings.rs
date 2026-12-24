@@ -456,7 +456,7 @@ pub(super) fn memory_watcher_section_ui(
         ui.add_space(2.0);
         widgets::label(
             ui,
-            "These actions apply only to the Live Memory Watcher tray icon. The main Deryxen tray icon keeps its own behaviour.",
+            "Deryxen now uses a single tray icon: the Live Memory Watcher. These actions control that icon.",
             font_regular(11.5),
             p.text_faint,
         );

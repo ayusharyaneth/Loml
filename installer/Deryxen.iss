@@ -3,8 +3,8 @@
 ;   ISCC.exe /DMyArch=x64   installer\Deryxen.iss
 ;   ISCC.exe /DMyArch=arm64 installer\Deryxen.iss
 ; Output:
-;   dist\Deryxen-v2.9.0-x64.exe
-;   dist\Deryxen-v2.9.0-ARM64.exe
+;   dist\Deryxen-v2.9.5-x64.exe
+;   dist\Deryxen-v2.9.5-ARM64.exe
 ;
 ; The script expects the release binary at:
 ;   dist\build\<arch>\Deryxen.exe  (see scripts\build-windows.ps1)
@@ -34,7 +34,7 @@
 #endif
 
 #define MyAppName "Deryxen"
-#define MyAppVersion "2.9.4"
+#define MyAppVersion "2.9.5"
 #define MyAppPublisher "Deryxen"
 #define MyAppExeName "Deryxen.exe"
 #define MyAppId "{{7E2B4A0F-2F4C-4C4E-9E57-2F0F1B8E5D21}"
