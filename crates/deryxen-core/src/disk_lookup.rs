@@ -140,17 +140,58 @@ pub fn list_drives() -> Vec<DriveInfo> {
 
 #[cfg(not(windows))]
 pub fn list_drives() -> Vec<DriveInfo> {
-    let root = "/".to_string();
-    let total = 0u64;
+    let (total, free) = statvfs_space("/");
     vec![DriveInfo {
-        root,
+        root: "/".to_string(),
         name: "Root".to_string(),
         kind: "Fixed".to_string(),
         filesystem: "Unknown".to_string(),
         total_bytes: total,
-        free_bytes: total,
-        used_bytes: 0,
+        free_bytes: free,
+        used_bytes: total.saturating_sub(free),
     }]
+}
+
+#[cfg(not(windows))]
+fn statvfs_space(path: &str) -> (u64, u64) {
+    use std::ffi::CString;
+    use std::os::raw::c_ulong;
+    #[repr(C)]
+    struct statvfs {
+        f_bsize: c_ulong,
+        f_frsize: c_ulong,
+        f_blocks: u64,
+        f_bfree: u64,
+        f_bavail: u64,
+        f_files: u64,
+        f_ffree: u64,
+        f_favail: u64,
+        f_fsid: c_ulong,
+        f_flag: c_ulong,
+        f_namemax: c_ulong,
+        _pad: [c_ulong; 6],
+    }
+    extern "C" {
+        fn statvfs(path: *const std::os::raw::c_char, buf: *mut statvfs) -> i32;
+    }
+    let cpath = match CString::new(path) {
+        Ok(p) => p,
+        Err(_) => return (0, 0),
+    };
+    let mut buf: statvfs = unsafe { std::mem::zeroed() };
+    let rc = unsafe { statvfs(cpath.as_ptr(), &mut buf) };
+    if rc != 0 {
+        return (0, 0);
+    }
+    let frsize = if buf.f_frsize == 0 {
+        buf.f_bsize
+    } else {
+        buf.f_frsize
+    };
+    (
+        buf.f_blocks.saturating_mul(frsize),
+        buf.f_bfree.saturating_mul(frsize),
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -260,6 +301,34 @@ fn allocated_size(size: u64) -> u64 {
     }
 }
 
+fn normalize_scan_root(input: &str) -> String {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    // A bare drive letter ("C" or "C:") means the whole drive, not the
+    // process's current directory on that drive.
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() == 1 && chars[0].is_ascii_alphabetic() {
+        return format!("{}:\\", chars[0].to_ascii_uppercase());
+    }
+    if chars.len() == 2 && chars[1] == ':' && chars[0].is_ascii_alphabetic() {
+        return format!("{}:\\", chars[0].to_ascii_uppercase());
+    }
+    let path = Path::new(trimmed);
+    // Look up a bare folder name from the user's home directory, mirroring the
+    // reference scanner's behaviour.
+    if !path.exists() && !path.is_absolute() {
+        if let Some(home) = dirs::home_dir() {
+            let candidate = home.join(trimmed);
+            if candidate.exists() {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
 pub fn scan_path(
     root: &str,
     max_depth: Option<usize>,
@@ -272,6 +341,8 @@ pub fn scan_path(
     let mut folders: BTreeMap<String, FolderSummary> = BTreeMap::new();
     let mut errors = Vec::new();
     let mut progress = ScanProgress::default();
+    let scan_root = normalize_scan_root(root);
+    let root = scan_root.as_str();
     let _root_path = PathBuf::from(root);
 
     // Ensure root folder exists in map.
@@ -633,10 +704,7 @@ pub struct DuplicateGroup {
 pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateGroup> {
     let mut by_size: BTreeMap<u64, Vec<&FileEntry>> = BTreeMap::new();
     for f in &scan.files {
-        if f.size < 1024 * 1024 {
-            continue;
-        }
-        if is_protected_path(&f.path) {
+        if is_duplicate_excluded_path(&f.path) {
             continue;
         }
         by_size.entry(f.size).or_default().push(f);
@@ -662,29 +730,41 @@ pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateG
             if cands.len() < 2 {
                 continue;
             }
-            // verify byte-by-byte
-            let mut verified: Vec<&FileEntry> = Vec::new();
-            'outer: for (i, a) in cands.iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    break 'outer;
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            // Verify byte-by-byte and form maximal disjoint groups of identical
+            // content. Filename or size alone is never enough.
+            let mut used = vec![false; cands.len()];
+            for i in 0..cands.len() {
+                if used[i] || cancel.load(Ordering::Relaxed) {
+                    continue;
                 }
-                let mut group = vec![*a];
-                for b in cands.iter().skip(i + 1) {
-                    if bytes_equal(a.path.as_str(), b.path.as_str()) {
-                        group.push(*b);
+                let mut group_indices = vec![i];
+                for j in (i + 1)..cands.len() {
+                    if used[j] {
+                        continue;
+                    }
+                    if bytes_equal(cands[i].path.as_str(), cands[j].path.as_str()) {
+                        group_indices.push(j);
                     }
                 }
-                if group.len() >= 2 {
-                    // avoid duplicate groups: only first
-                    verified = group;
-                    break;
+                if group_indices.len() < 2 {
+                    continue;
                 }
-            }
-            if verified.len() >= 2 {
+                for idx in &group_indices {
+                    used[*idx] = true;
+                }
                 groups.push(DuplicateGroup {
                     size,
-                    paths: verified.iter().map(|e| e.path.clone()).collect(),
-                    modified: verified.iter().map(|e| e.modified).collect(),
+                    paths: group_indices
+                        .iter()
+                        .map(|idx| cands[*idx].path.clone())
+                        .collect(),
+                    modified: group_indices
+                        .iter()
+                        .map(|idx| cands[*idx].modified)
+                        .collect(),
                 });
             }
         }
@@ -730,6 +810,23 @@ fn bytes_equal(a: &str, b: &str) -> bool {
             return false;
         }
     }
+}
+
+fn is_duplicate_excluded_path(path: &str) -> bool {
+    if is_protected_path(path) {
+        return true;
+    }
+    let p = path.to_lowercase().replace('/', "\\");
+    let excluded = [
+        "\\.git\\",
+        "\\node_modules\\",
+        "\\target\\",
+        "\\vendor\\",
+        "\\packages\\",
+        "\\library\\",
+        "\\windowsapps\\",
+    ];
+    excluded.iter().any(|s| p.contains(s))
 }
 
 pub fn is_protected_path(path: &str) -> bool {

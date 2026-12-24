@@ -1767,6 +1767,13 @@ impl eframe::App for DeryxenApp {
             },
         );
 
+        // Hide the main window again once a tray-opened Optimizer has had a
+        // chance to register its viewport. This keeps the main window out of
+        // the way while still allowing the hidden-window case to work.
+        if platform::take_hide_main_after_optimizer() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
         let repaint_ms = if self.notice.is_some() {
             16
         } else if self.update_busy() {
