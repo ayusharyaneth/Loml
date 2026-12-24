@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.8.0"
+  APP_VERSION: "2.9.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.8.0-x64.exe
+            installer: Deryxen-v2.9.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.8.0-ARM64.exe
+            installer: Deryxen-v2.9.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,12 +170,13 @@ jobs:
 
             ### Highlights
 
-            - **Seven tray display modes:** choose Deryxen Logo, Live Memory Usage, Percentage, Simple Memory Bar, Logo + Memory Usage, Logo + Percentage, or Hidden. Hidden mode keeps monitoring and turns off the visual indicator.
-            - **Live tray preview in Settings:** the Memory Watcher settings section shows the selected tray icon as it will appear.
-            - **Tray click always opens Optimizer:** a left click on the tray icon always opens or restores the single Deryxen Optimizer window, also when the main window is hidden or minimized.
+            - **Disk Lookup and Cleanup:** scan drives and folders, browse a treemap and file list, review file-type usage, get cleanup suggestions, find duplicate files, and move selected items to the Recycle Bin.
+            - **Five tray display modes:** choose Deryxen Logo, Live Memory Usage, Percentage, Simple Memory Bar, or Hidden. Hidden mode keeps monitoring and turns off the visual indicator.
+            - **Independent tray click actions:** configure single left click, double left click, and right click separately in Settings.
+            - **Optimizer window handling:** opening the Optimizer restores and focuses the existing window, including when the main window is hidden. Closing hides it instead of exiting.
             - **Hidden-window fix:** the memory watcher no longer queues memory update events for the main window while it is hidden. Status and tray icon updates continue.
 
-            Release notes: `docs/release-notes-v2.8.0.md` in the repository.
+            Release notes: `docs/release-notes-v2.9.0.md` in the repository.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

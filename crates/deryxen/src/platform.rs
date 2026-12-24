@@ -6,7 +6,7 @@ use deryxen_core::battery::BatterySnapshot;
 use deryxen_core::format;
 use deryxen_core::memory::{memory_usage_parts, MemoryStats};
 use deryxen_core::network::{format_rate, NetworkSpeed};
-use deryxen_core::settings::{CleanAreas, SpeedUnit, TrayDisplayMode};
+use deryxen_core::settings::{CleanAreas, SpeedUnit, TrayClickAction, TrayDisplayMode};
 use eframe::egui;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 static TRAY_ACTIONS: Mutex<Vec<TrayAction>> = Mutex::new(Vec::new());
+#[cfg(windows)]
+static TRAY_MENU_HMENU: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[cfg(windows)]
+static PENDING_SINGLE_CLICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static RESTORE_LISTENER_STOP: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static RESTORE_EVENT_HANDLE: std::sync::atomic::AtomicIsize =
@@ -412,6 +416,12 @@ pub struct TrayStatus {
     pub optimizer_always_on_top: bool,
     /// True while the compact Optimizer window is visible on screen.
     pub optimizer_visible: bool,
+    /// Configured single left click action for the tray icon.
+    pub tray_single_click: TrayClickAction,
+    /// Configured double left click action for the tray icon.
+    pub tray_double_click: TrayClickAction,
+    /// Configured right click action for the tray icon.
+    pub tray_right_click: TrayClickAction,
     /// Latest finished optimization, used by the Optimizer window.
     pub last_clean: Option<TrayCleanResult>,
 }
@@ -432,6 +442,9 @@ impl Default for TrayStatus {
             watcher_active: false,
             optimizer_always_on_top: false,
             optimizer_visible: false,
+            tray_single_click: TrayClickAction::OpenOptimizer,
+            tray_double_click: TrayClickAction::DoNothing,
+            tray_right_click: TrayClickAction::ShowContextMenu,
             last_clean: None,
         }
     }
@@ -643,6 +656,70 @@ fn open_optimizer_from_tray(control: &TrayControl, ctx: &egui::Context) {
 }
 
 #[cfg(windows)]
+fn execute_tray_click_action(control: &TrayControl, ctx: &egui::Context, action: TrayClickAction) {
+    match action {
+        TrayClickAction::OpenOptimizer => open_optimizer_from_tray(control, ctx),
+        TrayClickAction::OpenMainWindow => {
+            restore_main_window();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+        TrayClickAction::ShowContextMenu | TrayClickAction::DoNothing => {}
+    }
+}
+
+#[cfg(windows)]
+fn schedule_single_left_click(control: Arc<TrayControl>, ctx: egui::Context) {
+    let token = PENDING_SINGLE_CLICK.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        if PENDING_SINGLE_CLICK.load(Ordering::SeqCst) != token {
+            return;
+        }
+        let action = control
+            .status
+            .lock()
+            .map(|s| s.tray_single_click)
+            .unwrap_or(TrayClickAction::OpenOptimizer);
+        execute_tray_click_action(&control, &ctx, action);
+    });
+}
+
+#[cfg(windows)]
+pub fn sync_tray_menu_visibility(control: &TrayControl) {
+    let enabled = control
+        .status
+        .lock()
+        .map(|s| s.tray_right_click == TrayClickAction::ShowContextMenu)
+        .unwrap_or(true);
+    set_tray_menu_enabled(enabled);
+}
+
+#[cfg(windows)]
+fn set_tray_menu_enabled(enabled: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+    let hwnd = find_window(Some("tray_icon_app"), None, Some(std::process::id()));
+    if hwnd.is_null() {
+        return;
+    }
+    let hmenu = if enabled {
+        TRAY_MENU_HMENU.load(Ordering::Relaxed)
+    } else {
+        0
+    };
+    let boxed = Box::into_raw(Box::new(if hmenu != 0 { Some(hmenu) } else { None }));
+    unsafe {
+        SendMessageW(hwnd, WM_USER_UPDATE_TRAYMENU, boxed as usize, 0);
+    }
+}
+
+// WM_USER_UPDATE_TRAYMENU is a private constant in the tray-icon crate.
+#[cfg(windows)]
+const WM_USER_UPDATE_TRAYMENU: u32 = 6003;
+
+#[cfg(windows)]
 fn run_tray_optimize(control: &TrayControl, ctx: &egui::Context) {
     let result = match control.status.lock() {
         Ok(mut status) => begin_tray_clean(&mut status),
@@ -759,6 +836,14 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
         },
     )));
 
+    // Store the popup menu handle so right-click behaviour can be enabled or
+    // disabled without rebuilding the tray icon.
+    #[cfg(windows)]
+    {
+        use tray_icon::menu::ContextMenu;
+        TRAY_MENU_HMENU.store(menu.hpopupmenu(), Ordering::Relaxed);
+    }
+
     let control_events = control.clone();
     let ctx_events = ctx.clone();
     let _ = TrayIconEvent::set_event_handler(Some(move |event| match event {
@@ -766,20 +851,38 @@ pub fn init_tray(ctx: egui::Context, control: Arc<TrayControl>) -> Option<TraySt
             button: tray_icon::MouseButton::Left,
             button_state: tray_icon::MouseButtonState::Up,
             ..
+        } => {
+            // Delay the single click so a following double click can cancel it.
+            schedule_single_left_click(control_events.clone(), ctx_events.clone());
         }
-        | TrayIconEvent::DoubleClick {
+        TrayIconEvent::DoubleClick {
             button: tray_icon::MouseButton::Left,
             ..
         } => {
-            // A left click on the watcher always opens or restores Deryxen
-            // Optimizer. It never opens the main dashboard.
-            open_optimizer_from_tray(&control_events, &ctx_events);
+            // Cancel any pending single click, then run the double-click action.
+            PENDING_SINGLE_CLICK.fetch_add(1, Ordering::SeqCst);
+            let action = control_events
+                .status
+                .lock()
+                .map(|s| s.tray_double_click)
+                .unwrap_or(TrayClickAction::DoNothing);
+            execute_tray_click_action(&control_events, &ctx_events, action);
         }
         TrayIconEvent::Click {
             button: tray_icon::MouseButton::Right,
+            button_state: tray_icon::MouseButtonState::Up,
             ..
+        } => {
+            let action = control_events
+                .status
+                .lock()
+                .map(|s| s.tray_right_click)
+                .unwrap_or(TrayClickAction::ShowContextMenu);
+            if action != TrayClickAction::ShowContextMenu {
+                execute_tray_click_action(&control_events, &ctx_events, action);
+            }
         }
-        | TrayIconEvent::DoubleClick {
+        TrayIconEvent::DoubleClick {
             button: tray_icon::MouseButton::Right,
             ..
         } => refresh_tray_menu(&control_events),
@@ -894,34 +997,20 @@ pub fn tray_icon_key(stats: &MemoryStats, mode: TrayDisplayMode) -> String {
                 stats.used_percent_rounded().to_string()
             }
         ),
-        TrayDisplayMode::Percentage | TrayDisplayMode::LogoPercentage => format!(
-            "pct:{}:{}",
-            mode_tag(mode),
+        TrayDisplayMode::Percentage => format!(
+            "pct:{}",
             if unavailable {
                 "unavailable".to_string()
             } else {
                 stats.used_percent_rounded().to_string()
             }
         ),
-        TrayDisplayMode::MemoryUsage | TrayDisplayMode::LogoMemoryUsage => format!(
-            "usage:{}:{}",
-            mode_tag(mode),
+        TrayDisplayMode::MemoryUsage => format!(
+            "usage:{}",
             memory_usage_parts(stats)
                 .map(|(value, unit)| format!("{value} {unit}"))
                 .unwrap_or_else(|| "unavailable".to_string())
         ),
-    }
-}
-
-fn mode_tag(mode: TrayDisplayMode) -> &'static str {
-    match mode {
-        TrayDisplayMode::Logo => "logo",
-        TrayDisplayMode::MemoryUsage => "usage",
-        TrayDisplayMode::Percentage => "pct",
-        TrayDisplayMode::MemoryBar => "bar",
-        TrayDisplayMode::LogoMemoryUsage => "logo_usage",
-        TrayDisplayMode::LogoPercentage => "logo_pct",
-        TrayDisplayMode::Hidden => "hidden",
     }
 }
 
@@ -1124,83 +1213,36 @@ fn tray_draw_text_centered(out: &mut [u8], text: &str, center: i32, y: i32, scal
     tray_draw_text(out, text, x, y, scale, gap);
 }
 
-fn tray_draw_logo_left(out: &mut [u8], size: u32) {
-    let logo = tray_logo_rgba();
-    if logo.len() != TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4 {
-        return;
-    }
-    let Some(canvas) =
-        image::RgbaImage::from_raw(TRAY_ICON_SIZE as u32, TRAY_ICON_SIZE as u32, out.to_vec())
-    else {
-        return;
-    };
-    let Some(logo) =
-        image::RgbaImage::from_raw(TRAY_ICON_SIZE as u32, TRAY_ICON_SIZE as u32, logo.to_vec())
-    else {
-        return;
-    };
-    let mut canvas = canvas;
-    let resized = image::imageops::resize(&logo, size, size, image::imageops::FilterType::Triangle);
-    let y = (TRAY_ICON_SIZE as i64 - size as i64) / 2;
-    image::imageops::overlay(&mut canvas, &resized, 1, y);
-    out.copy_from_slice(canvas.as_raw());
-}
-
 /// Numeric and logo-combined display modes. Each mode draws a dark rounded
 /// badge with crisp white bitmap text so the value stays readable when Windows
 /// scales the icon down to the current notification-area size.
 fn tray_text_icon(stats: &MemoryStats, mode: TrayDisplayMode) -> Vec<u8> {
     let mut out = vec![0u8; TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4];
     tray_badge(&mut out, 0.4);
-    let with_logo = matches!(
-        mode,
-        TrayDisplayMode::LogoMemoryUsage | TrayDisplayMode::LogoPercentage
-    );
-    let (text_left, text_right) = if with_logo {
-        // The logo takes the left 11 pixels; the value uses the remaining
-        // right-hand area.
-        tray_draw_logo_left(&mut out, 11);
-        (12, TRAY_ICON_SIZE as i32)
-    } else {
-        (0, TRAY_ICON_SIZE as i32)
-    };
+    let text_left = 0;
+    let text_right = TRAY_ICON_SIZE as i32;
     let center = (text_left + text_right) / 2;
     let unavailable = stats.total_bytes == 0;
     match mode {
-        TrayDisplayMode::Percentage | TrayDisplayMode::LogoPercentage => {
+        TrayDisplayMode::Percentage => {
             let text = if unavailable {
                 "N/A".to_string()
             } else {
                 format!("{}%", stats.used_percent_rounded())
             };
-            if with_logo {
-                tray_draw_text_centered(&mut out, &text, center, 12, 1, 0);
-            } else {
-                tray_draw_text_centered(&mut out, &text, center, 9, 2, 0);
-            }
+            tray_draw_text_centered(&mut out, &text, center, 9, 2, 0);
         }
-        TrayDisplayMode::MemoryUsage | TrayDisplayMode::LogoMemoryUsage => {
-            match memory_usage_parts(stats) {
-                Some((value, unit)) if !unavailable => {
-                    if with_logo {
-                        tray_draw_text_centered(&mut out, &value, center, 8, 1, 0);
-                        tray_draw_text_centered(&mut out, unit, center, 17, 1, 0);
-                    } else {
-                        let block_h = 14 + 2 + 7;
-                        let top = (TRAY_ICON_SIZE as i32 - block_h) / 2;
-                        tray_draw_text_centered(&mut out, &value, center, top, 2, 0);
-                        tray_draw_text_centered(&mut out, unit, center, top + 16, 1, 0);
-                    }
-                }
-                _ => {
-                    if with_logo {
-                        tray_draw_text_centered(&mut out, "N/A", center, 12, 1, 0);
-                    } else {
-                        tray_draw_text_centered(&mut out, "N/A", center, 9, 2, 0);
-                    }
-                }
+        TrayDisplayMode::MemoryUsage => match memory_usage_parts(stats) {
+            Some((value, unit)) if !unavailable => {
+                let block_h = 14 + 2 + 7;
+                let top = (TRAY_ICON_SIZE as i32 - block_h) / 2;
+                tray_draw_text_centered(&mut out, &value, center, top, 2, 0);
+                tray_draw_text_centered(&mut out, unit, center, top + 16, 1, 0);
             }
-        }
+            _ => {
+                tray_draw_text_centered(&mut out, "N/A", center, 9, 2, 0);
+            }
+        },
         _ => {}
     }
     out
@@ -1434,7 +1476,23 @@ pub fn show_optimizer_window(always_on_top: bool) -> bool {
     #[cfg(windows)]
     {
         let hwnd = find_window(None, Some("Deryxen Optimizer"), Some(std::process::id()));
-        restore_window(hwnd, always_on_top)
+        if hwnd.is_null() {
+            log::warn!("show_optimizer_window: optimizer window not found yet");
+            return false;
+        }
+        let ok = restore_window(hwnd, always_on_top);
+        if !ok {
+            log::warn!(
+                "show_optimizer_window: restore_window failed for hwnd {:?}",
+                hwnd
+            );
+        } else {
+            log::info!(
+                "show_optimizer_window: optimizer window shown (hwnd {:?})",
+                hwnd
+            );
+        }
+        ok
     }
     #[cfg(not(windows))]
     {
@@ -2071,8 +2129,6 @@ mod tests {
             (TrayDisplayMode::MemoryUsage, 69.0),
             (TrayDisplayMode::Percentage, 69.0),
             (TrayDisplayMode::MemoryBar, 69.0),
-            (TrayDisplayMode::LogoMemoryUsage, 69.0),
-            (TrayDisplayMode::LogoPercentage, 69.0),
             (TrayDisplayMode::Hidden, 69.0),
             (TrayDisplayMode::MemoryBar, 91.0),
             (TrayDisplayMode::Percentage, 7.0),
@@ -2128,11 +2184,7 @@ mod tests {
         empty.used_percent = 0.0;
         empty.used_bytes = 0;
         empty.available_bytes = empty.total_bytes;
-        for mode in [
-            TrayDisplayMode::MemoryBar,
-            TrayDisplayMode::Percentage,
-            TrayDisplayMode::LogoPercentage,
-        ] {
+        for mode in [TrayDisplayMode::MemoryBar, TrayDisplayMode::Percentage] {
             let (_, _, full_rgba) = tray_icon_rgba(&full, mode);
             let (_, _, empty_rgba) = tray_icon_rgba(&empty, mode);
             assert_ne!(full_rgba, empty_rgba, "mode {mode:?} must show usage");
@@ -2141,10 +2193,8 @@ mod tests {
         let mut more = stats;
         more.used_bytes = 7 * 1024 * 1024 * 1024;
         more.available_bytes = more.total_bytes - more.used_bytes;
-        for mode in [
-            TrayDisplayMode::MemoryUsage,
-            TrayDisplayMode::LogoMemoryUsage,
-        ] {
+        {
+            let mode = TrayDisplayMode::MemoryUsage;
             let (_, _, a) = tray_icon_rgba(&stats, mode);
             let (_, _, b) = tray_icon_rgba(&more, mode);
             assert_ne!(a, b, "mode {mode:?} must follow used memory");

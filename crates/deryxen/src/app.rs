@@ -48,6 +48,7 @@ pub enum Screen {
     Memory,
     Battery,
     DriveCleaner,
+    DiskLookup,
     Wellbeing,
     Settings,
 }
@@ -59,6 +60,7 @@ impl Screen {
             Screen::Memory => "Memory Cleaner",
             Screen::Battery => "Battery Monitor",
             Screen::DriveCleaner => "Drive Cleaner",
+            Screen::DiskLookup => "Disk Lookup",
             Screen::Wellbeing => "Digital Wellbeing",
             Screen::Settings => "Settings",
         }
@@ -70,6 +72,7 @@ impl Screen {
             Screen::Memory => "Memory Cleaner",
             Screen::Battery => "Battery Monitor",
             Screen::DriveCleaner => "Drive Cleaner",
+            Screen::DiskLookup => "Disk Lookup",
             Screen::Wellbeing => "Digital Wellbeing",
             Screen::Settings => "Settings",
         }
@@ -81,6 +84,7 @@ impl Screen {
             Screen::Memory => Icon::Memory,
             Screen::Battery => Icon::Battery,
             Screen::DriveCleaner => Icon::Folder,
+            Screen::DiskLookup => Icon::Folder,
             Screen::Wellbeing => Icon::Wellbeing,
             Screen::Settings => Icon::Settings,
         }
@@ -92,6 +96,7 @@ impl Screen {
             Screen::Memory => "Release cached and unused pages with native Windows APIs.",
             Screen::Battery => "Live battery status, health details and recorded history.",
             Screen::DriveCleaner => "Scan and clean disk space safely.",
+            Screen::DiskLookup => "Analyze and clean disk space.",
             Screen::Wellbeing => "Screen time, app usage and daily habits on this PC.",
             Screen::Settings => "Appearance, startup, memory watcher, battery, data and updates.",
         }
@@ -267,6 +272,8 @@ pub struct DeryxenApp {
     pub(crate) quit_requested: bool,
     // Drive Cleaner state
     pub(crate) drive_scan: Option<ScanResult>,
+    // Disk Lookup state
+    pub(crate) disk_lookup: crate::screens::disk_lookup::DiskLookupState,
     pub(crate) drive_scanning: bool,
     pub(crate) drive_scan_rx: Option<Receiver<ScanResult>>,
     pub(crate) drive_scan_cancel: Option<Arc<AtomicBool>>,
@@ -445,6 +452,7 @@ impl DeryxenApp {
             icons: HashMap::new(),
             tray_preview_key: None,
             drive_scan: None,
+            disk_lookup: crate::screens::disk_lookup::DiskLookupState::default(),
             drive_scanning: false,
             drive_scan_rx: None,
             drive_scan_cancel: None,
@@ -577,11 +585,16 @@ impl DeryxenApp {
         if let Ok(mut status) = self.tray_status.lock() {
             status.watcher_active = active;
             status.optimizer_always_on_top = self.settings.memory_watcher.always_on_top;
+            status.tray_single_click = self.settings.memory_watcher.tray_single_click;
+            status.tray_double_click = self.settings.memory_watcher.tray_double_click;
+            status.tray_right_click = self.settings.memory_watcher.tray_right_click;
         }
         self.watcher.update(WatcherConfig::from_settings(
             &self.settings.memory_watcher,
             self.watcher_session_active,
         ));
+        #[cfg(windows)]
+        platform::sync_tray_menu_visibility(&self.tray_control);
     }
 
     /// Open the compact Optimizer window and start monitoring if needed.
@@ -612,7 +625,12 @@ impl DeryxenApp {
             status.update_busy = self.update_busy();
             status.watcher_active = active;
             status.optimizer_always_on_top = self.settings.memory_watcher.always_on_top;
+            status.tray_single_click = self.settings.memory_watcher.tray_single_click;
+            status.tray_double_click = self.settings.memory_watcher.tray_double_click;
+            status.tray_right_click = self.settings.memory_watcher.tray_right_click;
         }
+        #[cfg(windows)]
+        platform::sync_tray_menu_visibility(&self.tray_control);
     }
 
     pub(crate) fn refresh_history(&mut self) {
@@ -1219,6 +1237,7 @@ impl DeryxenApp {
                             Screen::Memory => self.memory_screen_ui(ui),
                             Screen::Battery => self.battery_screen_ui(ui),
                             Screen::DriveCleaner => self.drive_cleaner_screen_ui(ui),
+                            Screen::DiskLookup => self.disk_lookup_screen_ui(ui),
                             Screen::Wellbeing => self.wellbeing_screen_ui(ui),
                             Screen::Settings => self.settings_screen_ui(ui),
                         }
@@ -1264,6 +1283,7 @@ impl DeryxenApp {
                     Screen::Memory,
                     Screen::Battery,
                     Screen::DriveCleaner,
+                    Screen::DiskLookup,
                     Screen::Wellbeing,
                 ],
             ),

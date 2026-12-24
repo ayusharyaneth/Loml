@@ -293,33 +293,30 @@ impl Default for WellbeingSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TrayDisplayMode {
-    /// Deryxen application logo with the live memory tooltip.
+    /// Deryxen application logo with the live memory tooltip. Also accepts
+    /// the removed "logo + memory usage" value from older settings files.
+    #[serde(alias = "logo_memory_usage")]
     Logo,
     /// Current used physical memory as a compact number, for example `5.5 GB`.
     MemoryUsage,
-    /// Current memory utilization percentage, for example `69%`.
-    #[serde(alias = "ring")]
+    /// Current memory utilization percentage, for example `69%`. Also accepts
+    /// the removed "logo + percentage" value from older settings files.
+    #[serde(alias = "ring", alias = "logo_percentage")]
     Percentage,
     /// Compact visual memory utilization bar.
     #[default]
     #[serde(alias = "gauge", alias = "simple_memory_bar")]
     MemoryBar,
-    /// Deryxen logo alongside the live used memory value.
-    LogoMemoryUsage,
-    /// Deryxen logo alongside the memory utilization percentage.
-    LogoPercentage,
     /// Default Deryxen icon; monitoring continues without a memory indicator.
     Hidden,
 }
 
 impl TrayDisplayMode {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 5] = [
         Self::Logo,
         Self::MemoryUsage,
         Self::Percentage,
         Self::MemoryBar,
-        Self::LogoMemoryUsage,
-        Self::LogoPercentage,
         Self::Hidden,
     ];
 
@@ -329,8 +326,6 @@ impl TrayDisplayMode {
             Self::MemoryUsage => "Live Memory Usage",
             Self::Percentage => "Percentage",
             Self::MemoryBar => "Simple Memory Bar",
-            Self::LogoMemoryUsage => "Logo + Memory Usage",
-            Self::LogoPercentage => "Logo + Percentage",
             Self::Hidden => "Hidden",
         }
     }
@@ -341,8 +336,6 @@ impl TrayDisplayMode {
             Self::MemoryUsage => "Shows current used physical memory as a number, for example 5.5 GB.",
             Self::Percentage => "Shows current memory utilization as a percentage, for example 69%.",
             Self::MemoryBar => "Shows a compact visual bar with used memory in orange or red and available memory in green.",
-            Self::LogoMemoryUsage => "Shows the Deryxen logo with the live used memory value, for example 5.5 GB.",
-            Self::LogoPercentage => "Shows the Deryxen logo with the live memory percentage, for example 69%.",
             Self::Hidden => "Shows the normal Deryxen icon without a memory indicator. Monitoring and Deryxen Optimizer continue to work.",
         }
     }
@@ -366,6 +359,52 @@ pub struct MemoryWatcherSettings {
     pub display_mode: TrayDisplayMode,
     /// Keep the compact Deryxen Optimizer window on top of other windows.
     pub always_on_top: bool,
+    /// Action for a single left click on the tray icon.
+    pub tray_single_click: TrayClickAction,
+    /// Action for a double left click on the tray icon.
+    pub tray_double_click: TrayClickAction,
+    /// Action for a right click on the tray icon.
+    pub tray_right_click: TrayClickAction,
+}
+
+/// Action performed when the user clicks the notification-area icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayClickAction {
+    /// Open or restore the compact Deryxen Optimizer window.
+    #[default]
+    OpenOptimizer,
+    /// Show or restore the main Deryxen window.
+    OpenMainWindow,
+    /// Show the notification-area context menu (right click only).
+    ShowContextMenu,
+    /// Do nothing.
+    DoNothing,
+}
+
+impl TrayClickAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenOptimizer => "Open Deryxen Optimizer",
+            Self::OpenMainWindow => "Open Main Deryxen Window",
+            Self::ShowContextMenu => "Show Context Menu",
+            Self::DoNothing => "Do Nothing",
+        }
+    }
+
+    /// Options valid for a single left click.
+    pub const SINGLE_OPTIONS: [Self; 3] =
+        [Self::OpenOptimizer, Self::OpenMainWindow, Self::DoNothing];
+    /// Options valid for a double left click.
+    pub const DOUBLE_OPTIONS: [Self; 3] =
+        [Self::OpenOptimizer, Self::OpenMainWindow, Self::DoNothing];
+    /// Options valid for a right click.
+    pub const RIGHT_OPTIONS: [Self; 4] = [
+        Self::OpenOptimizer,
+        Self::OpenMainWindow,
+        Self::ShowContextMenu,
+        Self::DoNothing,
+    ];
 }
 
 impl Default for MemoryWatcherSettings {
@@ -376,6 +415,9 @@ impl Default for MemoryWatcherSettings {
             refresh_seconds: 2,
             display_mode: TrayDisplayMode::MemoryBar,
             always_on_top: false,
+            tray_single_click: TrayClickAction::OpenOptimizer,
+            tray_double_click: TrayClickAction::DoNothing,
+            tray_right_click: TrayClickAction::ShowContextMenu,
         }
     }
 }
@@ -981,6 +1023,18 @@ mod tests {
         assert_eq!(s.memory_watcher.refresh_seconds, 2);
         assert_eq!(s.memory_watcher.display_mode, TrayDisplayMode::MemoryBar);
         assert!(!s.memory_watcher.always_on_top);
+        assert_eq!(
+            s.memory_watcher.tray_single_click,
+            TrayClickAction::OpenOptimizer
+        );
+        assert_eq!(
+            s.memory_watcher.tray_double_click,
+            TrayClickAction::DoNothing
+        );
+        assert_eq!(
+            s.memory_watcher.tray_right_click,
+            TrayClickAction::ShowContextMenu
+        );
 
         let dir = std::env::temp_dir().join(format!("deryxen-test-watcher-{}", std::process::id()));
         let file = dir.join("settings.json");
@@ -997,7 +1051,10 @@ mod tests {
         s.memory_watcher.enabled = false;
         s.memory_watcher.auto_start = false;
         s.memory_watcher.refresh_seconds = 0;
-        s.memory_watcher.display_mode = TrayDisplayMode::LogoPercentage;
+        s.memory_watcher.display_mode = TrayDisplayMode::Percentage;
+        s.memory_watcher.tray_single_click = TrayClickAction::OpenMainWindow;
+        s.memory_watcher.tray_double_click = TrayClickAction::OpenOptimizer;
+        s.memory_watcher.tray_right_click = TrayClickAction::DoNothing;
         s.memory_watcher.always_on_top = true;
         s.save(&file).unwrap();
         let (loaded, warning) = Settings::load(&file);
@@ -1007,7 +1064,19 @@ mod tests {
         assert_eq!(loaded.memory_watcher.refresh_seconds, 1);
         assert_eq!(
             loaded.memory_watcher.display_mode,
-            TrayDisplayMode::LogoPercentage
+            TrayDisplayMode::Percentage
+        );
+        assert_eq!(
+            loaded.memory_watcher.tray_single_click,
+            TrayClickAction::OpenMainWindow
+        );
+        assert_eq!(
+            loaded.memory_watcher.tray_double_click,
+            TrayClickAction::OpenOptimizer
+        );
+        assert_eq!(
+            loaded.memory_watcher.tray_right_click,
+            TrayClickAction::DoNothing
         );
         assert!(loaded.memory_watcher.always_on_top);
         std::fs::remove_dir_all(&dir).unwrap();
