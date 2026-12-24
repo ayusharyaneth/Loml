@@ -657,6 +657,11 @@ fn open_optimizer_from_tray(control: &TrayControl, ctx: &egui::Context) {
 
 #[cfg(windows)]
 fn execute_tray_click_action(control: &TrayControl, ctx: &egui::Context, action: TrayClickAction) {
+    // The configured actions belong to the Live Memory Watcher icon. Never run
+    // them for the normal Deryxen tray icon.
+    if !live_memory_icon_active() {
+        return;
+    }
     match action {
         TrayClickAction::OpenOptimizer => open_optimizer_from_tray(control, ctx),
         TrayClickAction::OpenMainWindow => {
@@ -694,11 +699,17 @@ fn schedule_single_left_click(control: Arc<TrayControl>, ctx: egui::Context) {
 }
 
 #[cfg(windows)]
-fn live_memory_icon_active() -> bool {
+pub fn live_memory_icon_active() -> bool {
     TRAY_MEMORY_ICON
         .lock()
         .map(|guard| guard.is_some())
         .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn live_memory_icon_active() -> bool {
+    false
 }
 
 #[cfg(windows)]
