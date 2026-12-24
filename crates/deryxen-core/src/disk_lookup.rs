@@ -923,7 +923,7 @@ mod tests {
         fs::write(nm.join("pkg.js"), b"x").unwrap();
         fs::write(root.join("scratch.tmp"), b"tmp").unwrap();
         fs::write(root.join("old.log"), b"log").unwrap();
-        if let Ok(f) = fs::File::open(root.join("old.log")) {
+        if let Ok(f) = fs::OpenOptions::new().write(true).open(root.join("old.log")) {
             let old = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 24 * 3600);
             let _ = f.set_modified(old);
         }
