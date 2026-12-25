@@ -7,8 +7,8 @@ installer per architecture from the same script.
 
 | Architecture | Build command | Output |
 | --- | --- | --- |
-| x64 | `ISCC.exe /DMyArch=x64 Deryxen.iss` | `dist\Deryxen-v2.12.2-x64.exe` |
-| ARM64 | `ISCC.exe /DMyArch=arm64 Deryxen.iss` | `dist\Deryxen-v2.12.2-ARM64.exe` |
+| x64 | `ISCC.exe /DMyArch=x64 Deryxen.iss` | `dist\Deryxen-v2.13.0-x64.exe` |
+| ARM64 | `ISCC.exe /DMyArch=arm64 Deryxen.iss` | `dist\Deryxen-v2.13.0-ARM64.exe` |
 
 The script expects `target\x86_64-pc-windows-msvc\release\Deryxen.exe` and
 `target\aarch64-pc-windows-msvc\release\Deryxen.exe`. Build them with:

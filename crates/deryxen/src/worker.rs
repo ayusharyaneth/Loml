@@ -182,6 +182,9 @@ impl Worker {
                 if let Ok(mut status) = self.status.lock() {
                     status.memory = memory;
                 }
+                // Keep the single Live Memory Watcher tray icon current even
+                // while the main window is minimized or hidden.
+                crate::watcher::update_memory(&memory);
                 self.send(AppEvent::Memory(memory));
                 next_memory = Instant::now() + Duration::from_secs(2);
             }
