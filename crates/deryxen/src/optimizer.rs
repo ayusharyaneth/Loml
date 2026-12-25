@@ -1,13 +1,12 @@
 //! Compact Deryxen Optimizer window. It shows live physical memory and runs
 //! Deryxen's existing Memory Cleaner engine with one click. The window is a
-//! deferred egui viewport, so it stays functional while the main window is
-//! hidden and never creates a second window or tray icon.
+//! deferred egui viewport, so it never creates a second main window.
 
-use crate::platform::{self, TrayCleanResult, TrayStatus};
+use crate::platform::{self, CleanOutcome, SharedStatus};
 use crate::theme::{font_bold, font_medium, font_mono_medium, font_regular, font_semibold};
 use crate::worker::WorkerCmd;
 use deryxen_core::format;
-use deryxen_core::memory::{memory_stats, MemoryStats};
+use deryxen_core::memory::MemoryStats;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Frame, Margin, Pos2, Rect, Sense, Stroke,
     StrokeKind, Ui, Vec2,
@@ -16,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const WINDOW_TITLE: &str = "Deryxen Optimizer";
 const WINDOW_W: f32 = 420.0;
@@ -65,13 +64,12 @@ struct OptimizerUiState {
     notice: Option<OptimizerNotice>,
     icon: Option<egui::TextureHandle>,
     applied_on_top: Option<bool>,
-    last_direct_read: Option<Instant>,
 }
 
-/// Shared state between the main app, the tray callback and the Optimizer
-/// viewport callback.
+/// Shared state between the main app, the worker and the Optimizer viewport
+/// callback.
 pub struct OptimizerShared {
-    pub status: Arc<Mutex<TrayStatus>>,
+    pub status: Arc<Mutex<SharedStatus>>,
     pub clean_tx: Sender<WorkerCmd>,
     #[allow(dead_code)]
     pub worker: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -81,7 +79,7 @@ pub struct OptimizerShared {
 
 impl OptimizerShared {
     pub fn new(
-        status: Arc<Mutex<TrayStatus>>,
+        status: Arc<Mutex<SharedStatus>>,
         clean_tx: Sender<WorkerCmd>,
         worker: Arc<Mutex<Option<JoinHandle<()>>>>,
         initially_open: bool,
@@ -101,7 +99,6 @@ impl OptimizerShared {
                 notice: None,
                 icon: None,
                 applied_on_top: None,
-                last_direct_read: None,
             }),
         }
     }
@@ -117,8 +114,7 @@ impl OptimizerShared {
         }
     }
 
-    /// Open (or bring to the front) the Optimizer from the tray or any thread.
-    /// The native show wakes the hidden window without showing the main one.
+    /// Open (or bring to the front) the Optimizer from the main app.
     pub fn request_open(&self, ctx: &egui::Context) {
         self.open.store(true, Ordering::SeqCst);
         let topmost = self
@@ -178,7 +174,7 @@ pub fn render(ctx: &egui::Context, shared: &OptimizerShared) {
         return;
     };
 
-    // Closing the compact window hides it to the tray. Alt+F4 takes the same path.
+    // Closing the compact window hides it. Alt+F4 takes the same path.
     if ctx.input(|i| i.viewport().close_requested()) {
         shared.close();
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -186,28 +182,10 @@ pub fn render(ctx: &egui::Context, shared: &OptimizerShared) {
         return;
     }
 
-    let mut snapshot = match shared.status.lock() {
+    let snapshot = match shared.status.lock() {
         Ok(status) => status.clone(),
-        Err(_) => TrayStatus::default(),
+        Err(_) => SharedStatus::default(),
     };
-
-    // When the tray watcher is disabled, this window still reads real memory
-    // itself once a second so the values stay live and honest.
-    if !snapshot.watcher_active {
-        let due = ui_state
-            .last_direct_read
-            .is_none_or(|last| last.elapsed() >= Duration::from_secs(1));
-        if due {
-            ui_state.last_direct_read = Some(Instant::now());
-            let stats = memory_stats();
-            if stats.total_bytes > 0 {
-                snapshot.memory = stats;
-                if let Ok(mut status) = shared.status.lock() {
-                    status.memory = stats;
-                }
-            }
-        }
-    }
 
     // Track the Always-on-top setting live.
     if ui_state.applied_on_top != Some(snapshot.optimizer_always_on_top) {
@@ -319,7 +297,7 @@ fn begin_optimize(shared: &OptimizerShared) -> Result<(), OptimizerNotice> {
                 NoticeTone::Danger,
             ));
         };
-        match platform::begin_tray_clean(&mut status) {
+        match platform::begin_clean(&mut status) {
             Ok(values) => values,
             Err("needs administrator") => {
                 return Err(notice(
@@ -363,7 +341,7 @@ fn notice(text: impl Into<String>, tone: NoticeTone) -> OptimizerNotice {
     }
 }
 
-fn result_notice(result: &TrayCleanResult) -> OptimizerNotice {
+fn result_notice(result: &CleanOutcome) -> OptimizerNotice {
     if result.ok {
         if result.freed_bytes > 0 {
             notice(
@@ -710,8 +688,9 @@ fn draw_compact_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deryxen_core::memory::memory_stats;
 
-    fn report(ok: bool, freed: u64) -> TrayCleanResult {
+    fn report(ok: bool, freed: u64) -> CleanOutcome {
         let before = MemoryStats {
             total_bytes: 8 * 1024 * 1024 * 1024,
             available_bytes: 2 * 1024 * 1024 * 1024,
@@ -726,7 +705,7 @@ mod tests {
             used_percent: 0.0,
             ..Default::default()
         };
-        TrayCleanResult {
+        CleanOutcome {
             requested_at: 1,
             ok,
             freed_bytes: freed,
@@ -761,8 +740,8 @@ mod tests {
     }
 
     #[test]
-    fn watcher_open_reuses_one_optimizer_and_close_hides_it() {
-        let status = Arc::new(Mutex::new(crate::platform::TrayStatus {
+    fn open_reuses_one_optimizer_and_close_hides_it() {
+        let status = Arc::new(Mutex::new(crate::platform::SharedStatus {
             optimizer_always_on_top: true,
             ..Default::default()
         }));
@@ -770,7 +749,7 @@ mod tests {
         let shared = OptimizerShared::new(status.clone(), tx, Arc::new(Mutex::new(None)), false);
         let ctx = egui::Context::default();
         assert!(!shared.is_open());
-        // Repeated watcher clicks only set the same shared open state; they do
+        // Repeated open requests only set the same shared open state; they do
         // not create another window.
         shared.request_open(&ctx);
         shared.request_open(&ctx);
@@ -787,7 +766,7 @@ mod tests {
     #[ignore]
     #[allow(clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
     fn snapshot_optimizer_ui() {
-        use crate::platform::TrayStatus;
+        use crate::platform::SharedStatus;
         use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive};
         use eframe::egui::{ColorImage, TextureId};
         use std::collections::HashMap;
@@ -798,9 +777,8 @@ mod tests {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         let stats = memory_stats();
-        let status = Arc::new(Mutex::new(TrayStatus {
+        let status = Arc::new(Mutex::new(SharedStatus {
             memory: stats,
-            watcher_active: true,
             elevated: true,
             ..Default::default()
         }));
@@ -813,7 +791,6 @@ mod tests {
                 "cleaning" => s.cleaning = true,
                 "unavailable" => {
                     s.memory = MemoryStats::default();
-                    s.watcher_active = true;
                 }
                 "high" => {
                     let total = 8 * 1024 * 1024 * 1024u64;
