@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.9.5"
+  APP_VERSION: "2.10.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.9.5-x64.exe
+            installer: Deryxen-v2.10.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.9.5-ARM64.exe
+            installer: Deryxen-v2.10.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,11 +170,10 @@ jobs:
 
             ### Highlights
 
-            - **Single tray icon:** Deryxen now uses one tray icon, the Live Memory Watcher. Tray click actions, the context menu, opening and restoring the Optimizer, opening the main window, and Exit all route through it. Closing or hiding the Optimizer no longer exits Deryxen.
-            - **Duplicate detection improvements:** empty and tiny files (under 1 KB) are skipped, size buckets with too many files are ignored, and duplicate groups are capped in size and count to avoid noisy results on large drives.
+            - **Faster Close:** closing the main window no longer waits for background worker threads. Shutdown runs without blocking the UI.
+            - **Disk Lookup Search:** added a Search tab to Disk Lookup. Search files and folders recursively, see progressive results, cancel a search, and copy a path or open a location.
+            - **Single configurable tray icon:** choose the Deryxen Logo or Live Memory Watcher appearance for the one tray icon. Tray actions, the Optimizer window, and Exit continue to work.
             - **Disk Lookup and Cleanup:** scan drives and folders, browse a treemap and file list, review file-type usage, get cleanup suggestions, find duplicate files, and move selected items to the Recycle Bin.
-            - **Tray display modes:** choose Deryxen Logo, Live Memory Usage, Percentage, Simple Memory Bar, or Hidden. Hidden mode keeps monitoring and turns off the visual indicator.
-            - **Independent tray click actions:** configure single left click, double left click, and right click separately in Settings.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

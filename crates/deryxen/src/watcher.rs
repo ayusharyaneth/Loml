@@ -103,13 +103,15 @@ impl MemoryWatcher {
         self.shared.wake.notify_all();
         let handle = self.handle.lock().ok().and_then(|mut slot| slot.take());
         if let Some(handle) = handle {
-            let start = Instant::now();
-            while !handle.is_finished() && start.elapsed() < Duration::from_millis(1200) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if handle.is_finished() {
-                let _ = handle.join();
-            }
+            std::thread::spawn(move || {
+                let start = Instant::now();
+                while !handle.is_finished() && start.elapsed() < Duration::from_millis(1200) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if handle.is_finished() {
+                    let _ = handle.join();
+                }
+            });
         }
     }
 }

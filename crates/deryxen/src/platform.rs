@@ -559,14 +559,18 @@ pub fn shutdown_worker(control: &TrayControl) {
     RESTORE_LISTENER_STOP.store(true, Ordering::Relaxed);
     let handle = control.worker.lock().ok().and_then(|mut slot| slot.take());
     let _ = control.clean_tx.send(WorkerCmd::Shutdown);
+    // Do not block the UI thread while the worker finishes. Join on a
+    // background thread with a bounded wait.
     if let Some(handle) = handle {
-        let start = Instant::now();
-        while !handle.is_finished() && start.elapsed() < Duration::from_millis(1200) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if handle.is_finished() {
-            let _ = handle.join();
-        }
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            while !handle.is_finished() && start.elapsed() < Duration::from_millis(1200) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        });
     }
 }
 

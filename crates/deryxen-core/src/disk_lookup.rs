@@ -932,6 +932,90 @@ pub fn format_bytes(n: u64) -> String {
     format::bytes(n)
 }
 
+pub fn search_files(
+    root: &str,
+    query: &str,
+    cancel: &AtomicBool,
+    tx: std::sync::mpsc::Sender<Vec<FileEntry>>,
+) {
+    let scan_root = normalize_scan_root(root);
+    let root = scan_root.as_str();
+    let q = query.to_lowercase();
+    let ext_mode = q.starts_with('.');
+    let mut batch = Vec::new();
+    let walker = WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let path_str = e.path().to_string_lossy().to_string();
+            if is_protected_path(&path_str) {
+                return e.depth() == 0;
+            }
+            true
+        });
+    for raw in walker {
+        if cancel.load(Ordering::Relaxed) {
+            if !batch.is_empty() {
+                let _ = tx.send(std::mem::take(&mut batch));
+            }
+            return;
+        }
+        let entry = match raw {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        let path_str = path.to_string_lossy().to_string();
+        if is_protected_path(&path_str) && entry.depth() > 0 {
+            continue;
+        }
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let name_l = name.to_lowercase();
+        let matches = if ext_mode {
+            name_l.ends_with(&q)
+        } else {
+            name_l.contains(&q)
+        };
+        if !matches {
+            continue;
+        }
+        let size = meta.len();
+        let ext = name.rsplit('.').next().unwrap_or("").to_string();
+        let category = classify_extension(&name);
+        let allocated = allocated_size(size);
+        let modified = modified_ts(&meta);
+        batch.push(FileEntry {
+            path: path_str,
+            name,
+            size,
+            allocated,
+            modified,
+            is_dir: false,
+            extension: ext,
+            category,
+        });
+        if batch.len() >= 256 && tx.send(std::mem::take(&mut batch)).is_err() {
+            return;
+        }
+    }
+    if !batch.is_empty() {
+        let _ = tx.send(batch);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
