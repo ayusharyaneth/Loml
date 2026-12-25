@@ -18,7 +18,7 @@ use deryxen_core::history::{AppUsageRow, CleanEventRow, HistoryStore};
 use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::process::ProcessInfo;
 use deryxen_core::settings::MemoryWatcherSettings;
-use deryxen_core::settings::{AppPaths, HotkeySpec, Settings};
+use deryxen_core::settings::{AppPaths, HotkeySpec, IntervalUnit, Settings};
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update::ReleaseInfo;
 use eframe::egui::{
@@ -108,6 +108,7 @@ pub enum SettingsSection {
     Startup,
     Hotkey,
     Optimizer,
+    AutoMemory,
     TrayMonitoring,
     Battery,
     Wellbeing,
@@ -122,6 +123,7 @@ impl SettingsSection {
             SettingsSection::Startup => Icon::Restart,
             SettingsSection::Hotkey => Icon::Settings,
             SettingsSection::Optimizer => Icon::Memory,
+            SettingsSection::AutoMemory => Icon::Memory,
             SettingsSection::TrayMonitoring => Icon::Dashboard,
             SettingsSection::Battery => Icon::Battery,
             SettingsSection::Wellbeing => Icon::Wellbeing,
@@ -129,11 +131,12 @@ impl SettingsSection {
             SettingsSection::About => Icon::Info,
         }
     }
-    pub const ALL: [(SettingsSection, &'static str); 9] = [
+    pub const ALL: [(SettingsSection, &'static str); 10] = [
         (SettingsSection::Appearance, "Appearance"),
         (SettingsSection::Startup, "Startup & window"),
         (SettingsSection::Hotkey, "Global hotkey"),
         (SettingsSection::Optimizer, "Deryxen Optimizer"),
+        (SettingsSection::AutoMemory, "Automatic Memory Optimization"),
         (SettingsSection::TrayMonitoring, "System Tray Monitoring"),
         (SettingsSection::Battery, "Battery & history"),
         (SettingsSection::Wellbeing, "Digital Wellbeing"),
@@ -157,6 +160,9 @@ impl SettingsSection {
                 "Start Optimize Memory from any app, even when Deryxen is hidden."
             }
             SettingsSection::Optimizer => "Compact Optimizer window and live memory monitoring.",
+            SettingsSection::AutoMemory => {
+                "Schedule memory optimization automatically at a recurring interval."
+            }
             SettingsSection::TrayMonitoring => {
                 "Choose which live monitoring indicators appear in the Windows system tray."
             }
@@ -257,6 +263,10 @@ pub struct DeryxenApp {
     pub(crate) hotkey_recording: bool,
     /// A recorded combination that waits for Apply.
     pub(crate) hotkey_pending: Option<HotkeySpec>,
+    /// Draft text in the custom automatic memory optimization interval field.
+    pub(crate) auto_interval_input: String,
+    /// Draft unit for the custom interval, applied only when the input is valid.
+    pub(crate) auto_unit: IntervalUnit,
     /// Live hint while a recorded press is not valid yet (for example, no modifier).
     pub(crate) hotkey_capture_hint: Option<String>,
     pub(crate) settings_jump: Option<SettingsSection>,
@@ -377,6 +387,8 @@ impl DeryxenApp {
 
         let today = Local::now().date_naive();
         let week_start = monday_of(today);
+        let auto_interval_input = settings.auto_memory.value.to_string();
+        let auto_unit = settings.auto_memory.unit;
         let mut app = Self {
             paths,
             settings,
@@ -410,6 +422,8 @@ impl DeryxenApp {
             hotkey_recording: false,
             hotkey_pending: None,
             hotkey_capture_hint: None,
+            auto_interval_input,
+            auto_unit,
             settings_jump: None,
             settings_section: SettingsSection::Appearance,
             settings_section_started: Instant::now(),

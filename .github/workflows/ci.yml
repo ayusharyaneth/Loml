@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.15.0"
+  APP_VERSION: "2.16.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.15.0-x64.exe
+            installer: Deryxen-v2.16.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.15.0-ARM64.exe
+            installer: Deryxen-v2.16.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,13 +170,12 @@ jobs:
 
             ### Highlights
 
-            - **Removed the redundant Live Processor Usage Watcher:** processor usage and CPU usage represented the same metric, so the separate processor watcher, its settings field and its per-processor sampling code were removed.
-            - **Two watchers remain:** the Live Memory Watcher shows overall physical RAM usage and the Live CPU Usage Watcher shows overall system CPU utilization. Both keep the existing dark rounded-square icon with bright green digits and update automatically.
-            - **Simplified System Tray Monitoring settings:** Settings > System Tray Monitoring now has exactly two independent toggles, one for the Live Memory Watcher and one for the Live CPU Usage Watcher. All four combinations work: memory only, CPU only, both or none.
-            - **Settings migrate safely:** existing Memory and CPU preferences are kept on upgrade. An old settings file that still contains the removed processor field loads without error, and users who had only the processor watcher enabled end up with no tray icons.
-            - **One tray icon per enabled watcher:** each enabled watcher owns one persistent icon and updates it in place, so memory only shows one icon, CPU only shows one icon, both show two icons and none shows zero icons. No separate Deryxen logo tray icon is added.
-            - **Close keeps Deryxen running:** closing the main window hides it and keeps enabled watchers active. Clicking a watcher opens the compact Deryxen Optimizer window. Use the Exit Deryxen action in the main window sidebar to stop monitoring, remove the tray icons and end the process.
-            - **Stability and cleanup:** removed the obsolete processor monitor code and the per-processor Windows counter dependency. CPU sampling runs only while the Live CPU Usage Watcher is enabled.
+            - **Separate click actions for each watcher:** left-click the Live Memory Watcher to open the compact Memory Cleaner (Deryxen Optimizer) only, without opening the main window. Left-click the Live CPU Usage Watcher to bring the main Deryxen window to the front. Existing windows are reused, never duplicated.
+            - **Compact live-value tooltips:** the Memory Watcher tooltip shows `Physical Memory : X%` and the CPU Watcher tooltip shows `CPU : X%`. Each tooltip uses the same value as its icon digits and updates whenever that value changes.
+            - **Automatic Memory Optimization:** new Settings section with an enable toggle, preset intervals (5 minutes, 30 minutes, 1 hour, 2 hours) and a custom interval with a numeric field and a Minutes or Hours dropdown. Invalid, empty, negative and out-of-range values are rejected with a clear message; allowed intervals run from 5 minutes to 24 hours.
+            - **Scheduling that follows the app:** changes apply immediately, save automatically, survive restarts and reschedule the next run without a restart. The scheduler runs inside the existing background worker, keeps working while the main window is minimized or closed, stops when Deryxen exits and skips overlapping runs.
+            - **Grey refreshing indicator:** the Live Memory Watcher digits turn grey whenever memory optimization is running, whether started manually, from the global hotkey or by the scheduler. The icon returns to bright green only after the operation completes and the memory reading is refreshed, including after errors.
+            - **Efficient updates:** each watcher still owns one persistent tray icon, icons and tooltips update only when their displayed value or state changes, CPU and memory monitoring continue during optimization, and close-to-hide and Exit Deryxen behavior stay the same.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

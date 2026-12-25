@@ -44,6 +44,83 @@ impl WatcherKind {
     }
 }
 
+/// Stable tray icon ids so a click can be routed to the watcher that owns it.
+pub fn tray_id(kind: WatcherKind) -> &'static str {
+    match kind {
+        WatcherKind::Memory => "deryxen-memory-watcher",
+        WatcherKind::Cpu => "deryxen-cpu-watcher",
+    }
+}
+
+/// Resolve a tray event id back to its watcher.
+pub fn kind_for_tray_id(id: &str) -> Option<WatcherKind> {
+    WatcherKind::ALL
+        .into_iter()
+        .find(|kind| tray_id(*kind) == id)
+}
+
+/// What a left click on one watcher icon does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatcherClickAction {
+    /// Live Memory Watcher: compact Memory Cleaner (Deryxen Optimizer) only.
+    OpenMemoryCleaner,
+    /// Live CPU Usage Watcher: the main Deryxen window.
+    OpenMainWindow,
+}
+
+/// Independent click behaviour for each watcher icon.
+pub fn click_action(kind: WatcherKind) -> WatcherClickAction {
+    match kind {
+        WatcherKind::Memory => WatcherClickAction::OpenMemoryCleaner,
+        WatcherKind::Cpu => WatcherClickAction::OpenMainWindow,
+    }
+}
+
+/// Centralized memory optimization lifecycle. The Live Memory Watcher shows
+/// grey digits while the state is not Idle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryOptimizationState {
+    Idle,
+    Optimizing,
+    Refreshing,
+}
+
+static MEMORY_OPTIMIZATION_STATE: Mutex<MemoryOptimizationState> =
+    Mutex::new(MemoryOptimizationState::Idle);
+
+pub fn memory_optimization_state() -> MemoryOptimizationState {
+    MEMORY_OPTIMIZATION_STATE
+        .lock()
+        .map(|state| *state)
+        .unwrap_or(MemoryOptimizationState::Idle)
+}
+
+fn set_memory_optimization_state(state: MemoryOptimizationState) {
+    if let Ok(mut current) = MEMORY_OPTIMIZATION_STATE.lock() {
+        *current = state;
+    }
+}
+
+/// Optimization started: show the grey refreshing state immediately.
+pub fn begin_memory_optimization() {
+    set_memory_optimization_state(MemoryOptimizationState::Optimizing);
+}
+
+/// Optimization finished and the memory measurement is being refreshed.
+pub fn mark_memory_refreshing() {
+    set_memory_optimization_state(MemoryOptimizationState::Refreshing);
+}
+
+/// Refreshed measurement stored: return the icon to its normal green state.
+pub fn finish_memory_optimization() {
+    set_memory_optimization_state(MemoryOptimizationState::Idle);
+}
+
+/// True while optimization or the following measurement refresh is active.
+pub fn memory_is_refreshing() -> bool {
+    memory_optimization_state() != MemoryOptimizationState::Idle
+}
+
 /// Independent on/off selection for the two tray watchers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TraySelection {
@@ -118,17 +195,21 @@ pub fn memory_icon_key(stats: &MemoryStats) -> String {
     key_for(memory_value(stats))
 }
 
+/// Compact hover tooltip for the Live Memory Watcher. It uses the same value
+/// as the icon digits.
 pub fn memory_tooltip(stats: &MemoryStats) -> String {
     match memory_value(stats) {
-        Some(percent) => format!("Deryxen Live Memory Watcher: {percent}% RAM used"),
-        None => "Deryxen Live Memory Watcher: memory usage unavailable".to_string(),
+        Some(percent) => format!("Physical Memory : {percent}%"),
+        None => "Physical Memory : N/A".to_string(),
     }
 }
 
+/// Compact hover tooltip for the Live CPU Usage Watcher. It uses the same
+/// value as the icon digits.
 pub fn cpu_tooltip(stats: &CpuStats) -> String {
     match stats.cpu_rounded() {
-        Some(percent) => format!("Deryxen Live CPU Usage Watcher: {percent}% CPU used"),
-        None => "Deryxen Live CPU Usage Watcher: CPU usage unavailable".to_string(),
+        Some(percent) => format!("CPU : {percent}%"),
+        None => "CPU : N/A".to_string(),
     }
 }
 
@@ -159,11 +240,21 @@ fn glyph(ch: char) -> Option<[&'static str; 7]> {
 /// two and three digit values use a scale that keeps every glyph inside the
 /// square.
 pub fn percent_icon_rgba(value: Option<u8>) -> (u32, u32, Vec<u8>) {
+    percent_icon_rgba_colored(value, [78, 232, 112])
+}
+
+/// Grey variant shown on the Live Memory Watcher while memory optimization is
+/// running. The square, size and digit layout stay the same as the normal icon.
+pub fn percent_icon_rgba_refreshing(value: Option<u8>) -> (u32, u32, Vec<u8>) {
+    percent_icon_rgba_colored(value, [156, 162, 172])
+}
+
+fn percent_icon_rgba_colored(value: Option<u8>, digits_color: [u8; 3]) -> (u32, u32, Vec<u8>) {
     const N: i32 = ICON_SIZE as i32;
     const SS: i32 = 4;
     const BG: [f32; 3] = [18.0, 20.0, 23.0];
     const EDGE: [f32; 3] = [44.0, 49.0, 55.0];
-    const GREEN: [u8; 3] = [78, 232, 112];
+    let ink = digits_color;
 
     let mut out = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
 
@@ -235,9 +326,9 @@ pub fn percent_icon_rgba(value: Option<u8>) -> (u32, u32, Vec<u8>) {
                         let py = y + ry as i32 * scale + sy;
                         if (0..N).contains(&px) && (0..N).contains(&py) {
                             let idx = ((py * N + px) * 4) as usize;
-                            out[idx] = GREEN[0];
-                            out[idx + 1] = GREEN[1];
-                            out[idx + 2] = GREEN[2];
+                            out[idx] = ink[0];
+                            out[idx + 1] = ink[1];
+                            out[idx + 2] = ink[2];
                             out[idx + 3] = 255;
                         }
                     }
@@ -358,10 +449,23 @@ fn install_event_handlers(
         if let TrayIconEvent::Click {
             button: MouseButton::Left,
             button_state: MouseButtonState::Up,
+            id,
             ..
         } = event
         {
-            open_optimizer_from_tray(&control_click, &ctx_click);
+            let Some(kind) = kind_for_tray_id(id.as_ref()) else {
+                return;
+            };
+            match click_action(kind) {
+                // Live Memory Watcher: compact Memory Cleaner only, never the main window.
+                WatcherClickAction::OpenMemoryCleaner => {
+                    open_optimizer_from_tray(&control_click, &ctx_click)
+                }
+                // Live CPU Usage Watcher: bring the existing main window forward.
+                WatcherClickAction::OpenMainWindow => {
+                    dispatch_ui_action(&ctx_click, TrayAction::Open)
+                }
+            }
         }
     }));
 }
@@ -446,6 +550,7 @@ fn create_icon(kind: WatcherKind, status: &Mutex<SharedStatus>) -> Option<TrayEn
     };
 
     let tray = match TrayIconBuilder::new()
+        .with_id(tray_id(kind))
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .with_tooltip(tooltip.clone())
@@ -539,7 +644,7 @@ impl TrayManager {
             use tray_icon::Icon;
 
             for entry in &mut self.icons {
-                let (value, tooltip) = match entry.kind {
+                let (value, tooltip, refreshing) = match entry.kind {
                     WatcherKind::Memory => {
                         let stats = LATEST_MEMORY
                             .lock()
@@ -547,7 +652,11 @@ impl TrayManager {
                             .and_then(|guard| *guard)
                             .or_else(|| self.status.lock().ok().map(|status| status.memory))
                             .unwrap_or_default();
-                        (memory_value(&stats), memory_tooltip(&stats))
+                        (
+                            memory_value(&stats),
+                            memory_tooltip(&stats),
+                            memory_is_refreshing(),
+                        )
                     }
                     WatcherKind::Cpu => {
                         let stats = LATEST_CPU
@@ -555,12 +664,20 @@ impl TrayManager {
                             .ok()
                             .and_then(|guard| guard.clone())
                             .unwrap_or_default();
-                        (stats.cpu_rounded(), cpu_tooltip(&stats))
+                        (stats.cpu_rounded(), cpu_tooltip(&stats), false)
                     }
                 };
-                let key = key_for(value);
+                let key = if refreshing {
+                    format!("{}-refreshing", key_for(value))
+                } else {
+                    key_for(value)
+                };
                 if key != entry.key {
-                    let (w, h, rgba) = percent_icon_rgba(value);
+                    let (w, h, rgba) = if refreshing {
+                        percent_icon_rgba_refreshing(value)
+                    } else {
+                        percent_icon_rgba(value)
+                    };
                     match Icon::from_rgba(rgba, w, h) {
                         Ok(icon) => match entry.tray.set_icon(Some(icon)) {
                             Ok(()) => entry.key = key,
@@ -699,7 +816,10 @@ mod tests {
         let (_, _, rgba) = memory_icon_rgba(&MemoryStats::default());
         assert!(!green_pixels(&rgba).is_empty(), "N/A must be visible");
         assert_eq!(memory_icon_key(&MemoryStats::default()), "unavailable");
-        assert!(memory_tooltip(&MemoryStats::default()).contains("unavailable"));
+        assert_eq!(
+            memory_tooltip(&MemoryStats::default()),
+            "Physical Memory : N/A"
+        );
         let (_, _, cpu_rgba) = cpu_icon_rgba(&CpuStats::default());
         assert!(
             !green_pixels(&cpu_rgba).is_empty(),
@@ -712,7 +832,7 @@ mod tests {
         assert_eq!(memory_icon_key(&stats(73.1)), "73");
         assert_eq!(memory_icon_key(&stats(73.4)), "73");
         assert_ne!(memory_icon_key(&stats(73.4)), memory_icon_key(&stats(74.0)));
-        assert!(memory_tooltip(&stats(73.0)).contains("73% RAM used"));
+        assert_eq!(memory_tooltip(&stats(73.0)), "Physical Memory : 73%");
     }
 
     #[test]
@@ -721,8 +841,115 @@ mod tests {
         assert_eq!(reading.cpu_rounded(), Some(24));
         assert_eq!(WatcherKind::Cpu.label(), "Live CPU Usage Watcher");
         assert_eq!(WatcherKind::Memory.label(), "Live Memory Watcher");
-        assert!(cpu_tooltip(&reading).contains("24% CPU used"));
-        assert!(cpu_tooltip(&CpuStats::default()).contains("unavailable"));
+        assert_eq!(cpu_tooltip(&reading), "CPU : 24%");
+        assert_eq!(cpu_tooltip(&CpuStats::default()), "CPU : N/A");
+    }
+
+    #[test]
+    fn tooltips_are_compact_and_match_the_icon_digits() {
+        for percent in [7.0_f32, 24.0, 73.0, 100.0] {
+            let mem = stats(percent);
+            let mem_tip = memory_tooltip(&mem);
+            assert_eq!(
+                mem_tip,
+                format!("Physical Memory : {}%", memory_value(&mem).unwrap())
+            );
+            assert!(!mem_tip.contains("Watcher") && !mem_tip.contains("RAM used"));
+            let cpu_reading = cpu(Some(percent));
+            let cpu_tip = cpu_tooltip(&cpu_reading);
+            assert_eq!(
+                cpu_tip,
+                format!("CPU : {}%", cpu_reading.cpu_rounded().unwrap())
+            );
+            assert!(!cpu_tip.contains("Watcher") && !cpu_tip.contains("CPU used"));
+        }
+        // A displayed change updates the tooltip through the same value function.
+        assert_ne!(memory_tooltip(&stats(73.0)), memory_tooltip(&stats(74.0)));
+        assert_ne!(cpu_tooltip(&cpu(Some(24.0))), cpu_tooltip(&cpu(Some(25.0))));
+    }
+
+    #[test]
+    fn each_watcher_has_its_own_click_action_and_tray_id() {
+        assert_eq!(
+            click_action(WatcherKind::Memory),
+            WatcherClickAction::OpenMemoryCleaner
+        );
+        assert_eq!(
+            click_action(WatcherKind::Cpu),
+            WatcherClickAction::OpenMainWindow
+        );
+        assert_ne!(
+            click_action(WatcherKind::Memory),
+            click_action(WatcherKind::Cpu)
+        );
+        assert_eq!(
+            kind_for_tray_id(tray_id(WatcherKind::Memory)),
+            Some(WatcherKind::Memory)
+        );
+        assert_eq!(
+            kind_for_tray_id(tray_id(WatcherKind::Cpu)),
+            Some(WatcherKind::Cpu)
+        );
+        assert_eq!(kind_for_tray_id("unknown"), None);
+        assert_ne!(tray_id(WatcherKind::Memory), tray_id(WatcherKind::Cpu));
+    }
+
+    #[test]
+    fn grey_refreshing_icon_keeps_layout_and_differs_from_green() {
+        let (w, h, green) = percent_icon_rgba(Some(73));
+        let (gw, gh, grey) = percent_icon_rgba_refreshing(Some(73));
+        assert_eq!((w, h), (gw, gh));
+        assert_eq!(green.len(), grey.len());
+        assert!(
+            !green_pixels(&green).is_empty(),
+            "normal icon uses bright green digits"
+        );
+        assert!(
+            green_pixels(&grey).is_empty(),
+            "refreshing icon must not use green digits"
+        );
+        // The grey digits are visible and distinct from the dark background.
+        let mut grey_pixels = 0usize;
+        for px in grey.chunks_exact(4) {
+            if px[3] > 0 && px[0] > 110 && px[0] < 230 && px[1] >= px[0] && px[2] >= px[1] {
+                grey_pixels += 1;
+            }
+        }
+        assert!(grey_pixels > 20, "grey digits must be clearly visible");
+        // Corners stay transparent in both states.
+        assert_eq!(grey[3], 0);
+    }
+
+    #[test]
+    fn memory_optimization_state_lifecycle_returns_to_idle_on_errors() {
+        // Reset first so the test is deterministic.
+        finish_memory_optimization();
+        assert_eq!(memory_optimization_state(), MemoryOptimizationState::Idle);
+        assert!(!memory_is_refreshing());
+
+        begin_memory_optimization();
+        assert_eq!(
+            memory_optimization_state(),
+            MemoryOptimizationState::Optimizing
+        );
+        assert!(memory_is_refreshing());
+
+        mark_memory_refreshing();
+        assert_eq!(
+            memory_optimization_state(),
+            MemoryOptimizationState::Refreshing
+        );
+        assert!(memory_is_refreshing());
+
+        // The same finish path runs for success and failure.
+        finish_memory_optimization();
+        assert_eq!(memory_optimization_state(), MemoryOptimizationState::Idle);
+        assert!(!memory_is_refreshing());
+
+        // A failed or cancelled optimization still returns to normal green.
+        begin_memory_optimization();
+        finish_memory_optimization();
+        assert_eq!(memory_optimization_state(), MemoryOptimizationState::Idle);
     }
 
     #[test]
