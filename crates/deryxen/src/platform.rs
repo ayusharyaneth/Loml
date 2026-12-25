@@ -807,6 +807,115 @@ pub fn register_hotkey(spec: &deryxen_core::settings::HotkeySpec) -> Result<Hotk
     })
 }
 
+/// True when the registered global hotkey was pressed since the last call.
+#[cfg(windows)]
+pub fn hotkey_pressed(state: &Option<HotkeyState>) -> bool {
+    let Some(state) = state.as_ref() else {
+        return false;
+    };
+    let target = state.hotkey.id();
+    let mut pressed = false;
+    while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
+        if event.id() == target && event.state() == global_hotkey::HotKeyState::Pressed {
+            pressed = true;
+        }
+    }
+    pressed
+}
+
+#[cfg(windows)]
+fn key_to_code(key: &str) -> Option<global_hotkey::hotkey::Code> {
+    use global_hotkey::hotkey::Code;
+    let code = match key {
+        "A" => Code::KeyA,
+        "B" => Code::KeyB,
+        "C" => Code::KeyC,
+        "D" => Code::KeyD,
+        "E" => Code::KeyE,
+        "F" => Code::KeyF,
+        "G" => Code::KeyG,
+        "H" => Code::KeyH,
+        "I" => Code::KeyI,
+        "J" => Code::KeyJ,
+        "K" => Code::KeyK,
+        "L" => Code::KeyL,
+        "M" => Code::KeyM,
+        "N" => Code::KeyN,
+        "O" => Code::KeyO,
+        "P" => Code::KeyP,
+        "Q" => Code::KeyQ,
+        "R" => Code::KeyR,
+        "S" => Code::KeyS,
+        "T" => Code::KeyT,
+        "U" => Code::KeyU,
+        "V" => Code::KeyV,
+        "W" => Code::KeyW,
+        "X" => Code::KeyX,
+        "Y" => Code::KeyY,
+        "Z" => Code::KeyZ,
+        "0" => Code::Digit0,
+        "1" => Code::Digit1,
+        "2" => Code::Digit2,
+        "3" => Code::Digit3,
+        "4" => Code::Digit4,
+        "5" => Code::Digit5,
+        "6" => Code::Digit6,
+        "7" => Code::Digit7,
+        "8" => Code::Digit8,
+        "9" => Code::Digit9,
+        "F1" => Code::F1,
+        "F2" => Code::F2,
+        "F3" => Code::F3,
+        "F4" => Code::F4,
+        "F5" => Code::F5,
+        "F6" => Code::F6,
+        "F7" => Code::F7,
+        "F8" => Code::F8,
+        "F9" => Code::F9,
+        "F10" => Code::F10,
+        "F11" => Code::F11,
+        "F12" => Code::F12,
+        "F13" => Code::F13,
+        "F14" => Code::F14,
+        "F15" => Code::F15,
+        "F16" => Code::F16,
+        "F17" => Code::F17,
+        "F18" => Code::F18,
+        "F19" => Code::F19,
+        "F20" => Code::F20,
+        "F21" => Code::F21,
+        "F22" => Code::F22,
+        "F23" => Code::F23,
+        "F24" => Code::F24,
+        "Space" => Code::Space,
+        "Tab" => Code::Tab,
+        "Enter" => Code::Enter,
+        "Insert" => Code::Insert,
+        "Delete" => Code::Delete,
+        "Home" => Code::Home,
+        "End" => Code::End,
+        "PageUp" => Code::PageUp,
+        "PageDown" => Code::PageDown,
+        "Up" => Code::ArrowUp,
+        "Down" => Code::ArrowDown,
+        "Left" => Code::ArrowLeft,
+        "Right" => Code::ArrowRight,
+        "Comma" => Code::Comma,
+        "Period" => Code::Period,
+        "Slash" => Code::Slash,
+        "Semicolon" => Code::Semicolon,
+        "Quote" => Code::Quote,
+        "OpenBracket" => Code::BracketLeft,
+        "CloseBracket" => Code::BracketRight,
+        "Backslash" => Code::Backslash,
+        "Minus" => Code::Minus,
+        "Equals" => Code::Equal,
+        "Backtick" => Code::Backquote,
+        _ => return None,
+    };
+    Some(code)
+}
+
 #[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
