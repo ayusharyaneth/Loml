@@ -108,6 +108,7 @@ pub enum SettingsSection {
     Startup,
     Hotkey,
     Optimizer,
+    TrayMonitoring,
     Battery,
     Wellbeing,
     Data,
@@ -121,17 +122,19 @@ impl SettingsSection {
             SettingsSection::Startup => Icon::Restart,
             SettingsSection::Hotkey => Icon::Settings,
             SettingsSection::Optimizer => Icon::Memory,
+            SettingsSection::TrayMonitoring => Icon::Dashboard,
             SettingsSection::Battery => Icon::Battery,
             SettingsSection::Wellbeing => Icon::Wellbeing,
             SettingsSection::Data => Icon::Folder,
             SettingsSection::About => Icon::Info,
         }
     }
-    pub const ALL: [(SettingsSection, &'static str); 8] = [
+    pub const ALL: [(SettingsSection, &'static str); 9] = [
         (SettingsSection::Appearance, "Appearance"),
         (SettingsSection::Startup, "Startup & window"),
         (SettingsSection::Hotkey, "Global hotkey"),
         (SettingsSection::Optimizer, "Deryxen Optimizer"),
+        (SettingsSection::TrayMonitoring, "System Tray Monitoring"),
         (SettingsSection::Battery, "Battery & history"),
         (SettingsSection::Wellbeing, "Digital Wellbeing"),
         (SettingsSection::Data, "Data"),
@@ -154,6 +157,9 @@ impl SettingsSection {
                 "Start Optimize Memory from any app, even when Deryxen is hidden."
             }
             SettingsSection::Optimizer => "Compact Optimizer window and live memory monitoring.",
+            SettingsSection::TrayMonitoring => {
+                "Choose which live monitoring indicators appear in the Windows system tray."
+            }
             SettingsSection::Battery => {
                 "Live status refresh, history recording and low battery alerts."
             }
@@ -298,8 +304,8 @@ pub struct DeryxenApp {
     pub(crate) shared_status: Arc<Mutex<platform::SharedStatus>>,
     /// Worker sender, join handle and shared Optimizer state.
     pub(crate) app_control: Arc<platform::AppControl>,
-    /// Handle that keeps the single Live Memory Watcher tray icon alive.
-    _tray: Option<crate::watcher::TrayHandle>,
+    /// Owns the enabled watcher tray icons on the main thread.
+    _tray: Option<crate::watcher::TrayManager>,
 }
 
 impl DeryxenApp {
@@ -473,12 +479,14 @@ impl DeryxenApp {
         }
 
         app.sync_shared_status();
-        let tray = crate::watcher::init(
+        let selection = crate::watcher::TraySelection::from_settings(&app.settings.tray_monitoring);
+        let mut tray = crate::watcher::TrayManager::new(
             ctx.clone(),
             app.app_control.clone(),
             app.shared_status.clone(),
         );
-        app._tray = tray;
+        tray.sync(selection);
+        app._tray = Some(tray);
 
         if let Some(message) = update_failed {
             // The helper reopened Deryxen after a failed update: open Settings
@@ -523,6 +531,16 @@ impl DeryxenApp {
         }
         self.apply_runtime_config();
         self.sync_shared_status();
+        self.sync_tray();
+    }
+
+    /// Apply the selected system tray watchers immediately.
+    pub(crate) fn sync_tray(&mut self) {
+        let selection =
+            crate::watcher::TraySelection::from_settings(&self.settings.tray_monitoring);
+        if let Some(tray) = self._tray.as_mut() {
+            tray.sync(selection);
+        }
     }
 
     /// Push runtime settings to the background worker.
@@ -1524,14 +1542,18 @@ impl DeryxenApp {
 
 impl Drop for DeryxenApp {
     fn drop(&mut self) {
-        crate::watcher::shutdown();
+        if let Some(tray) = self._tray.as_mut() {
+            tray.shutdown();
+        }
         platform::shutdown_worker(&self.app_control);
     }
 }
 
 impl eframe::App for DeryxenApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        crate::watcher::shutdown();
+        if let Some(tray) = self._tray.as_mut() {
+            tray.shutdown();
+        }
         platform::shutdown_worker(&self.app_control);
     }
 

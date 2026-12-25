@@ -6,6 +6,7 @@ use chrono::{Local, TimeZone, Utc};
 use deryxen_core::battery::{BatterySnapshot, PowerSource};
 use deryxen_core::battery_win::read_battery_snapshot;
 use deryxen_core::battery_win::{read_battery_details, BatteryDetails};
+use deryxen_core::cpu::CpuSampler;
 use deryxen_core::history::HistoryStore;
 use deryxen_core::memory::{clean_memory, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::network::{self, NetworkSpeed, SpeedTracker};
@@ -40,6 +41,8 @@ pub struct RuntimeConfig {
     pub wellbeing_enabled: bool,
     pub wellbeing_idle_ms: u32,
     pub wellbeing_exclusions: Vec<String>,
+    /// True while at least one CPU-based tray watcher is enabled.
+    pub cpu_watchers_enabled: bool,
 }
 
 impl From<&Settings> for RuntimeConfig {
@@ -64,6 +67,7 @@ impl From<&Settings> for RuntimeConfig {
             wellbeing_enabled: s.wellbeing.enabled,
             wellbeing_idle_ms: s.wellbeing.idle_seconds.saturating_mul(1000),
             wellbeing_exclusions: s.wellbeing.exclusions.clone(),
+            cpu_watchers_enabled: s.tray_monitoring.cpu || s.tray_monitoring.processor,
         }
     }
 }
@@ -121,6 +125,7 @@ pub fn spawn_worker(
                 network_tracker: SpeedTracker::default(),
                 network_was_enabled: true,
                 wellbeing: WellbeingRecorder::new(),
+                cpu_sampler: CpuSampler::new(),
             };
             worker.run();
         }) {
@@ -151,6 +156,7 @@ struct Worker {
     network_tracker: SpeedTracker,
     network_was_enabled: bool,
     wellbeing: WellbeingRecorder,
+    cpu_sampler: CpuSampler,
 }
 
 impl Worker {
@@ -173,6 +179,7 @@ impl Worker {
         let mut next_memory = now;
         let mut next_network = now;
         let mut next_wellbeing = now;
+        let mut next_cpu = now;
         self.last_auto_epoch = Utc::now().timestamp();
         loop {
             let now = Instant::now();
@@ -182,11 +189,23 @@ impl Worker {
                 if let Ok(mut status) = self.status.lock() {
                     status.memory = memory;
                 }
-                // Keep the single Live Memory Watcher tray icon current even
-                // while the main window is minimized or hidden.
+                // Keep the Live Memory Watcher tray icon current even while
+                // the main window is minimized or hidden.
                 crate::watcher::update_memory(&memory);
                 self.send(AppEvent::Memory(memory));
                 next_memory = Instant::now() + Duration::from_secs(2);
+            }
+            // Sample CPU only while a CPU-based tray watcher is enabled. One
+            // sampler feeds both the CPU and Processor indicators.
+            if now >= next_cpu {
+                if self.cfg().cpu_watchers_enabled {
+                    let stats = self.cpu_sampler.sample();
+                    crate::watcher::update_cpu(&stats);
+                } else {
+                    self.cpu_sampler.reset();
+                    crate::watcher::reset_cpu();
+                }
+                next_cpu = Instant::now() + Duration::from_secs(1);
             }
             if now >= next_poll {
                 self.poll();
