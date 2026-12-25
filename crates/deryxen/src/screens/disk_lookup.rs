@@ -21,6 +21,7 @@ pub enum Tab {
     Cleanup,
     Duplicates,
     History,
+    Search,
 }
 
 #[derive(Default)]
@@ -50,6 +51,13 @@ pub struct DiskLookupState {
     pub dup_rx: Option<mpsc::Receiver<Vec<DuplicateGroup>>>,
     pub dup_cancel: Option<Arc<AtomicBool>>,
     pub dup_progress: Arc<Mutex<String>>,
+    pub search_query: String,
+    pub searching: bool,
+    pub search_rx: Option<mpsc::Receiver<Vec<FileEntry>>>,
+    pub search_results: Vec<FileEntry>,
+    pub search_cancel: Option<Arc<AtomicBool>>,
+    pub search_done: bool,
+    pub search_cancelled: bool,
     pub history: Vec<HistoryEntry>,
     pub history_path: Option<PathBuf>,
 }
@@ -179,6 +187,45 @@ impl DeryxenApp {
                 }
             }
         }
+        // Poll search
+        if self.disk_lookup.searching {
+            if let Some(rx) = &self.disk_lookup.search_rx {
+                match rx.try_recv() {
+                    Ok(batch) => {
+                        self.disk_lookup.search_results.extend(batch);
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.disk_lookup.searching = false;
+                        self.disk_lookup.search_rx = None;
+                        if self
+                            .disk_lookup
+                            .search_cancel
+                            .as_ref()
+                            .map(|c| c.load(Ordering::Relaxed))
+                            .unwrap_or(false)
+                        {
+                            self.disk_lookup.search_cancelled = true;
+                            self.toast(
+                                "Search cancelled".to_string(),
+                                crate::widgets::Tone::Warning,
+                            );
+                        } else {
+                            self.disk_lookup.search_cancelled = false;
+                            self.toast(
+                                format!(
+                                    "Search complete: {} matches",
+                                    self.disk_lookup.search_results.len()
+                                ),
+                                crate::widgets::Tone::Success,
+                            );
+                        }
+                        self.disk_lookup.search_done = true;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        }
+
         // Poll duplicates
         if self.disk_lookup.dup_scanning {
             if let Some(rx) = &self.disk_lookup.dup_rx {
@@ -372,6 +419,7 @@ impl DeryxenApp {
                 ("Cleanup", Tab::Cleanup),
                 ("Duplicates", Tab::Duplicates),
                 ("History", Tab::History),
+                ("Search", Tab::Search),
             ] {
                 if widgets::button_ex(
                     ui,
@@ -401,6 +449,7 @@ impl DeryxenApp {
             Tab::Cleanup => self.disk_lookup_cleanup_ui(ui, &p),
             Tab::Duplicates => self.disk_lookup_duplicates_ui(ui, &p),
             Tab::History => self.disk_lookup_history_ui(ui, &p),
+            Tab::Search => self.disk_lookup_search_ui(ui, &p),
         }
     }
 
@@ -899,6 +948,120 @@ impl DeryxenApp {
                 }
             }
         }
+    }
+
+    fn disk_lookup_search_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        widgets::card_frame(p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                widgets::label(ui, "Query", font_medium(13.0), p.text);
+                ui.text_edit_singleline(&mut self.disk_lookup.search_query);
+                if self.disk_lookup.searching {
+                    if widgets::button(ui, "Cancel", BtnKind::Secondary, p, true).clicked() {
+                        if let Some(c) = &self.disk_lookup.search_cancel {
+                            c.store(true, Ordering::Relaxed);
+                        }
+                    }
+                } else if widgets::button_ex(
+                    ui,
+                    "Search",
+                    None,
+                    BtnKind::Primary,
+                    p,
+                    !self.disk_lookup.search_query.trim().is_empty()
+                        && !self.disk_lookup.selected_root.is_empty(),
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.disk_lookup.search_results.clear();
+                    self.disk_lookup.search_done = false;
+                    self.disk_lookup.search_cancelled = false;
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    self.disk_lookup.search_cancel = Some(cancel.clone());
+                    let (tx, rx) = mpsc::channel();
+                    self.disk_lookup.search_rx = Some(rx);
+                    self.disk_lookup.searching = true;
+                    let root = self.disk_lookup.selected_root.clone();
+                    let query = self.disk_lookup.search_query.clone();
+                    std::thread::spawn(move || {
+                        search_files(&root, &query, &cancel, tx);
+                    });
+                }
+            });
+            if self.disk_lookup.searching {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    widgets::label(
+                        ui,
+                        format!(
+                            "Searching… {} matches so far",
+                            self.disk_lookup.search_results.len()
+                        ),
+                        font_regular(12.5),
+                        p.text,
+                    );
+                });
+            } else if self.disk_lookup.search_done {
+                ui.add_space(6.0);
+                widgets::label(
+                    ui,
+                    if self.disk_lookup.search_cancelled {
+                        format!(
+                            "Partial search: {} matches",
+                            self.disk_lookup.search_results.len()
+                        )
+                    } else {
+                        format!(
+                            "Complete: {} matches",
+                            self.disk_lookup.search_results.len()
+                        )
+                    },
+                    font_regular(12.5),
+                    p.text_muted,
+                );
+            }
+        });
+        ui.add_space(12.0);
+        if self.disk_lookup.search_results.is_empty() {
+            if !self.disk_lookup.searching {
+                widgets::card_frame(p).show(ui, |ui| {
+                    widgets::label(ui, "No results yet.", font_regular(13.0), p.text_muted);
+                });
+            }
+            return;
+        }
+        widgets::card_frame(p).show(ui, |ui| {
+            widgets::card_title(
+                ui,
+                "Results",
+                Some(&format!("{}", self.disk_lookup.search_results.len())),
+                p,
+            );
+            ui.add_space(8.0);
+            for f in self.disk_lookup.search_results.clone().iter().take(500) {
+                ui.horizontal(|ui| {
+                    widgets::label(ui, f.name.clone(), font_regular(12.0), p.text);
+                    widgets::label(
+                        ui,
+                        f.category.label().to_string(),
+                        font_regular(11.0),
+                        p.text_muted,
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::button(ui, "Copy path", BtnKind::Secondary, p, true).clicked() {
+                            ui.ctx().copy_text(f.path.clone());
+                        }
+                        if widgets::button(ui, "Open", BtnKind::Secondary, p, true).clicked() {
+                            open_location(&f.path);
+                        }
+                        widgets::label(ui, format::bytes(f.size), font_mono(11.0), p.text_muted);
+                    });
+                });
+                widgets::label(ui, f.path.clone(), font_regular(10.5), p.text_muted);
+                ui.add_space(4.0);
+            }
+        });
     }
 
     fn disk_lookup_history_ui(&mut self, ui: &mut Ui, p: &Palette) {
