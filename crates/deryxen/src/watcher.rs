@@ -3,7 +3,7 @@
 //! There are three independent indicators, each with its own tray icon:
 //! - Live Memory Watcher: overall physical RAM usage.
 //! - Live CPU Usage Watcher: overall system CPU utilization.
-//! - Live Processor Usage Monitor: average utilization across logical
+//! - Live Processor Usage Watcher: average utilization across logical
 //!   processors from per-processor counters.
 //!
 //! All three use the same compact dark rounded-square icon with bright green
@@ -47,7 +47,7 @@ impl WatcherKind {
         match self {
             WatcherKind::Memory => "Live Memory Watcher",
             WatcherKind::Cpu => "Live CPU Usage Watcher",
-            WatcherKind::Processor => "Live Processor Usage Monitor",
+            WatcherKind::Processor => "Live Processor Usage Watcher",
         }
     }
 }
@@ -82,7 +82,6 @@ impl TraySelection {
         self.memory || self.cpu || self.processor
     }
 
-    #[allow(dead_code)]
     pub fn count(&self) -> usize {
         usize::from(self.memory) + usize::from(self.cpu) + usize::from(self.processor)
     }
@@ -94,6 +93,7 @@ pub enum TrayAction {
     Open,
     OpenOptimizer,
     Settings,
+    Exit,
 }
 
 static PENDING_ACTIONS: Mutex<Vec<TrayAction>> = Mutex::new(Vec::new());
@@ -149,13 +149,13 @@ pub fn processor_tooltip(stats: &CpuStats) -> String {
             let cores = stats.logical_processors();
             if cores > 0 {
                 format!(
-                    "Deryxen Live Processor Usage Monitor: average {percent}% across {cores} logical processors"
+                    "Deryxen Live Processor Usage Watcher: average {percent}% across {cores} logical processors"
                 )
             } else {
-                format!("Deryxen Live Processor Usage Monitor: average {percent}%")
+                format!("Deryxen Live Processor Usage Watcher: average {percent}%")
             }
         }
-        None => "Deryxen Live Processor Usage Monitor: processor usage unavailable".to_string(),
+        None => "Deryxen Live Processor Usage Watcher: processor usage unavailable".to_string(),
     }
 }
 
@@ -288,111 +288,14 @@ pub fn cpu_icon_rgba(stats: &CpuStats) -> (u32, u32, Vec<u8>) {
     percent_icon_rgba(stats.cpu_rounded())
 }
 
-/// Render the Live Processor Usage Monitor icon as top-down RGBA.
+/// Render the Live Processor Usage Watcher icon as top-down RGBA.
 #[allow(dead_code)]
 pub fn processor_icon_rgba(stats: &CpuStats) -> (u32, u32, Vec<u8>) {
     percent_icon_rgba(stats.processor_rounded())
 }
 
-#[cfg(windows)]
-struct TrayRuntime {
-    hwnd: isize,
-    tray_id: u32,
-    key: String,
-    tooltip: String,
-    hicon: isize,
-}
-
-#[cfg(windows)]
-#[derive(Default)]
-struct TrayRuntimes {
-    memory: Option<TrayRuntime>,
-    cpu: Option<TrayRuntime>,
-    processor: Option<TrayRuntime>,
-}
-
-#[cfg(windows)]
-impl TrayRuntimes {
-    fn slot_mut(&mut self, kind: WatcherKind) -> &mut Option<TrayRuntime> {
-        match kind {
-            WatcherKind::Memory => &mut self.memory,
-            WatcherKind::Cpu => &mut self.cpu,
-            WatcherKind::Processor => &mut self.processor,
-        }
-    }
-}
-
-#[cfg(windows)]
-static TRAY_RUNTIMES: Mutex<Option<TrayRuntimes>> = Mutex::new(None);
+static LATEST_MEMORY: Mutex<Option<MemoryStats>> = Mutex::new(None);
 static LATEST_CPU: Mutex<Option<CpuStats>> = Mutex::new(None);
-
-#[cfg(windows)]
-fn copy_wide(dst: &mut [u16], text: &str) {
-    let wide: Vec<u16> = text
-        .encode_utf16()
-        .take(dst.len().saturating_sub(1))
-        .collect();
-    let n = wide.len();
-    dst[..n].copy_from_slice(&wide);
-    dst[n] = 0;
-}
-
-#[cfg(windows)]
-fn rgba_to_hicon(width: u32, height: u32, rgba: &[u8]) -> Option<isize> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::CreateIconFromResourceEx;
-    let image = image::RgbaImage::from_raw(width, height, rgba.to_vec())?;
-    let mut png = Vec::new();
-    image
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()?;
-    let hicon = unsafe {
-        CreateIconFromResourceEx(
-            png.as_ptr(),
-            png.len() as u32,
-            1,
-            0x0003_0000,
-            width as i32,
-            height as i32,
-            0,
-        )
-    };
-    if hicon.is_null() {
-        None
-    } else {
-        Some(hicon as isize)
-    }
-}
-
-/// Remove one runtime entry: delete its icon and free the tracked HICON.
-#[cfg(windows)]
-fn remove_runtime(kind: WatcherKind) {
-    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIM_DELETE, NOTIFYICONDATAW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
-    let runtime = TRAY_RUNTIMES
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.as_mut().and_then(|all| all.slot_mut(kind).take()));
-    let Some(runtime) = runtime else {
-        return;
-    };
-    unsafe {
-        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
-        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = runtime.hwnd as *mut std::ffi::c_void;
-        nid.uID = runtime.tray_id;
-        Shell_NotifyIconW(NIM_DELETE, &nid);
-        if runtime.hicon != 0 {
-            DestroyIcon(runtime.hicon as *mut std::ffi::c_void);
-        }
-    }
-}
-
-#[cfg(windows)]
-fn remove_all_runtimes() {
-    for kind in WatcherKind::ALL {
-        remove_runtime(kind);
-    }
-}
 
 #[cfg(windows)]
 fn dispatch_ui_action(ctx: &egui::Context, action: TrayAction) {
@@ -457,13 +360,6 @@ fn run_tray_optimize(
 }
 
 #[cfg(windows)]
-fn quit_from_tray(control: &Arc<AppControl>) {
-    remove_all_runtimes();
-    crate::platform::shutdown_worker(control);
-    std::process::exit(0);
-}
-
-#[cfg(windows)]
 fn install_event_handlers(
     ctx: &egui::Context,
     control: &Arc<AppControl>,
@@ -484,7 +380,7 @@ fn install_event_handlers(
             "open" => dispatch_ui_action(&ctx_menu, TrayAction::Open),
             "optimize" => run_tray_optimize(&control_menu, &status_menu, &ctx_menu),
             "settings" => dispatch_ui_action(&ctx_menu, TrayAction::Settings),
-            "quit" => quit_from_tray(&control_menu),
+            "quit" => dispatch_ui_action(&ctx_menu, TrayAction::Exit),
             _ => {}
         }
     })));
@@ -537,10 +433,13 @@ fn build_menu() -> Option<tray_icon::menu::Menu> {
 fn initial_value(kind: WatcherKind, status: &Mutex<SharedStatus>) -> (Option<u8>, String) {
     match kind {
         WatcherKind::Memory => {
-            let stats = status
-                .lock()
-                .map(|status| status.memory)
-                .unwrap_or_else(|_| deryxen_core::memory::memory_stats());
+            let latest = LATEST_MEMORY.lock().ok().and_then(|guard| *guard);
+            let stats = latest.unwrap_or_else(|| {
+                status
+                    .lock()
+                    .map(|status| status.memory)
+                    .unwrap_or_else(|_| deryxen_core::memory::memory_stats())
+            });
             (memory_value(&stats), memory_tooltip(&stats))
         }
         WatcherKind::Cpu => {
@@ -560,12 +459,19 @@ fn initial_value(kind: WatcherKind, status: &Mutex<SharedStatus>) -> (Option<u8>
     }
 }
 
-/// Create one watcher tray icon and its runtime tracker.
+/// One live watcher tray icon. The tray library owns the native icon handle
+/// and its registration ID, so all updates and cleanup go through its API.
 #[cfg(windows)]
-fn create_icon(
+struct TrayEntry {
     kind: WatcherKind,
-    status: &Mutex<SharedStatus>,
-) -> Option<(tray_icon::TrayIcon, TrayRuntime)> {
+    tray: tray_icon::TrayIcon,
+    key: String,
+    tooltip: String,
+}
+
+/// Create one watcher tray icon.
+#[cfg(windows)]
+fn create_icon(kind: WatcherKind, status: &Mutex<SharedStatus>) -> Option<TrayEntry> {
     use tray_icon::{Icon, TrayIconBuilder};
 
     let menu = build_menu()?;
@@ -579,8 +485,6 @@ fn create_icon(
         }
     };
 
-    let pid = std::process::id();
-    let before = crate::platform::list_windows(Some("tray_icon_app"), Some(pid));
     let tray = match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -594,22 +498,13 @@ fn create_icon(
             return None;
         }
     };
-    let after = crate::platform::list_windows(Some("tray_icon_app"), Some(pid));
-    let Some(hwnd) = after.into_iter().find(|hwnd| !before.contains(hwnd)) else {
-        log::error!("{} tray window was not found after creation", kind.label());
-        drop(tray);
-        return None;
-    };
-    let tray_id = tray.id().as_ref().parse::<u32>().unwrap_or(1);
-    log::info!("{} tray icon created (id {tray_id})", kind.label());
-    let runtime = TrayRuntime {
-        hwnd,
-        tray_id,
+    log::info!("{} tray icon created", kind.label());
+    Some(TrayEntry {
+        kind,
+        tray,
         key: key_for(value),
         tooltip,
-        hicon: 0,
-    };
-    Some((tray, runtime))
+    })
 }
 
 /// Owns the tray icons on the main thread. `sync` creates missing icons and
@@ -617,7 +512,7 @@ fn create_icon(
 /// one icon and no duplicate can exist.
 pub struct TrayManager {
     #[cfg(windows)]
-    icons: Vec<(WatcherKind, tray_icon::TrayIcon)>,
+    icons: Vec<TrayEntry>,
     #[cfg(windows)]
     status: Arc<Mutex<SharedStatus>>,
 }
@@ -652,84 +547,118 @@ impl TrayManager {
         #[cfg(windows)]
         {
             let mut kept = Vec::new();
-            for (kind, icon) in self.icons.drain(..) {
-                if selection.enabled(kind) {
-                    kept.push((kind, icon));
+            for entry in self.icons.drain(..) {
+                if selection.enabled(entry.kind) {
+                    kept.push(entry);
                 } else {
-                    remove_runtime(kind);
-                    drop(icon);
+                    log::info!("{} tray icon removed", entry.kind.label());
+                    drop(entry);
                 }
             }
             self.icons = kept;
 
-            if let Ok(mut runtimes) = TRAY_RUNTIMES.lock() {
-                if runtimes.is_none() {
-                    *runtimes = Some(TrayRuntimes::default());
+            for kind in WatcherKind::ALL {
+                if !selection.enabled(kind) || self.icons.iter().any(|entry| entry.kind == kind) {
+                    continue;
                 }
-                for kind in WatcherKind::ALL {
-                    if !selection.enabled(kind) || self.icons.iter().any(|(k, _)| *k == kind) {
-                        continue;
+                if let Some(entry) = create_icon(kind, &self.status) {
+                    self.icons.push(entry);
+                }
+            }
+            debug_assert_eq!(self.icons.len(), selection.count());
+        }
+    }
+
+    /// Update the existing icons in place from the latest worker readings.
+    /// The icon image is rebuilt only when the displayed value changes.
+    pub fn refresh(&mut self) {
+        #[cfg(not(windows))]
+        {}
+        #[cfg(windows)]
+        {
+            use tray_icon::Icon;
+
+            for entry in &mut self.icons {
+                let (value, tooltip) = match entry.kind {
+                    WatcherKind::Memory => {
+                        let stats = LATEST_MEMORY
+                            .lock()
+                            .ok()
+                            .and_then(|guard| *guard)
+                            .or_else(|| self.status.lock().ok().map(|status| status.memory))
+                            .unwrap_or_default();
+                        (memory_value(&stats), memory_tooltip(&stats))
                     }
-                    if let Some((icon, runtime)) = create_icon(kind, &self.status) {
-                        if let Some(all) = runtimes.as_mut() {
-                            *all.slot_mut(kind) = Some(runtime);
+                    WatcherKind::Cpu => {
+                        let stats = LATEST_CPU
+                            .lock()
+                            .ok()
+                            .and_then(|guard| guard.clone())
+                            .unwrap_or_default();
+                        (stats.cpu_rounded(), cpu_tooltip(&stats))
+                    }
+                    WatcherKind::Processor => {
+                        let stats = LATEST_CPU
+                            .lock()
+                            .ok()
+                            .and_then(|guard| guard.clone())
+                            .unwrap_or_default();
+                        (stats.processor_rounded(), processor_tooltip(&stats))
+                    }
+                };
+                let key = key_for(value);
+                if key != entry.key {
+                    let (w, h, rgba) = percent_icon_rgba(value);
+                    match Icon::from_rgba(rgba, w, h) {
+                        Ok(icon) => match entry.tray.set_icon(Some(icon)) {
+                            Ok(()) => entry.key = key,
+                            Err(err) => {
+                                log::warn!("{} tray icon update failed: {err}", entry.kind.label())
+                            }
+                        },
+                        Err(err) => {
+                            log::warn!("{} tray icon is invalid: {err}", entry.kind.label())
                         }
-                        self.icons.push((kind, icon));
+                    }
+                }
+                if tooltip != entry.tooltip {
+                    match entry.tray.set_tooltip(Some(tooltip.clone())) {
+                        Ok(()) => entry.tooltip = tooltip,
+                        Err(err) => {
+                            log::warn!("{} tray tooltip update failed: {err}", entry.kind.label())
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Remove every watcher icon and event handler.
+    /// Remove every watcher icon and event handler. Dropping each icon asks
+    /// the tray library to delete its native registration.
     pub fn shutdown(&mut self) {
         #[cfg(windows)]
         {
-            for (kind, icon) in self.icons.drain(..) {
-                remove_runtime(kind);
-                drop(icon);
+            for entry in self.icons.drain(..) {
+                log::info!("{} tray icon removed", entry.kind.label());
+                drop(entry);
             }
-            remove_all_runtimes();
             clear_event_handlers();
         }
     }
 }
 
-/// Update the tray icon from the worker's memory reading. The icon is rebuilt
-/// and sent to Windows only when the displayed percentage changes.
+/// Store the worker's latest memory reading for the main-thread tray update.
 pub fn update_memory(stats: &MemoryStats) {
-    #[cfg(not(windows))]
-    {
-        let _ = stats;
-    }
-    #[cfg(windows)]
-    {
-        update_kind(
-            WatcherKind::Memory,
-            memory_value(stats),
-            memory_tooltip(stats),
-        );
+    if let Ok(mut latest) = LATEST_MEMORY.lock() {
+        *latest = Some(*stats);
     }
 }
 
-/// Update the CPU and Processor tray icons from one CPU reading. Both icons
-/// share the sampler result but show their own metric and key.
+/// Store the latest CPU and Processor reading. Both watchers share the
+/// sampler result but each keeps its own value and tooltip.
 pub fn update_cpu(stats: &CpuStats) {
     if let Ok(mut latest) = LATEST_CPU.lock() {
         *latest = Some(stats.clone());
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = stats;
-    }
-    #[cfg(windows)]
-    {
-        update_kind(WatcherKind::Cpu, stats.cpu_rounded(), cpu_tooltip(stats));
-        update_kind(
-            WatcherKind::Processor,
-            stats.processor_rounded(),
-            processor_tooltip(stats),
-        );
     }
 }
 
@@ -737,77 +666,6 @@ pub fn update_cpu(stats: &CpuStats) {
 pub fn reset_cpu() {
     if let Ok(mut latest) = LATEST_CPU.lock() {
         *latest = None;
-    }
-}
-
-#[cfg(windows)]
-fn update_kind(kind: WatcherKind, value: Option<u8>, tooltip: String) {
-    use windows_sys::Win32::UI::Shell::{
-        Shell_NotifyIconW, NIF_ICON, NIF_TIP, NIM_MODIFY, NOTIFYICONDATAW,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyIcon;
-
-    let key = key_for(value);
-    let Ok(mut guard) = TRAY_RUNTIMES.lock() else {
-        return;
-    };
-    let Some(all) = guard.as_mut() else {
-        return;
-    };
-    let Some(runtime) = all.slot_mut(kind).as_ref() else {
-        return;
-    };
-    if runtime.key == key && runtime.tooltip == tooltip {
-        return;
-    }
-    let hwnd = runtime.hwnd as *mut std::ffi::c_void;
-    let tray_id = runtime.tray_id;
-    let need_icon = runtime.key != key;
-    let new_hicon = if need_icon {
-        let (w, h, rgba) = percent_icon_rgba(value);
-        match rgba_to_hicon(w, h, &rgba) {
-            Some(hicon) => hicon,
-            None => return,
-        }
-    } else {
-        0
-    };
-    let ok = unsafe {
-        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
-        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-        nid.hWnd = hwnd;
-        nid.uID = tray_id;
-        let mut flags = 0u32;
-        if need_icon {
-            flags |= NIF_ICON;
-            nid.hIcon = new_hicon as *mut std::ffi::c_void;
-        }
-        flags |= NIF_TIP;
-        copy_wide(&mut nid.szTip, &tooltip);
-        nid.uFlags = flags;
-        Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
-    };
-    if !ok {
-        if new_hicon != 0 {
-            unsafe {
-                DestroyIcon(new_hicon as *mut std::ffi::c_void);
-            }
-        }
-        return;
-    }
-    let mut old_hicon = 0;
-    if let Some(runtime) = all.slot_mut(kind).as_mut() {
-        if need_icon {
-            old_hicon = runtime.hicon;
-            runtime.hicon = new_hicon;
-            runtime.key = key;
-        }
-        runtime.tooltip = tooltip;
-    }
-    if old_hicon != 0 {
-        unsafe {
-            DestroyIcon(old_hicon as *mut std::ffi::c_void);
-        }
     }
 }
 
@@ -966,6 +824,17 @@ mod tests {
         assert!(!selection.cpu);
         assert!(!selection.processor);
         assert_eq!(selection.count(), 1);
+    }
+
+    #[test]
+    fn processor_watcher_uses_official_name() {
+        assert_eq!(
+            WatcherKind::Processor.label(),
+            "Live Processor Usage Watcher"
+        );
+        let text = processor_tooltip(&cpu(Some(24.0), vec![24.0]));
+        assert!(text.contains("Live Processor Usage Watcher"));
+        assert!(!text.contains("Monitor"));
     }
 
     #[test]

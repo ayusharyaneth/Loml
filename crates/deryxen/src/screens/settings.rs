@@ -660,7 +660,7 @@ impl DeryxenApp {
                 widgets::row_divider(ui, p);
                 if setting_toggle(
                     ui,
-                    "Live Processor Usage Monitor",
+                    "Live Processor Usage Watcher",
                     "Shows the average utilization across all logical processors. Click the icon to open Deryxen Optimizer.",
                     &mut monitoring.processor,
                     p,
