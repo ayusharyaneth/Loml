@@ -4,7 +4,7 @@ use super::page_header;
 use crate::app::{DeryxenApp, Screen};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
-use deryxen_core::drive_cleaner::{clean_items, scan_categories, scan_space, SpaceNode};
+use deryxen_core::drive_cleaner::{clean_items, scan_space, SpaceNode};
 use deryxen_core::format;
 use eframe::egui::{Align, Layout, Ui};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,6 +15,20 @@ impl DeryxenApp {
     pub(crate) fn drive_cleaner_screen_ui(&mut self, ui: &mut Ui) {
         let p = self.palette.clone();
 
+        // Poll scan progress
+        if self.drive_scanning {
+            if let Some(rx) = &self.drive_scan_progress_rx {
+                while let Ok(p) = rx.try_recv() {
+                    if let Some(existing) =
+                        self.drive_scan_progress.iter_mut().find(|x| x.id == p.id)
+                    {
+                        *existing = p;
+                    } else {
+                        self.drive_scan_progress.push(p);
+                    }
+                }
+            }
+        }
         // Poll scan result
         if self.drive_scanning {
             if let Some(rx) = &self.drive_scan_rx {
@@ -23,10 +37,12 @@ impl DeryxenApp {
                         self.drive_scan = Some(res);
                         self.drive_scanning = false;
                         self.drive_scan_rx = None;
+                        self.drive_scan_progress_rx = None;
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
                         self.drive_scanning = false;
                         self.drive_scan_rx = None;
+                        self.drive_scan_progress_rx = None;
                     }
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
@@ -106,10 +122,16 @@ impl DeryxenApp {
                     self.drive_scan_cancel = Some(cancel.clone());
                     let (tx, rx) = mpsc::channel();
                     self.drive_scan_rx = Some(rx);
+                    let (ptx, prx) = mpsc::channel();
+                    self.drive_scan_progress_rx = Some(prx);
+                    self.drive_scan_progress.clear();
                     self.drive_scanning = true;
                     self.drive_scan = None;
                     std::thread::spawn(move || {
-                        let res = scan_categories(Some(cancel));
+                        let res = deryxen_core::drive_cleaner::scan_categories_with_progress(
+                            Some(cancel),
+                            Some(ptx),
+                        );
                         let _ = tx.send(res);
                     });
                 }
@@ -120,19 +142,65 @@ impl DeryxenApp {
         if self.drive_scanning {
             widgets::card_frame(&p).show(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
+                    ui.add_space(16.0);
                     ui.spinner();
-                    ui.add_space(12.0);
+                    ui.add_space(8.0);
                     widgets::label(ui, "Looking around your PC...", font_bold(18.0), p.text);
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
+                    let found: u64 = self
+                        .drive_scan_progress
+                        .iter()
+                        .filter(|x| x.status == deryxen_core::drive_cleaner::ScanStatus::Completed)
+                        .map(|x| x.size)
+                        .sum();
                     widgets::label(
                         ui,
-                        "Scanning storage locations…",
+                        format!("Found {} you can safely clean so far", format::bytes(found)),
                         font_regular(12.5),
                         p.text_muted,
                     );
-                    ui.add_space(24.0);
+                    ui.add_space(12.0);
                 });
+                let progress = self.drive_scan_progress.clone();
+                ui.columns(2, |cols| {
+                    for (idx, item) in progress.iter().enumerate() {
+                        let col = &mut cols[idx % 2];
+                        col.horizontal(|ui| {
+                            let (indicator, color) = match item.status {
+                                deryxen_core::drive_cleaner::ScanStatus::Completed => {
+                                    ("✓", p.success)
+                                }
+                                deryxen_core::drive_cleaner::ScanStatus::Scanning => {
+                                    ("●", p.accent)
+                                }
+                                deryxen_core::drive_cleaner::ScanStatus::NeedsAdmin => {
+                                    ("!", p.danger)
+                                }
+                                deryxen_core::drive_cleaner::ScanStatus::NothingFound => {
+                                    ("–", p.text_faint)
+                                }
+                                _ => ("○", p.text_faint),
+                            };
+                            widgets::label(ui, indicator, font_regular(12.0), color);
+                            ui.add_space(4.0);
+                            widgets::label(ui, item.name.clone(), font_regular(12.0), p.text);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let txt = match item.status {
+                                    deryxen_core::drive_cleaner::ScanStatus::NeedsAdmin => {
+                                        "Needs Admin".to_string()
+                                    }
+                                    deryxen_core::drive_cleaner::ScanStatus::NothingFound => {
+                                        "Nothing".to_string()
+                                    }
+                                    _ => format::bytes(item.size),
+                                };
+                                widgets::label(ui, txt, font_mono(11.0), p.text_muted);
+                            });
+                        });
+                        col.add_space(4.0);
+                    }
+                });
+                ui.add_space(12.0);
             });
             ui.add_space(12.0);
         }

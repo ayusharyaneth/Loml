@@ -584,7 +584,58 @@ fn browser_cache_paths() -> Vec<(String, Vec<PathBuf>)> {
 }
 
 pub fn scan_categories(cancel: Option<Arc<AtomicBool>>) -> ScanResult {
+    scan_categories_with_progress(cancel, None)
+}
+
+pub fn scan_categories_with_progress(
+    cancel: Option<Arc<AtomicBool>>,
+    progress: Option<std::sync::mpsc::Sender<ScanProgress>>,
+) -> ScanResult {
     let mut categories = Vec::new();
+
+    let known: Vec<(&str, &str, SafetyClass)> = vec![
+        ("recycle", "Recycle Bin", SafetyClass::Safe),
+        ("temp_user", "Temporary files (user)", SafetyClass::Safe),
+        (
+            "temp_system",
+            "Windows temporary files",
+            SafetyClass::NeedsAdmin,
+        ),
+        ("prefetch", "Prefetch cache", SafetyClass::Review),
+        ("browser_cache", "Browser cache", SafetyClass::Safe),
+        ("app_cache", "Application cache", SafetyClass::Safe),
+        ("gpu_shader", "Graphics shader cache", SafetyClass::Review),
+        ("crash_dumps", "Crash reports", SafetyClass::Safe),
+        (
+            "windows_update",
+            "Windows Update leftovers",
+            SafetyClass::NeedsAdmin,
+        ),
+        ("old_installers", "Old installers", SafetyClass::Review),
+        ("large_downloads", "Big downloads", SafetyClass::Review),
+        ("windows_old", "Windows.old", SafetyClass::Review),
+        (
+            "leftover_appdata",
+            "Uninstalled app leftovers",
+            SafetyClass::Review,
+        ),
+        ("hibernation", "Hibernation file", SafetyClass::Review),
+        ("steam_games", "Unplayed games", SafetyClass::Review),
+    ];
+
+    if let Some(tx) = &progress {
+        for (id, name, safety) in &known {
+            let _ = tx.send(ScanProgress {
+                id: id.to_string(),
+                name: name.to_string(),
+                status: ScanStatus::Scanning,
+                size: 0,
+                blocked: false,
+                safety: *safety,
+                note: None,
+            });
+        }
+    }
 
     // Recycle Bin
     {
@@ -683,13 +734,20 @@ pub fn scan_categories(cancel: Option<Arc<AtomicBool>>) -> ScanResult {
             }
         }
         if !items.is_empty() {
+            let running = running_process_names(&[
+                "chrome", "msedge", "firefox", "brave", "opera", "vivaldi",
+            ]);
+            let mut warnings = vec!["Close browsers for best results.".to_string()];
+            if !running.is_empty() {
+                warnings.push(format!("Running: {}", running.join(", ")));
+            }
             categories.push(CleanCategory::from_items(
                 "browser_cache",
                 "Browser cache",
                 "Cache files for installed browsers.",
                 SafetyClass::Safe,
                 items,
-                vec!["Close browsers for best results.".to_string()],
+                warnings,
             ));
         }
     }
@@ -750,13 +808,18 @@ pub fn scan_categories(cancel: Option<Arc<AtomicBool>>) -> ScanResult {
             })
             .collect();
         if !items.is_empty() {
+            let running = running_process_names(&["Discord", "Slack", "Teams", "Spotify", "Code"]);
+            let mut warnings = Vec::new();
+            if !running.is_empty() {
+                warnings.push(format!("Running: {}", running.join(", ")));
+            }
             categories.push(CleanCategory::from_items(
                 "app_cache",
                 "Application cache",
                 "Removable caches for installed applications.",
                 SafetyClass::Safe,
                 items,
-                vec![],
+                warnings,
             ));
         }
     }
@@ -1268,6 +1331,67 @@ pub fn scan_categories(cancel: Option<Arc<AtomicBool>>) -> ScanResult {
         }
     }
 
+    if let Some(tx) = &progress {
+        let found_ids: Vec<String> = categories.iter().map(|c| c.id.clone()).collect();
+        for c in &categories {
+            let _ = tx.send(ScanProgress {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                status: if c.total_size > 0 {
+                    ScanStatus::Completed
+                } else {
+                    ScanStatus::NothingFound
+                },
+                size: c.total_size,
+                blocked: c.blocked,
+                safety: c.safety,
+                note: None,
+            });
+        }
+        let known: Vec<(&str, &str, SafetyClass)> = vec![
+            ("recycle", "Recycle Bin", SafetyClass::Safe),
+            ("temp_user", "Temporary files (user)", SafetyClass::Safe),
+            (
+                "temp_system",
+                "Windows temporary files",
+                SafetyClass::NeedsAdmin,
+            ),
+            ("prefetch", "Prefetch cache", SafetyClass::Review),
+            ("browser_cache", "Browser cache", SafetyClass::Safe),
+            ("app_cache", "Application cache", SafetyClass::Safe),
+            ("gpu_shader", "Graphics shader cache", SafetyClass::Review),
+            ("crash_dumps", "Crash reports", SafetyClass::Safe),
+            (
+                "windows_update",
+                "Windows Update leftovers",
+                SafetyClass::NeedsAdmin,
+            ),
+            ("old_installers", "Old installers", SafetyClass::Review),
+            ("large_downloads", "Big downloads", SafetyClass::Review),
+            ("windows_old", "Windows.old", SafetyClass::Review),
+            (
+                "leftover_appdata",
+                "Uninstalled app leftovers",
+                SafetyClass::Review,
+            ),
+            ("hibernation", "Hibernation file", SafetyClass::Review),
+            ("steam_games", "Unplayed games", SafetyClass::Review),
+        ];
+        for (id, name, safety) in &known {
+            if !found_ids.iter().any(|x| x == *id) {
+                let _ = tx.send(ScanProgress {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    status: ScanStatus::NothingFound,
+                    size: 0,
+                    blocked: false,
+                    safety: *safety,
+                    note: None,
+                });
+            }
+        }
+    }
+
     let total_size = categories.iter().map(|c| c.total_size).sum();
     let total_count = categories.iter().map(|c| c.total_count).sum();
     ScanResult {
@@ -1587,4 +1711,51 @@ pub fn empty_recycle_bin() -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn empty_recycle_bin() -> Result<(), String> {
     Err("recycle bin is only available on Windows".to_string())
+}
+
+#[cfg(windows)]
+pub fn running_process_names(candidates: &[&str]) -> Vec<String> {
+    let output = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    let mut found = Vec::new();
+    for name in candidates {
+        let exe = format!("{}.exe", name.to_lowercase());
+        if text.contains(&exe) && !found.iter().any(|s: &String| s.eq_ignore_ascii_case(name)) {
+            found.push(name.to_string());
+        }
+    }
+    found
+}
+
+#[cfg(not(windows))]
+pub fn running_process_names(_candidates: &[&str]) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod drive_cleaner_runtime_tests {
+    use super::*;
+
+    #[test]
+    fn recycle_bin_measurement_does_not_panic() {
+        let _ = recycle_bin_size();
+    }
+
+    #[test]
+    fn safety_class_needs_admin_exists() {
+        let _ = SafetyClass::NeedsAdmin;
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_recycle_bin_empty_requires_no_panic() {
+        // Measurement only; do not empty the user's recycle bin during tests.
+        let (size, count) = recycle_bin_size();
+        let _ = (size, count);
+    }
 }
