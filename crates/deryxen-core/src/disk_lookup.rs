@@ -323,8 +323,6 @@ struct DirEntryInfo {
 
 #[cfg(windows)]
 fn list_dir(path: &str) -> std::io::Result<Vec<DirEntryInfo>> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
