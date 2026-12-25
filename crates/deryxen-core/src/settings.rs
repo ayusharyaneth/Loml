@@ -300,7 +300,9 @@ pub struct MemoryWatcherSettings {
 
 /// Which live monitoring indicators appear as system tray icons. Each control
 /// is independent. The defaults keep the existing Live Memory Watcher on for
-/// users who upgrade from older versions.
+/// users who upgrade from older versions. Older settings files that still
+/// contain the removed `processor` field load safely: serde ignores the
+/// unknown field, so the saved memory and CPU choices are kept.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrayMonitoringSettings {
@@ -308,8 +310,6 @@ pub struct TrayMonitoringSettings {
     pub memory: bool,
     /// Live CPU Usage Watcher: overall system CPU utilization percentage.
     pub cpu: bool,
-    /// Live Processor Usage Watcher: average logical-processor utilization.
-    pub processor: bool,
 }
 
 impl Default for TrayMonitoringSettings {
@@ -317,18 +317,17 @@ impl Default for TrayMonitoringSettings {
         Self {
             memory: true,
             cpu: false,
-            processor: false,
         }
     }
 }
 
 impl TrayMonitoringSettings {
     pub fn any_enabled(&self) -> bool {
-        self.memory || self.cpu || self.processor
+        self.memory || self.cpu
     }
 
     pub fn count(&self) -> usize {
-        usize::from(self.memory) + usize::from(self.cpu) + usize::from(self.processor)
+        usize::from(self.memory) + usize::from(self.cpu)
     }
 }
 
@@ -965,12 +964,11 @@ mod tests {
     }
 
     #[test]
-    fn tray_monitoring_defaults_and_all_eight_combinations_persist() {
+    fn tray_monitoring_defaults_and_all_four_combinations_persist() {
         // Existing users keep the Live Memory Watcher only.
         let defaults = Settings::default();
         assert!(defaults.tray_monitoring.memory);
         assert!(!defaults.tray_monitoring.cpu);
-        assert!(!defaults.tray_monitoring.processor);
         let old = r#"{"theme":"dark"}"#;
         let migrated: Settings = serde_json::from_str(old).unwrap();
         assert_eq!(migrated.tray_monitoring, TrayMonitoringSettings::default());
@@ -980,30 +978,42 @@ mod tests {
         let mut seen = 0usize;
         for memory in [false, true] {
             for cpu in [false, true] {
-                for processor in [false, true] {
-                    let mut s = Settings::default();
-                    s.tray_monitoring = TrayMonitoringSettings {
-                        memory,
-                        cpu,
-                        processor,
-                    };
-                    assert_eq!(
-                        s.tray_monitoring.count(),
-                        usize::from(memory) + usize::from(cpu) + usize::from(processor)
-                    );
-                    assert_eq!(s.tray_monitoring.any_enabled(), memory || cpu || processor);
-                    s.save(&file).unwrap();
-                    let (loaded, warning) = Settings::load(&file);
-                    assert!(warning.is_none());
-                    assert_eq!(loaded.tray_monitoring.memory, memory);
-                    assert_eq!(loaded.tray_monitoring.cpu, cpu);
-                    assert_eq!(loaded.tray_monitoring.processor, processor);
-                    seen += 1;
-                }
+                let mut s = Settings::default();
+                s.tray_monitoring = TrayMonitoringSettings { memory, cpu };
+                assert_eq!(
+                    s.tray_monitoring.count(),
+                    usize::from(memory) + usize::from(cpu)
+                );
+                assert_eq!(s.tray_monitoring.any_enabled(), memory || cpu);
+                s.save(&file).unwrap();
+                let (loaded, warning) = Settings::load(&file);
+                assert!(warning.is_none());
+                assert_eq!(loaded.tray_monitoring.memory, memory);
+                assert_eq!(loaded.tray_monitoring.cpu, cpu);
+                seen += 1;
             }
         }
-        assert_eq!(seen, 8);
+        assert_eq!(seen, 4);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn settings_with_removed_processor_watcher_keep_memory_and_cpu_choices() {
+        // A v2.14 settings file may contain the removed `processor` field.
+        // Loading it must keep the saved Memory and CPU choices and drop the
+        // obsolete field from the next save.
+        let legacy = r#"{"tray_monitoring":{"memory":false,"cpu":true,"processor":true}}"#;
+        let loaded: Settings = serde_json::from_str(legacy).unwrap();
+        assert!(!loaded.tray_monitoring.memory);
+        assert!(loaded.tray_monitoring.cpu);
+        let saved = serde_json::to_string(&loaded).unwrap();
+        assert!(!saved.contains("processor"));
+
+        let legacy = r#"{"tray_monitoring":{"memory":false,"cpu":false,"processor":true}}"#;
+        let loaded: Settings = serde_json::from_str(legacy).unwrap();
+        assert!(!loaded.tray_monitoring.memory);
+        assert!(!loaded.tray_monitoring.cpu);
+        assert_eq!(loaded.tray_monitoring.count(), 0);
     }
 
     #[test]

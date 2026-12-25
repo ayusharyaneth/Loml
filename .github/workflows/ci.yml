@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.14.1"
+  APP_VERSION: "2.15.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.14.1-x64.exe
+            installer: Deryxen-v2.15.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.14.1-ARM64.exe
+            installer: Deryxen-v2.15.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,14 +170,13 @@ jobs:
 
             ### Highlights
 
-            - **Live Memory Watcher:** shows overall physical RAM usage as bright green digits on a dark rounded square. It updates only when the rounded percentage changes and shows `N/A` when memory data is unavailable.
-            - **Live CPU Usage Watcher:** shows overall system CPU utilization from Windows system time counters, using the same compact icon design.
-            - **Live Processor Usage Watcher:** shows the average utilization across all logical processors from per-processor Windows counters. It is a separate indicator from overall CPU usage.
-            - **Independent tray settings:** Settings > System Tray Monitoring has one toggle for each watcher. Any combination works, including all three or none. Changes apply immediately, save automatically, and restore at startup. Existing users keep the Live Memory Watcher only.
-            - **Fixed duplicate tray icons:** each enabled watcher now owns one persistent tray icon and updates that icon in place, so three enabled watchers show exactly three icons.
-            - **Close keeps Deryxen running:** closing the main window hides it and keeps enabled watchers active. Use the Exit Deryxen action in the main window sidebar to stop monitoring, remove the tray icons and end the process.
-            - **Tray interaction:** left click on any watcher opens the single compact Deryxen Optimizer window. Right click gives Open Deryxen Optimizer, Open Deryxen, Optimize Memory, Settings and Exit Deryxen. Exit stops all monitoring tasks and removes the tray icons cleanly.
-            - **Always available:** monitoring and tray updates continue while the main window is minimized or hidden, and CPU sampling stops when both CPU-based watchers are off.
+            - **Removed the redundant Live Processor Usage Watcher:** processor usage and CPU usage represented the same metric, so the separate processor watcher, its settings field and its per-processor sampling code were removed.
+            - **Two watchers remain:** the Live Memory Watcher shows overall physical RAM usage and the Live CPU Usage Watcher shows overall system CPU utilization. Both keep the existing dark rounded-square icon with bright green digits and update automatically.
+            - **Simplified System Tray Monitoring settings:** Settings > System Tray Monitoring now has exactly two independent toggles, one for the Live Memory Watcher and one for the Live CPU Usage Watcher. All four combinations work: memory only, CPU only, both or none.
+            - **Settings migrate safely:** existing Memory and CPU preferences are kept on upgrade. An old settings file that still contains the removed processor field loads without error, and users who had only the processor watcher enabled end up with no tray icons.
+            - **One tray icon per enabled watcher:** each enabled watcher owns one persistent icon and updates it in place, so memory only shows one icon, CPU only shows one icon, both show two icons and none shows zero icons. No separate Deryxen logo tray icon is added.
+            - **Close keeps Deryxen running:** closing the main window hides it and keeps enabled watchers active. Clicking a watcher opens the compact Deryxen Optimizer window. Use the Exit Deryxen action in the main window sidebar to stop monitoring, remove the tray icons and end the process.
+            - **Stability and cleanup:** removed the obsolete processor monitor code and the per-processor Windows counter dependency. CPU sampling runs only while the Live CPU Usage Watcher is enabled.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

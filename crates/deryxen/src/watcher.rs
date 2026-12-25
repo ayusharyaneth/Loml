@@ -1,12 +1,10 @@
 //! Live monitoring watchers that appear as Windows system tray icons.
 //!
-//! There are three independent indicators, each with its own tray icon:
+//! There are two independent indicators, each with its own tray icon:
 //! - Live Memory Watcher: overall physical RAM usage.
 //! - Live CPU Usage Watcher: overall system CPU utilization.
-//! - Live Processor Usage Watcher: average utilization across logical
-//!   processors from per-processor counters.
 //!
-//! All three use the same compact dark rounded-square icon with bright green
+//! Both use the same compact dark rounded-square icon with bright green
 //! whole-number percentage text. The existing background worker supplies the
 //! readings, so no extra monitoring threads run. Icons are created and removed
 //! on the main thread when the user changes the settings.
@@ -33,31 +31,24 @@ pub const ICON_SIZE: u32 = 32;
 pub enum WatcherKind {
     Memory,
     Cpu,
-    Processor,
 }
 
 impl WatcherKind {
-    pub const ALL: [WatcherKind; 3] = [
-        WatcherKind::Memory,
-        WatcherKind::Cpu,
-        WatcherKind::Processor,
-    ];
+    pub const ALL: [WatcherKind; 2] = [WatcherKind::Memory, WatcherKind::Cpu];
 
     pub fn label(self) -> &'static str {
         match self {
             WatcherKind::Memory => "Live Memory Watcher",
             WatcherKind::Cpu => "Live CPU Usage Watcher",
-            WatcherKind::Processor => "Live Processor Usage Watcher",
         }
     }
 }
 
-/// Independent on/off selection for the three tray watchers.
+/// Independent on/off selection for the two tray watchers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TraySelection {
     pub memory: bool,
     pub cpu: bool,
-    pub processor: bool,
 }
 
 impl TraySelection {
@@ -65,7 +56,6 @@ impl TraySelection {
         Self {
             memory: settings.memory,
             cpu: settings.cpu,
-            processor: settings.processor,
         }
     }
 
@@ -73,17 +63,16 @@ impl TraySelection {
         match kind {
             WatcherKind::Memory => self.memory,
             WatcherKind::Cpu => self.cpu,
-            WatcherKind::Processor => self.processor,
         }
     }
 
     #[allow(dead_code)]
     pub fn any(&self) -> bool {
-        self.memory || self.cpu || self.processor
+        self.memory || self.cpu
     }
 
     pub fn count(&self) -> usize {
-        usize::from(self.memory) + usize::from(self.cpu) + usize::from(self.processor)
+        usize::from(self.memory) + usize::from(self.cpu)
     }
 }
 
@@ -143,22 +132,6 @@ pub fn cpu_tooltip(stats: &CpuStats) -> String {
     }
 }
 
-pub fn processor_tooltip(stats: &CpuStats) -> String {
-    match stats.processor_rounded() {
-        Some(percent) => {
-            let cores = stats.logical_processors();
-            if cores > 0 {
-                format!(
-                    "Deryxen Live Processor Usage Watcher: average {percent}% across {cores} logical processors"
-                )
-            } else {
-                format!("Deryxen Live Processor Usage Watcher: average {percent}%")
-            }
-        }
-        None => "Deryxen Live Processor Usage Watcher: processor usage unavailable".to_string(),
-    }
-}
-
 /// 3x7 bitmap glyphs for the tray digits. Each row is one glyph row.
 fn glyph(ch: char) -> Option<[&'static str; 7]> {
     Some(match ch {
@@ -181,7 +154,7 @@ fn glyph(ch: char) -> Option<[&'static str; 7]> {
 
 /// Render the common watcher icon as top-down RGBA.
 ///
-/// The design is fixed for all three indicators: a dark, near-black rounded
+/// The design is fixed for both indicators: a dark, near-black rounded
 /// square with bright green digits, centered and free of extra symbols. One,
 /// two and three digit values use a scale that keeps every glyph inside the
 /// square.
@@ -286,12 +259,6 @@ pub fn memory_icon_rgba(stats: &MemoryStats) -> (u32, u32, Vec<u8>) {
 #[allow(dead_code)]
 pub fn cpu_icon_rgba(stats: &CpuStats) -> (u32, u32, Vec<u8>) {
     percent_icon_rgba(stats.cpu_rounded())
-}
-
-/// Render the Live Processor Usage Watcher icon as top-down RGBA.
-#[allow(dead_code)]
-pub fn processor_icon_rgba(stats: &CpuStats) -> (u32, u32, Vec<u8>) {
-    percent_icon_rgba(stats.processor_rounded())
 }
 
 static LATEST_MEMORY: Mutex<Option<MemoryStats>> = Mutex::new(None);
@@ -449,13 +416,6 @@ fn initial_value(kind: WatcherKind, status: &Mutex<SharedStatus>) -> (Option<u8>
                 None => (None, cpu_tooltip(&CpuStats::default())),
             }
         }
-        WatcherKind::Processor => {
-            let latest = LATEST_CPU.lock().ok().and_then(|guard| guard.clone());
-            match latest {
-                Some(stats) => (stats.processor_rounded(), processor_tooltip(&stats)),
-                None => (None, processor_tooltip(&CpuStats::default())),
-            }
-        }
     }
 }
 
@@ -597,14 +557,6 @@ impl TrayManager {
                             .unwrap_or_default();
                         (stats.cpu_rounded(), cpu_tooltip(&stats))
                     }
-                    WatcherKind::Processor => {
-                        let stats = LATEST_CPU
-                            .lock()
-                            .ok()
-                            .and_then(|guard| guard.clone())
-                            .unwrap_or_default();
-                        (stats.processor_rounded(), processor_tooltip(&stats))
-                    }
                 };
                 let key = key_for(value);
                 if key != entry.key {
@@ -654,15 +606,14 @@ pub fn update_memory(stats: &MemoryStats) {
     }
 }
 
-/// Store the latest CPU and Processor reading. Both watchers share the
-/// sampler result but each keeps its own value and tooltip.
+/// Store the latest CPU reading for the Live CPU Usage Watcher.
 pub fn update_cpu(stats: &CpuStats) {
     if let Ok(mut latest) = LATEST_CPU.lock() {
         *latest = Some(stats.clone());
     }
 }
 
-/// Forget cached CPU readings when both CPU-based watchers are disabled.
+/// Forget the cached CPU reading when the CPU watcher is disabled.
 pub fn reset_cpu() {
     if let Ok(mut latest) = LATEST_CPU.lock() {
         *latest = None;
@@ -685,16 +636,9 @@ mod tests {
         }
     }
 
-    fn cpu(overall: Option<f32>, per_core: Vec<f32>) -> CpuStats {
-        let average = if per_core.is_empty() {
-            None
-        } else {
-            Some(per_core.iter().sum::<f32>() / per_core.len() as f32)
-        };
+    fn cpu(overall: Option<f32>) -> CpuStats {
         CpuStats {
             total_percent: overall,
-            processor_average_percent: average,
-            per_processor_percent: per_core,
         }
     }
 
@@ -761,11 +705,6 @@ mod tests {
             !green_pixels(&cpu_rgba).is_empty(),
             "CPU N/A must be visible"
         );
-        let (_, _, proc_rgba) = processor_icon_rgba(&CpuStats::default());
-        assert!(
-            !green_pixels(&proc_rgba).is_empty(),
-            "Processor N/A must be visible"
-        );
     }
 
     #[test]
@@ -777,41 +716,27 @@ mod tests {
     }
 
     #[test]
-    fn cpu_and_processor_use_separate_values_and_labels() {
-        // Overall CPU 24%, processor average = (20 + 28) / 2 = 24%,
-        // but a distinct reading keeps them independent.
-        let reading = cpu(Some(24.2), vec![20.0, 28.0]);
+    fn cpu_watcher_uses_official_name_and_tooltip() {
+        let reading = cpu(Some(24.2));
         assert_eq!(reading.cpu_rounded(), Some(24));
-        assert_eq!(reading.processor_rounded(), Some(24));
+        assert_eq!(WatcherKind::Cpu.label(), "Live CPU Usage Watcher");
+        assert_eq!(WatcherKind::Memory.label(), "Live Memory Watcher");
         assert!(cpu_tooltip(&reading).contains("24% CPU used"));
-        assert!(processor_tooltip(&reading).contains("average 24% across 2 logical processors"));
-
-        let different = cpu(Some(31.0), vec![10.0, 30.0]);
-        assert_eq!(different.cpu_rounded(), Some(31));
-        assert_eq!(different.processor_rounded(), Some(20));
-        assert_eq!(key_for(different.cpu_rounded()), "31");
-        assert_eq!(key_for(different.processor_rounded()), "20");
+        assert!(cpu_tooltip(&CpuStats::default()).contains("unavailable"));
     }
 
     #[test]
-    fn all_eight_watcher_combinations_are_independent() {
+    fn all_four_watcher_combinations_are_independent() {
         for memory in [false, true] {
             for cpu_on in [false, true] {
-                for processor in [false, true] {
-                    let selection = TraySelection {
-                        memory,
-                        cpu: cpu_on,
-                        processor,
-                    };
-                    assert_eq!(selection.enabled(WatcherKind::Memory), memory);
-                    assert_eq!(selection.enabled(WatcherKind::Cpu), cpu_on);
-                    assert_eq!(selection.enabled(WatcherKind::Processor), processor);
-                    assert_eq!(
-                        selection.count(),
-                        usize::from(memory) + usize::from(cpu_on) + usize::from(processor)
-                    );
-                    assert_eq!(selection.any(), memory || cpu_on || processor);
-                }
+                let selection = TraySelection {
+                    memory,
+                    cpu: cpu_on,
+                };
+                assert_eq!(selection.enabled(WatcherKind::Memory), memory);
+                assert_eq!(selection.enabled(WatcherKind::Cpu), cpu_on);
+                assert_eq!(selection.count(), usize::from(memory) + usize::from(cpu_on));
+                assert_eq!(selection.any(), memory || cpu_on);
             }
         }
     }
@@ -822,19 +747,7 @@ mod tests {
         let selection = TraySelection::from_settings(&settings);
         assert!(selection.memory);
         assert!(!selection.cpu);
-        assert!(!selection.processor);
         assert_eq!(selection.count(), 1);
-    }
-
-    #[test]
-    fn processor_watcher_uses_official_name() {
-        assert_eq!(
-            WatcherKind::Processor.label(),
-            "Live Processor Usage Watcher"
-        );
-        let text = processor_tooltip(&cpu(Some(24.0), vec![24.0]));
-        assert!(text.contains("Live Processor Usage Watcher"));
-        assert!(!text.contains("Monitor"));
     }
 
     #[test]
