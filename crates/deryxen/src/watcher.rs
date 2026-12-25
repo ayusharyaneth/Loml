@@ -723,6 +723,11 @@ pub fn update_memory(stats: &MemoryStats) {
     }
 }
 
+/// Read the latest CPU reading cached for the Live CPU Usage Watcher.
+pub fn latest_cpu() -> Option<CpuStats> {
+    LATEST_CPU.lock().ok().and_then(|guard| guard.clone())
+}
+
 /// Store the latest CPU reading for the Live CPU Usage Watcher.
 pub fn update_cpu(stats: &CpuStats) {
     if let Ok(mut latest) = LATEST_CPU.lock() {

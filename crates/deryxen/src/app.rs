@@ -233,6 +233,12 @@ pub struct DeryxenApp {
     pub(crate) db: Arc<Mutex<HistoryStore>>,
     pub(crate) screen: Screen,
     pub(crate) screen_started: Instant,
+    /// True while the Overview dashboard is being edited.
+    pub(crate) dashboard_edit: bool,
+    /// Draft block order while editing; committed on Done.
+    pub(crate) dashboard_draft: Vec<String>,
+    /// True while the Add Block list is expanded in edit mode.
+    pub(crate) dashboard_add_open: bool,
     pub(crate) dark: bool,
     pub(crate) palette: Palette,
 
@@ -396,6 +402,9 @@ impl DeryxenApp {
             db,
             screen: Screen::Dashboard,
             screen_started: Instant::now(),
+            dashboard_edit: false,
+            dashboard_draft: Vec::new(),
+            dashboard_add_open: false,
             dark: palette.is_dark,
             palette,
             memory,

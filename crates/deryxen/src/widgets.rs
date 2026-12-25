@@ -14,7 +14,6 @@ pub enum Icon {
     Dashboard,
     Memory,
     Battery,
-    History,
     Settings,
     Close,
     Trash,
@@ -1259,10 +1258,6 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             boxed(0.07, 0.30, 0.81, 0.72, 0.22, false);
             boxed(0.86, 0.42, 0.95, 0.60, 0.3, true);
             boxed(0.16, 0.39, 0.52, 0.63, 0.14, true);
-        }
-        Icon::History => {
-            painter.circle_stroke(pt(0.5, 0.5), w * 0.37, stroke);
-            polyline(&[(0.5, 0.27), (0.5, 0.51), (0.68, 0.62)]);
         }
         Icon::Settings => {
             for (y, x) in [(0.26f32, 0.36f32), (0.50, 0.66), (0.74, 0.44)] {

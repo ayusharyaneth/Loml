@@ -331,6 +331,79 @@ impl TrayMonitoringSettings {
     }
 }
 
+/// Dashboard layout for the Overview tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DashboardSettings {
+    /// Ordered list of enabled dashboard block identifiers.
+    pub blocks: Vec<String>,
+}
+
+impl Default for DashboardSettings {
+    fn default() -> Self {
+        Self {
+            blocks: default_dashboard_blocks(),
+        }
+    }
+}
+
+/// All dashboard block identifiers that Deryxen can show.
+pub const DASHBOARD_BLOCKS: &[&str] = &[
+    "system_overview",
+    "memory",
+    "cpu",
+    "storage",
+    "battery",
+    "quick_actions",
+    "memory_cleaner",
+    "drive_cleaner",
+    "system_info",
+];
+
+/// Default Overview layout. Only the most useful blocks, in a sensible order.
+pub fn default_dashboard_blocks() -> Vec<String> {
+    vec![
+        "system_overview".to_string(),
+        "memory".to_string(),
+        "cpu".to_string(),
+        "storage".to_string(),
+        "battery".to_string(),
+        "quick_actions".to_string(),
+    ]
+}
+
+/// Human-readable name for a dashboard block.
+pub fn dashboard_block_name(id: &str) -> &'static str {
+    match id {
+        "system_overview" => "System Overview",
+        "memory" => "Memory Usage",
+        "cpu" => "CPU Usage",
+        "storage" => "Storage Overview",
+        "battery" => "Battery Status",
+        "quick_actions" => "Quick Actions",
+        "memory_cleaner" => "Memory Cleaner",
+        "drive_cleaner" => "Drive Cleaner",
+        "system_info" => "System Information",
+        _ => "Unknown block",
+    }
+}
+
+/// Short description for the Add Block dialog.
+pub fn dashboard_block_description(id: &str) -> &'static str {
+    match id {
+        "system_overview" => "Device and operating system information.",
+        "memory" => "Live physical RAM utilization.",
+        "cpu" => "Live CPU utilization.",
+        "storage" => "Drive capacity and utilization.",
+        "battery" => "Battery percentage and charging state.",
+        "quick_actions" => "Shortcuts to frequently used features.",
+        "memory_cleaner" => "Memory Cleaner shortcut and status.",
+        "drive_cleaner" => "Drive Cleaner shortcut and status.",
+        "system_info" => "Additional hardware and system details.",
+        _ => "",
+    }
+}
+
 /// Time unit for the automatic memory optimization interval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -461,6 +534,7 @@ pub struct Settings {
     pub memory_watcher: MemoryWatcherSettings,
     pub tray_monitoring: TrayMonitoringSettings,
     pub auto_memory: AutoMemorySettings,
+    pub dashboard: DashboardSettings,
 }
 
 impl Default for Settings {
@@ -480,6 +554,7 @@ impl Default for Settings {
             memory_watcher: MemoryWatcherSettings::default(),
             tray_monitoring: TrayMonitoringSettings::default(),
             auto_memory: AutoMemorySettings::default(),
+            dashboard: DashboardSettings::default(),
         }
     }
 }
@@ -539,6 +614,21 @@ impl Settings {
             self.updates.last_checked = None;
         }
         self.auto_memory.sanitize();
+        // Keep only known dashboard blocks, drop duplicates, fall back to the
+        // default layout when nothing valid remains.
+        let mut seen = std::collections::HashSet::new();
+        let mut cleaned: Vec<String> = self
+            .dashboard
+            .blocks
+            .iter()
+            .filter(|id| DASHBOARD_BLOCKS.contains(&id.as_str()))
+            .filter(|id| seen.insert((*id).clone()))
+            .cloned()
+            .collect();
+        if cleaned.is_empty() {
+            cleaned = default_dashboard_blocks();
+        }
+        self.dashboard.blocks = cleaned;
         self.wellbeing.idle_seconds = self.wellbeing.idle_seconds.clamp(15, 600);
         self.wellbeing.exclusions = self
             .wellbeing
