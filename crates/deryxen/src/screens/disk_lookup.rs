@@ -477,6 +477,21 @@ impl DeryxenApp {
 
     fn disk_lookup_overview_ui(&mut self, ui: &mut Ui, p: &Palette) {
         if let Some(scan) = &self.disk_lookup.scan {
+            if !scan.errors.is_empty() {
+                widgets::card_frame(p).show(ui, |ui| {
+                    widgets::card_title(
+                        ui,
+                        "Scan warnings",
+                        Some(&format!("{}", scan.errors.len())),
+                        p,
+                    );
+                    ui.add_space(6.0);
+                    for e in scan.errors.iter().take(8) {
+                        widgets::label(ui, e.clone(), font_regular(11.5), p.text_muted);
+                    }
+                });
+                ui.add_space(12.0);
+            }
             let mut by_cat: std::collections::BTreeMap<String, (u64, u64)> =
                 std::collections::BTreeMap::new();
             for f in &scan.files {
@@ -519,6 +534,17 @@ impl DeryxenApp {
                 }
             });
             ui.add_space(12.0);
+            if scan.files.is_empty() {
+                widgets::card_frame(p).show(ui, |ui| {
+                    widgets::label(
+                        ui,
+                        "No files were found for this scan. Check the path and permissions.",
+                        font_regular(13.0),
+                        p.text_muted,
+                    );
+                });
+                ui.add_space(12.0);
+            }
             widgets::card_frame(p).show(ui, |ui| {
                 widgets::card_title(ui, "Largest folders", None, p);
                 ui.add_space(8.0);
