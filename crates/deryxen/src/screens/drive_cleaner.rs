@@ -119,15 +119,82 @@ impl DeryxenApp {
 
         if self.drive_scanning {
             widgets::card_frame(&p).show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.0);
                     ui.spinner();
-                    widgets::label(ui, "Scanning storage locations…", font_medium(14.0), p.text);
+                    ui.add_space(12.0);
+                    widgets::label(ui, "Looking around your PC...", font_bold(18.0), p.text);
+                    ui.add_space(6.0);
+                    widgets::label(
+                        ui,
+                        "Scanning storage locations…",
+                        font_regular(12.5),
+                        p.text_muted,
+                    );
+                    ui.add_space(24.0);
                 });
             });
             ui.add_space(12.0);
         }
 
+        let has_blocked = self
+            .drive_scan
+            .as_ref()
+            .map(|s| s.categories.iter().any(|c| c.blocked))
+            .unwrap_or(false);
+        if has_blocked && !self.elevated {
+            widgets::card_frame(&p).show(ui, |ui| {
+                widgets::label(
+                    ui,
+                    "Windows keeps some of the biggest leftovers locked.",
+                    font_medium(13.0),
+                    p.warning,
+                );
+                ui.add_space(4.0);
+                widgets::label(
+                    ui,
+                    "Restart Deryxen as administrator to check Windows Update files too.",
+                    font_regular(12.0),
+                    p.text_muted,
+                );
+                ui.add_space(8.0);
+                if widgets::button(ui, "Restart as Admin", BtnKind::Secondary, &p, true).clicked() {
+                    self.elevate_and_restart(ui.ctx());
+                }
+            });
+            ui.add_space(12.0);
+        }
+
         // Results
+        if let Some(scan) = &self.drive_scan {
+            let safe_total: u64 = scan
+                .categories
+                .iter()
+                .filter(|c| {
+                    c.safety == deryxen_core::drive_cleaner::SafetyClass::Safe && !c.blocked
+                })
+                .map(|c| c.total_size)
+                .sum();
+            widgets::card_frame(&p).show(ui, |ui| {
+                widgets::label(ui, "We found", font_regular(12.5), p.text_muted);
+                ui.add_space(4.0);
+                widgets::label(
+                    ui,
+                    format!("{} safe to clean", format::bytes(safe_total)),
+                    font_bold(20.0),
+                    p.text,
+                );
+                ui.add_space(4.0);
+                widgets::label(
+                    ui,
+                    "That's everything we found.",
+                    font_regular(12.0),
+                    p.text_muted,
+                );
+            });
+            ui.add_space(12.0);
+        }
+
         if let Some(scan) = &mut self.drive_scan {
             let total = scan.total_size;
             widgets::card_frame(&p).show(ui, |ui| {
@@ -223,6 +290,22 @@ impl DeryxenApp {
                                 p.text_muted,
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let safety_text = match cat.safety {
+                                    deryxen_core::drive_cleaner::SafetyClass::Safe => "SAFE",
+                                    deryxen_core::drive_cleaner::SafetyClass::Review => "REVIEW",
+                                    deryxen_core::drive_cleaner::SafetyClass::NeedsAdmin => {
+                                        "NEEDS ADMIN"
+                                    }
+                                };
+                                let safety_color = match cat.safety {
+                                    deryxen_core::drive_cleaner::SafetyClass::Safe => p.success,
+                                    deryxen_core::drive_cleaner::SafetyClass::Review => p.warning,
+                                    deryxen_core::drive_cleaner::SafetyClass::NeedsAdmin => {
+                                        p.danger
+                                    }
+                                };
+                                widgets::label(ui, safety_text, font_mono(11.0), safety_color);
+                                ui.add_space(8.0);
                                 widgets::label(
                                     ui,
                                     format::bytes(cat.total_size),
