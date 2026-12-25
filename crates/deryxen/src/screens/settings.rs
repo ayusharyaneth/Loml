@@ -631,7 +631,7 @@ impl DeryxenApp {
         }
     }
 
-    /// System Tray Monitoring section: three independent watcher toggles.
+    /// System Tray Monitoring section: two independent watcher toggles.
     /// Every change saves at once and updates the tray without a restart.
     pub(crate) fn tray_monitoring_settings_ui(&mut self, ui: &mut Ui, p: &Palette) {
         let mut changed = false;
@@ -657,16 +657,6 @@ impl DeryxenApp {
                 ) {
                     changed = true;
                 }
-                widgets::row_divider(ui, p);
-                if setting_toggle(
-                    ui,
-                    "Live Processor Usage Watcher",
-                    "Shows the average utilization across all logical processors. Click the icon to open Deryxen Optimizer.",
-                    &mut monitoring.processor,
-                    p,
-                ) {
-                    changed = true;
-                }
             });
         }
 
@@ -677,7 +667,7 @@ impl DeryxenApp {
         ui.add_space(8.0);
         widgets::label(
             ui,
-            "Each enabled watcher adds one separate tray icon. Changes take effect immediately and save automatically. The CPU and Processor readings run only while their watchers are enabled.",
+            "Each enabled watcher adds one separate tray icon. Changes take effect immediately and save automatically. The CPU reading runs only while the CPU Usage Watcher is enabled.",
             font_regular(12.0),
             p.text_faint,
         );

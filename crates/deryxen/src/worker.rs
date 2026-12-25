@@ -41,8 +41,8 @@ pub struct RuntimeConfig {
     pub wellbeing_enabled: bool,
     pub wellbeing_idle_ms: u32,
     pub wellbeing_exclusions: Vec<String>,
-    /// True while at least one CPU-based tray watcher is enabled.
-    pub cpu_watchers_enabled: bool,
+    /// True while the Live CPU Usage Watcher is enabled.
+    pub cpu_watcher_enabled: bool,
 }
 
 impl From<&Settings> for RuntimeConfig {
@@ -67,7 +67,7 @@ impl From<&Settings> for RuntimeConfig {
             wellbeing_enabled: s.wellbeing.enabled,
             wellbeing_idle_ms: s.wellbeing.idle_seconds.saturating_mul(1000),
             wellbeing_exclusions: s.wellbeing.exclusions.clone(),
-            cpu_watchers_enabled: s.tray_monitoring.cpu || s.tray_monitoring.processor,
+            cpu_watcher_enabled: s.tray_monitoring.cpu,
         }
     }
 }
@@ -195,10 +195,9 @@ impl Worker {
                 self.send(AppEvent::Memory(memory));
                 next_memory = Instant::now() + Duration::from_secs(2);
             }
-            // Sample CPU only while a CPU-based tray watcher is enabled. One
-            // sampler feeds both the CPU and Processor indicators.
+            // Sample CPU only while the Live CPU Usage Watcher is enabled.
             if now >= next_cpu {
-                if self.cfg().cpu_watchers_enabled {
+                if self.cfg().cpu_watcher_enabled {
                     let stats = self.cpu_sampler.sample();
                     crate::watcher::update_cpu(&stats);
                 } else {
