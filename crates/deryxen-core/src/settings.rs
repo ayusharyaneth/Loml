@@ -331,6 +331,119 @@ impl TrayMonitoringSettings {
     }
 }
 
+/// Time unit for the automatic memory optimization interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum IntervalUnit {
+    #[default]
+    Minutes,
+    Hours,
+}
+
+impl IntervalUnit {
+    pub fn label(self) -> &'static str {
+        match self {
+            IntervalUnit::Minutes => "Minutes",
+            IntervalUnit::Hours => "Hours",
+        }
+    }
+}
+
+/// Smallest and largest accepted automatic optimization interval, in minutes.
+pub const MIN_AUTO_INTERVAL_MINUTES: u32 = 5;
+pub const MAX_AUTO_INTERVAL_MINUTES: u32 = 1440;
+
+/// Automatic scheduled memory optimization settings. The scheduler runs in
+/// the existing background worker while Deryxen stays open in the background.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoMemorySettings {
+    pub enabled: bool,
+    pub value: u32,
+    pub unit: IntervalUnit,
+}
+
+impl Default for AutoMemorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            value: 1,
+            unit: IntervalUnit::Hours,
+        }
+    }
+}
+
+impl AutoMemorySettings {
+    /// Configured interval in minutes. Callers validate before using it.
+    pub fn interval_minutes(&self) -> u32 {
+        match self.unit {
+            IntervalUnit::Minutes => self.value,
+            IntervalUnit::Hours => self.value.saturating_mul(60),
+        }
+    }
+
+    pub fn interval_seconds(&self) -> u64 {
+        u64::from(self.interval_minutes()) * 60
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        validate_auto_interval(self.value, self.unit)
+    }
+
+    /// Replace an invalid stored interval with safe defaults so a hand-edited
+    /// file cannot schedule excessively frequent optimizations.
+    pub fn sanitize(&mut self) {
+        if self.validate().is_err() {
+            let defaults = Self::default();
+            self.value = defaults.value;
+            self.unit = defaults.unit;
+        }
+    }
+}
+
+/// Check a numeric interval value with its unit. Returns a clear message when
+/// the interval is outside the accepted range.
+pub fn validate_auto_interval(value: u32, unit: IntervalUnit) -> Result<(), String> {
+    let minutes = match unit {
+        IntervalUnit::Minutes => value,
+        IntervalUnit::Hours => value.saturating_mul(60),
+    };
+    if minutes < MIN_AUTO_INTERVAL_MINUTES {
+        return Err(match unit {
+            IntervalUnit::Minutes => {
+                format!("The interval must be at least {MIN_AUTO_INTERVAL_MINUTES} minutes.")
+            }
+            IntervalUnit::Hours => "The interval must be at least 1 hour (60 minutes).".to_string(),
+        });
+    }
+    if minutes > MAX_AUTO_INTERVAL_MINUTES {
+        return Err(match unit {
+            IntervalUnit::Minutes => format!(
+                "The interval must be at most {MAX_AUTO_INTERVAL_MINUTES} minutes (24 hours)."
+            ),
+            IntervalUnit::Hours => "The interval must be at most 24 hours.".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Parse and validate the custom interval text field. Rejects empty, zero,
+/// negative, fractional and out-of-range values instead of replacing them.
+pub fn parse_auto_interval(text: &str, unit: IntervalUnit) -> Result<u32, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a number for the interval.".to_string());
+    }
+    if !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Enter a whole number with no sign, spaces or decimal point.".to_string());
+    }
+    let value: u32 = trimmed
+        .parse()
+        .map_err(|_| "That number is too large. Enter a smaller whole number.".to_string())?;
+    validate_auto_interval(value, unit)?;
+    Ok(value)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -347,6 +460,7 @@ pub struct Settings {
     pub wellbeing: WellbeingSettings,
     pub memory_watcher: MemoryWatcherSettings,
     pub tray_monitoring: TrayMonitoringSettings,
+    pub auto_memory: AutoMemorySettings,
 }
 
 impl Default for Settings {
@@ -365,6 +479,7 @@ impl Default for Settings {
             wellbeing: WellbeingSettings::default(),
             memory_watcher: MemoryWatcherSettings::default(),
             tray_monitoring: TrayMonitoringSettings::default(),
+            auto_memory: AutoMemorySettings::default(),
         }
     }
 }
@@ -423,6 +538,7 @@ impl Settings {
         if matches!(self.updates.last_checked, Some(ts) if ts <= 0) {
             self.updates.last_checked = None;
         }
+        self.auto_memory.sanitize();
         self.wellbeing.idle_seconds = self.wellbeing.idle_seconds.clamp(15, 600);
         self.wellbeing.exclusions = self
             .wellbeing
@@ -1014,6 +1130,95 @@ mod tests {
         assert!(!loaded.tray_monitoring.memory);
         assert!(!loaded.tray_monitoring.cpu);
         assert_eq!(loaded.tray_monitoring.count(), 0);
+    }
+
+    #[test]
+    fn auto_memory_interval_presets_and_custom_values() {
+        // Presets: 5 minutes, 30 minutes, 1 hour, 2 hours.
+        for (value, unit, minutes) in [
+            (5, IntervalUnit::Minutes, 5),
+            (30, IntervalUnit::Minutes, 30),
+            (1, IntervalUnit::Hours, 60),
+            (2, IntervalUnit::Hours, 120),
+        ] {
+            assert_eq!(parse_auto_interval(&value.to_string(), unit), Ok(value));
+            let settings = AutoMemorySettings {
+                enabled: true,
+                value,
+                unit,
+            };
+            assert_eq!(settings.interval_minutes(), minutes);
+            assert_eq!(settings.interval_seconds(), u64::from(minutes) * 60);
+        }
+        // Custom intervals in both units.
+        assert_eq!(parse_auto_interval("15", IntervalUnit::Minutes), Ok(15));
+        assert_eq!(parse_auto_interval("45", IntervalUnit::Minutes), Ok(45));
+        assert_eq!(parse_auto_interval("3", IntervalUnit::Hours), Ok(3));
+        assert_eq!(parse_auto_interval("6", IntervalUnit::Hours), Ok(6));
+        assert_eq!(parse_auto_interval("1440", IntervalUnit::Minutes), Ok(1440));
+        assert_eq!(parse_auto_interval("24", IntervalUnit::Hours), Ok(24));
+        assert_eq!(parse_auto_interval(" 15 ", IntervalUnit::Minutes), Ok(15));
+    }
+
+    #[test]
+    fn auto_memory_rejects_empty_zero_negative_and_out_of_range_values() {
+        for text in ["", "   ", "0", "-5", "-1", "1.5", "abc", "1e3", "0x10"] {
+            assert!(
+                parse_auto_interval(text, IntervalUnit::Minutes).is_err(),
+                "minutes input {text:?} must be rejected"
+            );
+            assert!(
+                parse_auto_interval(text, IntervalUnit::Hours).is_err(),
+                "hours input {text:?} must be rejected"
+            );
+        }
+        // Minimum and maximum boundaries.
+        assert!(parse_auto_interval("4", IntervalUnit::Minutes).is_err());
+        assert!(parse_auto_interval("1441", IntervalUnit::Minutes).is_err());
+        assert!(parse_auto_interval("25", IntervalUnit::Hours).is_err());
+        assert!(parse_auto_interval("999999999999", IntervalUnit::Minutes).is_err());
+        // Messages are clear and name the real limit.
+        let err = parse_auto_interval("3", IntervalUnit::Minutes).unwrap_err();
+        assert!(err.contains("at least 5 minutes"));
+        let err = parse_auto_interval("48", IntervalUnit::Hours).unwrap_err();
+        assert!(err.contains("at most 24 hours"));
+        let err = parse_auto_interval("", IntervalUnit::Minutes).unwrap_err();
+        assert!(err.contains("Enter a number"));
+    }
+
+    #[test]
+    fn auto_memory_settings_persist_and_migrate_safely() {
+        let defaults = Settings::default();
+        assert!(!defaults.auto_memory.enabled);
+        assert_eq!(defaults.auto_memory.interval_minutes(), 60);
+        // Older settings files get the safe defaults.
+        let old = r#"{"theme":"dark"}"#;
+        let parsed: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.auto_memory, AutoMemorySettings::default());
+
+        let dir = std::env::temp_dir().join(format!("deryxen-test-auto-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut s = Settings::default();
+        s.auto_memory = AutoMemorySettings {
+            enabled: true,
+            value: 15,
+            unit: IntervalUnit::Minutes,
+        };
+        s.save(&file).unwrap();
+        let (loaded, warning) = Settings::load(&file);
+        assert!(warning.is_none());
+        assert!(loaded.auto_memory.enabled);
+        assert_eq!(loaded.auto_memory.value, 15);
+        assert_eq!(loaded.auto_memory.unit, IntervalUnit::Minutes);
+        assert_eq!(loaded.auto_memory.interval_seconds(), 900);
+
+        // Invalid stored values are replaced with safe defaults on load.
+        s.auto_memory.value = 0;
+        s.save(&file).unwrap();
+        let (loaded, _) = Settings::load(&file);
+        assert_eq!(loaded.auto_memory.value, 1);
+        assert_eq!(loaded.auto_memory.unit, IntervalUnit::Hours);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

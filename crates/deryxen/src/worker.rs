@@ -43,6 +43,10 @@ pub struct RuntimeConfig {
     pub wellbeing_exclusions: Vec<String>,
     /// True while the Live CPU Usage Watcher is enabled.
     pub cpu_watcher_enabled: bool,
+    /// True while automatic scheduled memory optimization is enabled.
+    pub scheduled_optimize: bool,
+    /// Recurring interval for scheduled optimization, in seconds.
+    pub scheduled_interval_secs: i64,
 }
 
 impl From<&Settings> for RuntimeConfig {
@@ -68,6 +72,8 @@ impl From<&Settings> for RuntimeConfig {
             wellbeing_idle_ms: s.wellbeing.idle_seconds.saturating_mul(1000),
             wellbeing_exclusions: s.wellbeing.exclusions.clone(),
             cpu_watcher_enabled: s.tray_monitoring.cpu,
+            scheduled_optimize: s.auto_memory.enabled && s.auto_memory.validate().is_ok(),
+            scheduled_interval_secs: s.auto_memory.interval_seconds().max(5 * 60) as i64,
         }
     }
 }
@@ -126,6 +132,9 @@ pub fn spawn_worker(
                 network_was_enabled: true,
                 wellbeing: WellbeingRecorder::new(),
                 cpu_sampler: CpuSampler::new(),
+                schedule: ScheduleState::new(),
+                next_schedule_check: Instant::now(),
+                last_clean_at: None,
             };
             worker.run();
         }) {
@@ -157,6 +166,68 @@ struct Worker {
     network_was_enabled: bool,
     wellbeing: WellbeingRecorder,
     cpu_sampler: CpuSampler,
+    schedule: ScheduleState,
+    next_schedule_check: Instant,
+    last_clean_at: Option<Instant>,
+}
+
+/// Minimum gap between any two timer checks on the worker thread.
+const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Recurring timer for automatic scheduled memory optimization. It lives on
+/// the existing worker thread, so there is only one scheduler instance and it
+/// keeps running while the main window is minimized or hidden.
+pub(crate) struct ScheduleState {
+    key: (bool, i64),
+    next_due: Option<Instant>,
+    initialized: bool,
+}
+
+impl ScheduleState {
+    pub(crate) fn new() -> Self {
+        Self {
+            key: (false, 0),
+            next_due: None,
+            initialized: false,
+        }
+    }
+
+    /// Apply the current enabled flag and interval. A change resets the next
+    /// execution time so a new interval takes effect immediately.
+    pub(crate) fn sync(&mut self, enabled: bool, interval_secs: i64, now: Instant) {
+        let interval_secs = interval_secs.max(5 * 60);
+        let key = (enabled, interval_secs);
+        if !self.initialized || self.key != key {
+            self.initialized = true;
+            self.key = key;
+            self.next_due = if enabled {
+                Some(now + Duration::from_secs(interval_secs as u64))
+            } else {
+                None
+            };
+        }
+    }
+
+    /// True once the current interval elapsed. Advances the next due time so
+    /// one due period triggers one optimization.
+    pub(crate) fn due(&mut self, now: Instant) -> bool {
+        let (enabled, interval_secs) = self.key;
+        if !enabled {
+            return false;
+        }
+        match self.next_due {
+            Some(due) if now >= due => {
+                self.next_due = Some(now + Duration::from_secs(interval_secs.max(1) as u64));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn is_armed(&self) -> bool {
+        self.key.0 && self.next_due.is_some()
+    }
 }
 
 impl Worker {
@@ -226,6 +297,38 @@ impl Worker {
                 self.poll_wellbeing();
                 next_wellbeing = Instant::now() + Duration::from_secs(1);
             }
+            // Automatic scheduled memory optimization. Checked at most once a
+            // second on this worker thread and only while enabled.
+            if Instant::now() >= self.next_schedule_check {
+                let check_now = Instant::now();
+                self.next_schedule_check = check_now + SCHEDULE_CHECK_INTERVAL;
+                let cfg = self.cfg();
+                self.schedule.sync(
+                    cfg.scheduled_optimize,
+                    cfg.scheduled_interval_secs,
+                    check_now,
+                );
+                if self.schedule.due(check_now) {
+                    let cleaning = self.status.lock().map(|s| s.cleaning).unwrap_or(true);
+                    let recently_cleaned = self
+                        .last_clean_at
+                        .is_some_and(|at| check_now.duration_since(at) < Duration::from_secs(60));
+                    // Never overlap another optimization or run back-to-back.
+                    if !cleaning && !recently_cleaned {
+                        self.execute_clean(
+                            cfg.areas,
+                            cfg.exclusions.clone(),
+                            "Auto (scheduled)",
+                            cfg.run_on_low_priority,
+                        );
+                        let refresh = Instant::now();
+                        next_poll = refresh;
+                        next_processes = refresh;
+                        next_memory = refresh;
+                        next_network = refresh;
+                    }
+                }
+            }
             match self.cmd_rx.recv_timeout(Duration::from_millis(150)) {
                 Ok(WorkerCmd::Clean {
                     areas,
@@ -241,11 +344,13 @@ impl Worker {
                     next_network = Instant::now();
                 }
                 Ok(WorkerCmd::Shutdown) => {
+                    crate::watcher::finish_memory_optimization();
                     self.finish_wellbeing();
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
+                    crate::watcher::finish_memory_optimization();
                     self.finish_wellbeing();
                     break;
                 }
@@ -334,7 +439,10 @@ impl Worker {
 
         // Auto optimization.
         if cfg.auto_optimize && memory.total_bytes > 0 {
+            // The dedicated Automatic Memory Optimization scheduler owns the
+            // interval mode when it is enabled, so do not schedule twice.
             let interval_due = cfg.auto_mode == AutoMode::Interval
+                && !cfg.scheduled_optimize
                 && epoch - self.last_auto_epoch >= cfg.interval_minutes.max(1) * 60;
             let threshold_due = cfg.auto_mode == AutoMode::Threshold
                 && memory.free_percent() <= cfg.free_threshold_percent as f32;
@@ -433,6 +541,10 @@ impl Worker {
         trigger: &str,
         low_priority: bool,
     ) {
+        // One lifecycle for manual, hotkey, Optimizer, tray and scheduled runs:
+        // Idle -> Optimizing -> Refreshing -> Idle. The Live Memory Watcher is
+        // grey from here until the refreshed measurement is stored.
+        crate::watcher::begin_memory_optimization();
         if let Ok(mut status) = self.status.lock() {
             status.cleaning = true;
         }
@@ -444,11 +556,21 @@ impl Worker {
         if low_priority {
             set_priority_low(false);
         }
+        // Refresh the live memory measurement before returning to green.
+        crate::watcher::mark_memory_refreshing();
+        let refreshed = memory_stats();
+        let final_memory = if refreshed.total_bytes > 0 {
+            refreshed
+        } else {
+            report.after
+        };
+        crate::watcher::update_memory(&final_memory);
+        crate::watcher::finish_memory_optimization();
         let areas_ok = report.areas.iter().filter(|a| a.ok).count();
         let areas_total = report.areas.len();
         if let Ok(mut status) = self.status.lock() {
             status.cleaning = false;
-            status.memory = report.after;
+            status.memory = final_memory;
             status.last_clean = Some(CleanOutcome {
                 requested_at: report.requested_at,
                 ok: report.ok,
@@ -461,6 +583,7 @@ impl Worker {
                 areas_total,
             });
         }
+        self.last_clean_at = Some(Instant::now());
         let areas_label = report.areas_label();
         let inserted = self
             .db
@@ -1253,5 +1376,92 @@ mod tests {
             assert_eq!(db.app_usage_day_total(&day).unwrap(), 5_000);
         }
         clean(&path);
+    }
+
+    #[test]
+    fn scheduler_runs_each_preset_and_custom_interval_once_per_period() {
+        let t0 = Instant::now();
+        let intervals = [
+            5 * 60_i64, // 5 minutes
+            30 * 60,    // 30 minutes
+            60 * 60,    // 1 hour
+            120 * 60,   // 2 hours
+            15 * 60,    // custom 15 minutes
+            3 * 3600,   // custom 3 hours
+        ];
+        for interval in intervals {
+            let mut state = ScheduleState::new();
+            state.sync(true, interval, t0);
+            assert!(state.is_armed());
+            assert!(!state.due(t0));
+            assert!(!state.due(t0 + Duration::from_secs(interval as u64 - 1)));
+            let due_at = t0 + Duration::from_secs(interval as u64);
+            assert!(state.due(due_at), "interval {interval}s must trigger");
+            // One due period triggers exactly one run.
+            assert!(!state.due(due_at));
+            assert!(state.due(due_at + Duration::from_secs(interval as u64)));
+        }
+    }
+
+    #[test]
+    fn scheduler_stays_idle_when_disabled_and_reschedules_on_change() {
+        let t0 = Instant::now();
+        let mut state = ScheduleState::new();
+        state.sync(false, 600, t0);
+        assert!(!state.is_armed());
+        assert!(!state.due(t0 + Duration::from_secs(86_400)));
+
+        // Enabling schedules the first run one full interval from now.
+        state.sync(true, 600, t0);
+        assert!(state.is_armed());
+        assert!(!state.due(t0 + Duration::from_secs(599)));
+
+        // Changing the interval while active resets the next run.
+        let change = t0 + Duration::from_secs(300);
+        state.sync(true, 1800, change);
+        assert!(!state.due(t0 + Duration::from_secs(600)));
+        assert!(!state.due(change + Duration::from_secs(1799)));
+        assert!(state.due(change + Duration::from_secs(1800)));
+
+        // Disabling while waiting for the next run clears the timer.
+        state.sync(false, 1800, change + Duration::from_secs(1801));
+        assert!(!state.is_armed());
+        assert!(!state.due(change + Duration::from_secs(90_000)));
+
+        // Re-enabling after a restart starts a fresh interval.
+        let restart = change + Duration::from_secs(100_000);
+        state.sync(true, 7200, restart);
+        assert!(!state.due(restart + Duration::from_secs(7199)));
+        assert!(state.due(restart + Duration::from_secs(7200)));
+    }
+
+    #[test]
+    fn runtime_config_carries_saved_schedule_settings() {
+        use deryxen_core::settings::{AutoMemorySettings, IntervalUnit};
+        let mut settings = Settings::default();
+        assert!(!RuntimeConfig::from(&settings).scheduled_optimize);
+
+        settings.auto_memory = AutoMemorySettings {
+            enabled: true,
+            value: 15,
+            unit: IntervalUnit::Minutes,
+        };
+        let cfg = RuntimeConfig::from(&settings);
+        assert!(cfg.scheduled_optimize);
+        assert_eq!(cfg.scheduled_interval_secs, 900);
+
+        settings.auto_memory = AutoMemorySettings {
+            enabled: true,
+            value: 3,
+            unit: IntervalUnit::Hours,
+        };
+        assert_eq!(
+            RuntimeConfig::from(&settings).scheduled_interval_secs,
+            10_800
+        );
+
+        // Invalid stored values never become an excessive schedule.
+        settings.auto_memory.value = 0;
+        assert_eq!(RuntimeConfig::from(&settings).scheduled_interval_secs, 300);
     }
 }

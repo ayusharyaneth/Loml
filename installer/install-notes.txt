@@ -1,18 +1,27 @@
-Deryxen 2.15.0
+Deryxen 2.16.0
 =============
 
 Deryxen is a native Windows 11 desktop utility with:
 
   * Memory Cleaner     Release cached and unused memory pages with Windows APIs.
-  * Deryxen Optimizer  Compact Optimizer window with live RAM readings, opened
-                       from the main window or by clicking the tray icon.
+  * Deryxen Optimizer  Compact Memory Cleaner window with live RAM readings,
+                       opened from the main window or by clicking the Live
+                       Memory Watcher.
   * Live Memory Watcher  One tray icon with live RAM usage as green digits.
+                       Hover for the compact "Physical Memory : X%" tooltip.
+                       Left click opens the compact Memory Cleaner only.
+                       Digits turn grey while memory optimization runs.
   * Live CPU Usage Watcher  One tray icon with overall CPU usage as green
-                       digits.
-                       Left click on either watcher opens Optimizer; right click
-                       opens the menu. Choose watchers in Settings > System
-                       Tray Monitoring. Closing the main window keeps Deryxen
-                       running; use Exit Deryxen in the sidebar to quit.
+                       digits. Hover for the compact "CPU : X%" tooltip.
+                       Left click opens the main Deryxen window.
+                       Right click opens the watcher menu. Choose watchers in
+                       Settings > System Tray Monitoring.
+  * Automatic Memory Optimization  New Settings section with presets and a
+                       custom Minutes or Hours interval from 5 minutes to
+                       24 hours. Runs while Deryxen stays open in the
+                       background, including when the main window is closed.
+                       Closing the main window keeps Deryxen running; use Exit
+                       Deryxen in the sidebar to quit and stop all monitoring.
   * Battery Monitor    Live battery status, health details and recorded history.
   * Drive Cleaner      Scan and clean disk space safely.
   * Digital Wellbeing  Local screen-time dashboard with app usage history.

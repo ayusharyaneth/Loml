@@ -1,11 +1,12 @@
 //! Settings screen: appearance, startup, global hotkey recorder, battery history and data.
 
-use super::page_header;
+use super::{page_header, text_edit};
 use crate::app::{DeryxenApp, SettingsSection, UpdatePhase};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
 use deryxen_core::settings::{
-    hotkey_from_key, parse_hotkey, HotkeySpec, MemoryWatcherSettings, DEFAULT_HOTKEY,
+    hotkey_from_key, parse_auto_interval, parse_hotkey, HotkeySpec, IntervalUnit,
+    MemoryWatcherSettings, DEFAULT_HOTKEY,
 };
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update as core_update;
@@ -69,6 +70,26 @@ pub(super) fn value_text(ui: &mut Ui, text: String, p: &Palette) {
             widgets::label(ui, text, font_mono_medium(12.5), p.text);
         },
     );
+}
+
+/// Readable interval text for labels and toasts.
+fn interval_summary(value: u32, unit: IntervalUnit) -> String {
+    match unit {
+        IntervalUnit::Minutes => {
+            if value == 1 {
+                "1 minute".to_string()
+            } else {
+                format!("{value} minutes")
+            }
+        }
+        IntervalUnit::Hours => {
+            if value == 1 {
+                "1 hour".to_string()
+            } else {
+                format!("{value} hours")
+            }
+        }
+    }
 }
 
 /// A card with a section title and body. Returns the card rectangle.
@@ -641,7 +662,7 @@ impl DeryxenApp {
                 if setting_toggle(
                     ui,
                     "Live Memory Watcher",
-                    "Shows live physical RAM usage as a percentage. Click the icon to open Deryxen Optimizer.",
+                    "Shows live physical RAM usage as a percentage. Click the icon to open the compact Memory Cleaner (Deryxen Optimizer) only.",
                     &mut monitoring.memory,
                     p,
                 ) {
@@ -651,7 +672,7 @@ impl DeryxenApp {
                 if setting_toggle(
                     ui,
                     "Live CPU Usage Watcher",
-                    "Shows overall system CPU utilization as a percentage. Click the icon to open Deryxen Optimizer.",
+                    "Shows overall system CPU utilization as a percentage. Click the icon to open the main Deryxen window.",
                     &mut monitoring.cpu,
                     p,
                 ) {
@@ -667,7 +688,155 @@ impl DeryxenApp {
         ui.add_space(8.0);
         widgets::label(
             ui,
-            "Each enabled watcher adds one separate tray icon. Changes take effect immediately and save automatically. The CPU reading runs only while the CPU Usage Watcher is enabled.",
+            "Each enabled watcher adds one separate tray icon. Hover an icon to see its live value. Changes take effect immediately and save automatically. The CPU reading runs only while the CPU Usage Watcher is enabled.",
+            font_regular(12.0),
+            p.text_faint,
+        );
+    }
+
+    /// Automatic Memory Optimization section: enable toggle, presets and a
+    /// custom numeric interval with a Minutes/Hours dropdown. Valid changes
+    /// save and reschedule immediately without a restart.
+    pub(crate) fn auto_memory_settings_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        let mut enable_changed: Option<bool> = None;
+        let current = self.settings.auto_memory.clone();
+        let mut enabled = current.enabled;
+        let _ = card(ui, p, |ui| {
+            if setting_toggle(
+                ui,
+                "Enable automatic memory optimization",
+                "Runs the same memory optimization as manual cleaning at a fixed interval while Deryxen stays open, including when the main window is closed.",
+                &mut enabled,
+                p,
+            ) {
+                enable_changed = Some(enabled);
+            }
+        });
+        if let Some(enabled) = enable_changed {
+            self.settings.auto_memory.enabled = enabled;
+            self.save_settings();
+            let note = if enabled {
+                format!(
+                    "Automatic memory optimization is on. It runs every {}.",
+                    interval_summary(
+                        self.settings.auto_memory.value,
+                        self.settings.auto_memory.unit
+                    )
+                )
+            } else {
+                "Automatic memory optimization is off.".to_string()
+            };
+            self.toast(note, Tone::Info);
+        }
+
+        ui.add_space(16.0);
+        let mut pick: Option<(u32, IntervalUnit)> = None;
+        let mut unit_changed = false;
+        let mut text_changed = false;
+        let mut unit = self.auto_unit;
+        let draft = parse_auto_interval(&self.auto_interval_input, unit).ok();
+        let _ = card(ui, p, |ui| {
+            widgets::card_title(
+                ui,
+                "Interval",
+                Some("Pick a preset or enter your own interval. Changes apply immediately and save automatically."),
+                p,
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                for (label, value, preset_unit) in [
+                    ("5 minutes", 5u32, IntervalUnit::Minutes),
+                    ("30 minutes", 30, IntervalUnit::Minutes),
+                    ("1 hour", 1, IntervalUnit::Hours),
+                    ("2 hours", 2, IntervalUnit::Hours),
+                ] {
+                    let selected = draft == Some(value) && unit == preset_unit;
+                    let kind = if selected {
+                        BtnKind::Primary
+                    } else {
+                        BtnKind::Secondary
+                    };
+                    if widgets::button(ui, label, kind, p, true).clicked() {
+                        pick = Some((value, preset_unit));
+                    }
+                }
+            });
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(10.0);
+            widgets::label(ui, "Custom interval", font_medium(13.5), p.text);
+            ui.add_space(3.0);
+            widgets::label(
+                ui,
+                "Enter a whole number and choose Minutes or Hours. The minimum is 5 minutes and the maximum is 24 hours.",
+                font_regular(12.5),
+                p.text_muted,
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let resp = text_edit(ui, &mut self.auto_interval_input, "e.g. 15", 110.0);
+                if resp.changed() {
+                    text_changed = true;
+                }
+                egui::ComboBox::from_id_salt("auto_memory_unit")
+                    .width(110.0)
+                    .selected_text(unit.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut unit, IntervalUnit::Minutes, "Minutes");
+                        ui.selectable_value(&mut unit, IntervalUnit::Hours, "Hours");
+                    });
+            });
+            ui.add_space(6.0);
+            match parse_auto_interval(&self.auto_interval_input, unit) {
+                Ok(value) => {
+                    widgets::label(
+                        ui,
+                        format!(
+                            "Runs every {} while Deryxen is running.",
+                            interval_summary(value, unit)
+                        ),
+                        font_regular(12.0),
+                        p.text_muted,
+                    );
+                }
+                Err(err) => {
+                    widgets::label(ui, err, font_medium(12.0), p.danger);
+                }
+            }
+        });
+
+        if let Some((value, unit)) = pick {
+            self.auto_interval_input = value.to_string();
+            self.auto_unit = unit;
+            self.settings.auto_memory.value = value;
+            self.settings.auto_memory.unit = unit;
+            self.save_settings();
+        } else {
+            if unit != self.auto_unit {
+                unit_changed = true;
+                self.auto_unit = unit;
+            }
+            if unit_changed || text_changed {
+                // Invalid input keeps the previous valid schedule and shows the
+                // message from the field check above. Nothing is substituted.
+                if let Ok(value) = parse_auto_interval(&self.auto_interval_input, self.auto_unit) {
+                    if self.settings.auto_memory.value != value
+                        || self.settings.auto_memory.unit != self.auto_unit
+                    {
+                        self.settings.auto_memory.value = value;
+                        self.settings.auto_memory.unit = self.auto_unit;
+                        self.save_settings();
+                    }
+                }
+            }
+        }
+
+        ui.add_space(8.0);
+        widgets::label(
+            ui,
+            "The scheduler runs inside the existing Deryxen background worker, so it keeps working when the main window is minimized or closed. It stops when Deryxen exits. Overlapping runs are skipped.",
             font_regular(12.0),
             p.text_faint,
         );
@@ -906,6 +1075,9 @@ impl DeryxenApp {
                         }
                         SettingsSection::Optimizer => {
                             self.memory_watcher_settings_ui(ui, &p);
+                        }
+                        SettingsSection::AutoMemory => {
+                            self.auto_memory_settings_ui(ui, &p);
                         }
                         SettingsSection::TrayMonitoring => {
                             self.tray_monitoring_settings_ui(ui, &p);
