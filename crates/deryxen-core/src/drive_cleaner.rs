@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SafetyClass {
+    #[default]
     Safe,
     Review,
+    NeedsAdmin,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +44,8 @@ pub struct CleanCategory {
     pub total_size: u64,
     pub total_count: usize,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub blocked: bool,
 }
 
 impl CleanCategory {
@@ -64,6 +68,7 @@ impl CleanCategory {
             total_size,
             total_count,
             warnings,
+            blocked: false,
         }
     }
 }
@@ -96,6 +101,29 @@ pub struct ScanResult {
     pub total_count: usize,
     pub cancelled: bool,
     pub errors: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStatus {
+    Pending,
+    Scanning,
+    Completed,
+    NothingFound,
+    NeedsAdmin,
+    Skipped,
+    Error,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScanProgress {
+    pub id: String,
+    pub name: String,
+    pub status: ScanStatus,
+    pub size: u64,
+    pub blocked: bool,
+    pub safety: SafetyClass,
+    pub note: Option<String>,
 }
 
 pub fn is_protected_path(path: &Path) -> bool {
@@ -558,6 +586,32 @@ fn browser_cache_paths() -> Vec<(String, Vec<PathBuf>)> {
 pub fn scan_categories(cancel: Option<Arc<AtomicBool>>) -> ScanResult {
     let mut categories = Vec::new();
 
+    // Recycle Bin
+    {
+        let (size, count) = recycle_bin_size();
+        if size > 0 {
+            let item = CleanItem {
+                id: "recycle_bin".to_string(),
+                path: PathBuf::from("shell:RecycleBinFolder"),
+                name: format!("Recycle Bin ({} items)", count),
+                size,
+                modified: None,
+                safety: SafetyClass::Safe,
+                category: "Recycle Bin".to_string(),
+                warning: Some("Empties the Recycle Bin for all drives.".to_string()),
+                selected: true,
+            };
+            categories.push(CleanCategory::from_items(
+                "recycle",
+                "Recycle Bin",
+                "Files currently in the Windows Recycle Bin.",
+                SafetyClass::Safe,
+                vec![item],
+                vec![],
+            ));
+        }
+    }
+
     // Windows temp
     {
         let mut items = Vec::new();
@@ -765,49 +819,63 @@ pub fn scan_categories(cancel: Option<Arc<AtomicBool>>) -> ScanResult {
 
     // Windows Update leftovers
     {
-        let mut paths = Vec::new();
-        if let Some(w) = env_path("SystemRoot") {
-            for sub in [
-                "SoftwareDistribution/Download",
-                "SoftwareDistribution/DeliveryOptimization",
-            ] {
-                let p = w.join(sub);
-                if p.exists() {
-                    paths.push(p);
-                }
-            }
-        }
-        let items: Vec<CleanItem> = paths
-            .into_iter()
-            .filter(|p| !is_protected_path(p))
-            .map(|p| {
-                make_item(
-                    format!("wu:{}", p.display()),
-                    p.clone(),
-                    p.file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Windows Update")
-                        .to_string(),
-                    SafetyClass::Review,
-                    "Windows Update leftovers",
-                    Some(
-                        "Requires administrator rights. Active updates are not touched."
-                            .to_string(),
-                    ),
-                    false,
-                    &cancel,
-                )
-            })
-            .collect();
-        if !items.is_empty() {
-            categories.push(CleanCategory::from_items(
+        let admin = crate::memory::is_elevated();
+        if !admin {
+            let mut cat = CleanCategory::from_items(
                 "windows_update",
                 "Windows Update leftovers",
                 "Eligible update download and delivery optimization data.",
-                SafetyClass::Review,
-                items,
+                SafetyClass::NeedsAdmin,
+                vec![],
                 vec!["Administrator rights may be required.".to_string()],
-            ));
+            );
+            cat.blocked = true;
+            categories.push(cat);
+        } else {
+            let mut paths = Vec::new();
+            if let Some(w) = env_path("SystemRoot") {
+                for sub in [
+                    "SoftwareDistribution/Download",
+                    "SoftwareDistribution/DeliveryOptimization",
+                ] {
+                    let p = w.join(sub);
+                    if p.exists() {
+                        paths.push(p);
+                    }
+                }
+            }
+            let items: Vec<CleanItem> = paths
+                .into_iter()
+                .filter(|p| !is_protected_path(p))
+                .map(|p| {
+                    make_item(
+                        format!("wu:{}", p.display()),
+                        p.clone(),
+                        p.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Windows Update")
+                            .to_string(),
+                        SafetyClass::NeedsAdmin,
+                        "Windows Update leftovers",
+                        Some(
+                            "Requires administrator rights. Active updates are not touched."
+                                .to_string(),
+                        ),
+                        false,
+                        &cancel,
+                    )
+                })
+                .collect();
+            if !items.is_empty() {
+                categories.push(CleanCategory::from_items(
+                    "windows_update",
+                    "Windows Update leftovers",
+                    "Eligible update download and delivery optimization data.",
+                    SafetyClass::NeedsAdmin,
+                    items,
+                    vec!["Administrator rights may be required.".to_string()],
+                ));
+            }
         }
     }
 
@@ -1246,6 +1314,19 @@ pub fn clean_items(
             result.skipped += 1;
             continue;
         }
+        if item.id == "recycle_bin" {
+            match empty_recycle_bin() {
+                Ok(()) => {
+                    result.removed += 1;
+                    result.freed_bytes = result.freed_bytes.saturating_add(item.size);
+                }
+                Err(e) => {
+                    result.errors.push(e);
+                    result.skipped += 1;
+                }
+            }
+            continue;
+        }
         if item.id == "hibernation" {
             match disable_hibernation() {
                 Ok(()) => {
@@ -1461,4 +1542,49 @@ pub fn scan_space(root: &Path, cancel: Option<Arc<AtomicBool>>) -> SpaceNode {
         }
     }
     walk(root, 0, &cancel)
+}
+
+#[cfg(windows)]
+pub fn recycle_bin_size() -> (u64, u64) {
+    use windows_sys::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        i64Size: 0,
+        i64NumItems: 0,
+    };
+    let root: Vec<u16> = "C:\\".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = SHQueryRecycleBinW(root.as_ptr(), &mut info);
+    }
+    (info.i64Size as u64, info.i64NumItems as u64)
+}
+
+#[cfg(not(windows))]
+pub fn recycle_bin_size() -> (u64, u64) {
+    (0, 0)
+}
+
+#[cfg(windows)]
+pub fn empty_recycle_bin() -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{
+        SHEmptyRecycleBinW, SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND,
+    };
+    let root: Vec<u16> = "C:\\".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let res = SHEmptyRecycleBinW(
+            std::ptr::null_mut(),
+            root.as_ptr(),
+            SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+        );
+        if res == 0 {
+            Ok(())
+        } else {
+            Err(format!("empty recycle bin failed ({})", res))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn empty_recycle_bin() -> Result<(), String> {
+    Err("recycle bin is only available on Windows".to_string())
 }

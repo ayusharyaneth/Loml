@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.17.0"
+  APP_VERSION: "2.18.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.17.0-x64.exe
+            installer: Deryxen-v2.18.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.17.0-ARM64.exe
+            installer: Deryxen-v2.18.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -175,6 +175,7 @@ jobs:
             - **Automatic Memory Optimization:** new Settings section with an enable toggle, preset intervals (5 minutes, 30 minutes, 1 hour, 2 hours) and a custom interval with a numeric field and a Minutes or Hours dropdown. Invalid, empty, negative and out-of-range values are rejected with a clear message; allowed intervals run from 5 minutes to 24 hours.
             - **Scheduling that follows the app:** changes apply immediately, save automatically, survive restarts and reschedule the next run without a restart. The scheduler runs inside the existing background worker, keeps working while the main window is minimized or closed, stops when Deryxen exits and skips overlapping runs.
             - **Grey refreshing indicator:** the Live Memory Watcher digits turn grey whenever memory optimization is running, whether started manually, from the global hotkey or by the scheduler. The icon returns to bright green only after the operation completes and the memory reading is refreshed, including after errors.
+            - **Expanded Drive Cleaner:** the Drive Cleaner now discovers Recycle Bin contents, browser and application caches, shader caches, crash reports, Windows Update leftovers, old installers, large downloads, Windows.old, uninstalled application leftovers, hibernation file and unused Steam games. Results use Safe, Review and Needs Admin classifications, with a redesigned Scan Now screen and category-based cleanup.
             - **Customizable Overview dashboard:** the Overview tab is now a block-based dashboard (System Overview, Memory Usage, CPU Usage, Storage Overview, Battery Status, Quick Actions and more). Users can enter Edit Dashboard mode to reorder blocks by drag and drop, remove blocks, add available blocks, restore the default layout, and keep their choices across restarts. Layout changes apply immediately without restarting Deryxen.
             - **Efficient updates:** each watcher still owns one persistent tray icon, icons and tooltips update only when their displayed value or state changes, CPU and memory monitoring continue during optimization, and close-to-hide and Exit Deryxen behavior stay the same.
 

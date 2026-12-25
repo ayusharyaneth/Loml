@@ -95,6 +95,11 @@ impl DeryxenApp {
         let mut remove_idx: Option<usize> = None;
         for (i, block_id) in blocks.iter().enumerate() {
             let id = block_id.clone();
+
+            // The battery block is hidden completely when no battery is present.
+            if id == "battery" && !self.battery.present {
+                continue;
+            }
             let frame_resp = widgets::card_frame(&p).show(ui, |ui| {
                 if self.dashboard_edit {
                     ui.horizontal(|ui| {
@@ -126,12 +131,6 @@ impl DeryxenApp {
                     ui.add_space(6.0);
                 }
 
-                // Battery block is hidden on systems without a supported battery
-                // in normal view mode.
-                if !self.dashboard_edit && id == "battery" && !self.battery.present {
-                    // skip rendering card content; card already drawn though
-                    return;
-                }
                 self.render_dashboard_block(ui, &p, &id);
             });
 
@@ -195,6 +194,7 @@ impl DeryxenApp {
                     let available: Vec<String> = settings::DASHBOARD_BLOCKS
                         .iter()
                         .map(|s| s.to_string())
+                        .filter(|id| !(id == "battery" && !self.battery.present))
                         .filter(|id| !self.dashboard_draft.iter().any(|b| b == id))
                         .collect();
                     if available.is_empty() {
