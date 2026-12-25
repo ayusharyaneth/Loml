@@ -5,6 +5,7 @@
 
 pub mod battery;
 pub mod battery_win;
+pub mod cpu;
 pub mod disk_lookup;
 pub mod drive_cleaner;
 pub mod format;

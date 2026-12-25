@@ -631,6 +631,58 @@ impl DeryxenApp {
         }
     }
 
+    /// System Tray Monitoring section: three independent watcher toggles.
+    /// Every change saves at once and updates the tray without a restart.
+    pub(crate) fn tray_monitoring_settings_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        let mut changed = false;
+        {
+            let monitoring = &mut self.settings.tray_monitoring;
+            let _ = card(ui, p, |ui| {
+                if setting_toggle(
+                    ui,
+                    "Live Memory Watcher",
+                    "Shows live physical RAM usage as a percentage. Click the icon to open Deryxen Optimizer.",
+                    &mut monitoring.memory,
+                    p,
+                ) {
+                    changed = true;
+                }
+                widgets::row_divider(ui, p);
+                if setting_toggle(
+                    ui,
+                    "Live CPU Usage Watcher",
+                    "Shows overall system CPU utilization as a percentage. Click the icon to open Deryxen Optimizer.",
+                    &mut monitoring.cpu,
+                    p,
+                ) {
+                    changed = true;
+                }
+                widgets::row_divider(ui, p);
+                if setting_toggle(
+                    ui,
+                    "Live Processor Usage Monitor",
+                    "Shows the average utilization across all logical processors. Click the icon to open Deryxen Optimizer.",
+                    &mut monitoring.processor,
+                    p,
+                ) {
+                    changed = true;
+                }
+            });
+        }
+
+        if changed {
+            self.save_settings();
+        }
+
+        ui.add_space(8.0);
+        widgets::label(
+            ui,
+            "Each enabled watcher adds one separate tray icon. Changes take effect immediately and save automatically. The CPU and Processor readings run only while their watchers are enabled.",
+            font_regular(12.0),
+            p.text_faint,
+        );
+    }
+
     pub(crate) fn settings_screen_ui(&mut self, ui: &mut Ui) {
         let p = self.palette.clone();
         let settings_path = self.paths.settings_file.display().to_string();
@@ -864,6 +916,9 @@ impl DeryxenApp {
                         }
                         SettingsSection::Optimizer => {
                             self.memory_watcher_settings_ui(ui, &p);
+                        }
+                        SettingsSection::TrayMonitoring => {
+                            self.tray_monitoring_settings_ui(ui, &p);
                         }
                         SettingsSection::Battery => {
         let mut changed = false;

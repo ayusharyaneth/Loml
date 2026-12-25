@@ -298,6 +298,40 @@ pub struct MemoryWatcherSettings {
     pub always_on_top: bool,
 }
 
+/// Which live monitoring indicators appear as system tray icons. Each control
+/// is independent. The defaults keep the existing Live Memory Watcher on for
+/// users who upgrade from older versions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrayMonitoringSettings {
+    /// Live Memory Watcher: overall physical RAM usage percentage.
+    pub memory: bool,
+    /// Live CPU Usage Watcher: overall system CPU utilization percentage.
+    pub cpu: bool,
+    /// Live Processor Usage Monitor: average logical-processor utilization.
+    pub processor: bool,
+}
+
+impl Default for TrayMonitoringSettings {
+    fn default() -> Self {
+        Self {
+            memory: true,
+            cpu: false,
+            processor: false,
+        }
+    }
+}
+
+impl TrayMonitoringSettings {
+    pub fn any_enabled(&self) -> bool {
+        self.memory || self.cpu || self.processor
+    }
+
+    pub fn count(&self) -> usize {
+        usize::from(self.memory) + usize::from(self.cpu) + usize::from(self.processor)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -313,6 +347,7 @@ pub struct Settings {
     pub network: NetworkSettings,
     pub wellbeing: WellbeingSettings,
     pub memory_watcher: MemoryWatcherSettings,
+    pub tray_monitoring: TrayMonitoringSettings,
 }
 
 impl Default for Settings {
@@ -330,6 +365,7 @@ impl Default for Settings {
             network: NetworkSettings::default(),
             wellbeing: WellbeingSettings::default(),
             memory_watcher: MemoryWatcherSettings::default(),
+            tray_monitoring: TrayMonitoringSettings::default(),
         }
     }
 }
@@ -926,6 +962,48 @@ mod tests {
         assert!(!json.contains("tray_single_click"));
         assert!(!json.contains("close_to_tray"));
         assert!(!json.contains("start_minimized"));
+    }
+
+    #[test]
+    fn tray_monitoring_defaults_and_all_eight_combinations_persist() {
+        // Existing users keep the Live Memory Watcher only.
+        let defaults = Settings::default();
+        assert!(defaults.tray_monitoring.memory);
+        assert!(!defaults.tray_monitoring.cpu);
+        assert!(!defaults.tray_monitoring.processor);
+        let old = r#"{"theme":"dark"}"#;
+        let migrated: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(migrated.tray_monitoring, TrayMonitoringSettings::default());
+
+        let dir = std::env::temp_dir().join(format!("deryxen-test-tray-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        let mut seen = 0usize;
+        for memory in [false, true] {
+            for cpu in [false, true] {
+                for processor in [false, true] {
+                    let mut s = Settings::default();
+                    s.tray_monitoring = TrayMonitoringSettings {
+                        memory,
+                        cpu,
+                        processor,
+                    };
+                    assert_eq!(
+                        s.tray_monitoring.count(),
+                        usize::from(memory) + usize::from(cpu) + usize::from(processor)
+                    );
+                    assert_eq!(s.tray_monitoring.any_enabled(), memory || cpu || processor);
+                    s.save(&file).unwrap();
+                    let (loaded, warning) = Settings::load(&file);
+                    assert!(warning.is_none());
+                    assert_eq!(loaded.tray_monitoring.memory, memory);
+                    assert_eq!(loaded.tray_monitoring.cpu, cpu);
+                    assert_eq!(loaded.tray_monitoring.processor, processor);
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(seen, 8);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
