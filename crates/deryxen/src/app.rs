@@ -12,7 +12,7 @@ use deryxen_core::battery::{
     HistoryRange,
 };
 use deryxen_core::battery_win::{read_battery_snapshot, BatteryDetails};
-use deryxen_core::drive_cleaner::{CleanResult, ScanResult, SpaceNode};
+use deryxen_core::drive_cleaner::{CleanResult, ScanProgress, ScanResult, SpaceNode};
 use deryxen_core::format;
 use deryxen_core::history::{AppUsageRow, CleanEventRow, HistoryStore};
 use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
@@ -289,6 +289,8 @@ pub struct DeryxenApp {
     pub(crate) quit_requested: bool,
     // Drive Cleaner state
     pub(crate) drive_scan: Option<ScanResult>,
+    pub(crate) drive_scan_progress: Vec<ScanProgress>,
+    pub(crate) drive_scan_progress_rx: Option<Receiver<ScanProgress>>,
     // Disk Lookup state
     pub(crate) disk_lookup: crate::screens::disk_lookup::DiskLookupState,
     pub(crate) drive_scanning: bool,
@@ -452,6 +454,8 @@ impl DeryxenApp {
             new_wellbeing_exclusion: String::new(),
             icons: HashMap::new(),
             drive_scan: None,
+            drive_scan_progress: Vec::new(),
+            drive_scan_progress_rx: None,
             disk_lookup: crate::screens::disk_lookup::DiskLookupState::default(),
             drive_scanning: false,
             drive_scan_rx: None,
