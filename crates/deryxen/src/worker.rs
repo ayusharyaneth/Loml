@@ -1,12 +1,11 @@
 //! Background worker: polls live memory/battery/process data, records battery
 //! history, runs optimizations and auto-optimization, and posts events to the UI.
 
-use crate::platform::{self, TrayCleanResult, TrayStatus};
+use crate::platform::{CleanOutcome, SharedStatus};
 use chrono::{Local, TimeZone, Utc};
 use deryxen_core::battery::{BatterySnapshot, PowerSource};
 use deryxen_core::battery_win::read_battery_snapshot;
 use deryxen_core::battery_win::{read_battery_details, BatteryDetails};
-use deryxen_core::format;
 use deryxen_core::history::HistoryStore;
 use deryxen_core::memory::{clean_memory, memory_stats, CleanReport, MemoryStats};
 use deryxen_core::network::{self, NetworkSpeed, SpeedTracker};
@@ -41,9 +40,6 @@ pub struct RuntimeConfig {
     pub wellbeing_enabled: bool,
     pub wellbeing_idle_ms: u32,
     pub wellbeing_exclusions: Vec<String>,
-    /// True while the dedicated tray memory watcher reads memory. The worker
-    /// then reuses that reading instead of running a second monitor.
-    pub memory_watcher_active: bool,
 }
 
 impl From<&Settings> for RuntimeConfig {
@@ -68,7 +64,6 @@ impl From<&Settings> for RuntimeConfig {
             wellbeing_enabled: s.wellbeing.enabled,
             wellbeing_idle_ms: s.wellbeing.idle_seconds.saturating_mul(1000),
             wellbeing_exclusions: s.wellbeing.exclusions.clone(),
-            memory_watcher_active: s.memory_watcher.enabled && s.memory_watcher.auto_start,
         }
     }
 }
@@ -101,7 +96,7 @@ pub fn spawn_worker(
     ctx: egui::Context,
     db: Arc<Mutex<HistoryStore>>,
     config: Arc<Mutex<RuntimeConfig>>,
-    status: Arc<Mutex<TrayStatus>>,
+    status: Arc<Mutex<SharedStatus>>,
     evt_tx: Sender<AppEvent>,
 ) -> (Sender<WorkerCmd>, JoinHandle<()>) {
     let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCmd>();
@@ -142,7 +137,7 @@ struct Worker {
     ctx: egui::Context,
     db: Arc<Mutex<HistoryStore>>,
     config: Arc<Mutex<RuntimeConfig>>,
-    status: Arc<Mutex<TrayStatus>>,
+    status: Arc<Mutex<SharedStatus>>,
     cmd_rx: Receiver<WorkerCmd>,
     tx: Sender<AppEvent>,
     details: Option<BatteryDetails>,
@@ -181,9 +176,8 @@ impl Worker {
         self.last_auto_epoch = Utc::now().timestamp();
         loop {
             let now = Instant::now();
-            // When the dedicated tray watcher is active it owns memory
-            // polling. Otherwise the worker refreshes the live cards itself.
-            if now >= next_memory && !self.cfg().memory_watcher_active {
+            // Refresh live memory for the main window and the Optimizer.
+            if now >= next_memory {
                 let memory = memory_stats();
                 if let Ok(mut status) = self.status.lock() {
                     status.memory = memory;
@@ -241,19 +235,13 @@ impl Worker {
     fn poll(&mut self) {
         let cfg = self.cfg();
         let epoch = Utc::now().timestamp();
-        let memory = if cfg.memory_watcher_active {
-            self.status
-                .lock()
-                .map(|status| status.memory)
-                .unwrap_or_else(|_| memory_stats())
-        } else {
-            let stats = memory_stats();
-            if let Ok(mut status) = self.status.lock() {
-                status.memory = stats;
-            }
-            let _ = self.tx.send(AppEvent::Memory(stats));
-            stats
-        };
+        // The run loop refreshes live memory every two seconds into the
+        // shared status, so the optimizer and auto optimization stay current.
+        let memory = self
+            .status
+            .lock()
+            .map(|status| status.memory)
+            .unwrap_or_else(|_| memory_stats());
         self.last_memory = memory;
 
         // Device details are slow, so load them once and retry only when nothing was found.
@@ -271,9 +259,6 @@ impl Worker {
         }
         let details = self.details.clone().unwrap_or_default();
         let snapshot = read_battery_snapshot(&details);
-        if let Ok(mut status) = self.status.lock() {
-            status.battery = snapshot.clone();
-        }
 
         if snapshot.present {
             // Record history only while monitoring is enabled. Never before.
@@ -362,9 +347,6 @@ impl Worker {
             if self.network_was_enabled {
                 self.network_was_enabled = false;
                 let reading = self.network_tracker.mark_unavailable();
-                if let Ok(mut status) = self.status.lock() {
-                    status.network = reading;
-                }
                 self.send(AppEvent::Network(reading));
             }
             return;
@@ -374,9 +356,6 @@ impl Worker {
             Some(totals) => self.network_tracker.update(totals),
             None => self.network_tracker.mark_unavailable(),
         };
-        if let Ok(mut status) = self.status.lock() {
-            status.network = reading;
-        }
         self.send(AppEvent::Network(reading));
     }
 
@@ -449,7 +428,7 @@ impl Worker {
         if let Ok(mut status) = self.status.lock() {
             status.cleaning = false;
             status.memory = report.after;
-            status.last_clean = Some(TrayCleanResult {
+            status.last_clean = Some(CleanOutcome {
                 requested_at: report.requested_at,
                 ok: report.ok,
                 freed_bytes: report.freed_bytes,
@@ -460,44 +439,6 @@ impl Worker {
                 areas_ok,
                 areas_total,
             });
-        }
-        let optimizer_visible = self
-            .status
-            .lock()
-            .map(|status| status.optimizer_visible)
-            .unwrap_or(false);
-        // When no Deryxen window is visible, eframe does not repaint, so show
-        // the real result through a native tray notification instead.
-        if !platform::main_window_shown() && !optimizer_visible {
-            let (title, body, warning) = if report.ok {
-                if report.freed_bytes > 0 {
-                    (
-                        "Memory optimized".to_string(),
-                        format!(
-                            "{} freed · {}% of memory in use",
-                            format::bytes(report.freed_bytes),
-                            report.after.used_percent.clamp(0.0, 100.0).round()
-                        ),
-                        false,
-                    )
-                } else {
-                    (
-                        "Memory optimized".to_string(),
-                        format!(
-                            "Run complete · {} available",
-                            format::bytes(report.after.available_bytes)
-                        ),
-                        false,
-                    )
-                }
-            } else {
-                (
-                    "Memory optimization failed".to_string(),
-                    report.summary.clone(),
-                    true,
-                )
-            };
-            platform::notify_tray_status(self.status.as_ref(), &title, &body, warning);
         }
         let areas_label = report.areas_label();
         let inserted = self

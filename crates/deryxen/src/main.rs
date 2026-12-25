@@ -8,12 +8,10 @@ mod platform;
 mod screens;
 mod theme;
 mod updater;
-mod watcher;
 mod widgets;
 mod worker;
 
 use app::DeryxenApp;
-use deryxen_core::settings::{AppPaths, Settings};
 use eframe::egui;
 use std::sync::Arc;
 
@@ -82,18 +80,16 @@ fn main() -> eframe::Result<()> {
         platform::create_restore_event();
     }
 
-    // Read start_minimized before creating the window so it can start hidden.
-    let (settings, _) = Settings::load(&AppPaths::discover().settings_file);
     // A failed update always shows the window so the error is visible.
-    let start_hidden = (force_minimized || settings.start_minimized) && update_failed.is_none();
+    // `--minimized` starts the window in the taskbar; there is no tray icon.
+    let start_minimized = force_minimized && update_failed.is_none();
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Deryxen")
         .with_app_id("Deryxen")
         .with_inner_size([1220.0, 800.0])
         .with_min_inner_size([1080.0, 680.0])
-        .with_icon(Arc::new(platform::window_icon()))
-        .with_visible(!start_hidden);
+        .with_icon(Arc::new(platform::window_icon()));
 
     let options = eframe::NativeOptions {
         viewport,
@@ -105,10 +101,10 @@ fn main() -> eframe::Result<()> {
         "Deryxen",
         options,
         Box::new(move |cc| {
-            let app = DeryxenApp::new(cc, start_hidden, update_failed.clone(), start_optimizer);
-            if start_hidden {
+            let app = DeryxenApp::new(cc, update_failed.clone(), start_optimizer);
+            if start_minimized {
                 cc.egui_ctx
-                    .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
             Ok(Box::new(app))
         }),
