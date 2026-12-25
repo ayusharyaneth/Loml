@@ -665,58 +665,6 @@ pub fn take_hide_main_after_optimizer() -> bool {
     HIDE_MAIN_AFTER_OPTIMIZER.swap(false, Ordering::SeqCst)
 }
 
-/// Enumerate windows that match the given class, title and process id. Used
-/// to find each Live Memory/CPU/Processor tray icon window after creation.
-#[cfg(windows)]
-pub(crate) fn list_windows(class: Option<&str>, pid: Option<u32>) -> Vec<isize> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows;
-    struct WindowList<'a> {
-        class: Option<&'a str>,
-        pid: Option<u32>,
-        found: Vec<isize>,
-    }
-    unsafe extern "system" fn collect_window_proc(
-        hwnd: windows_sys::Win32::Foundation::HWND,
-        lparam: windows_sys::Win32::Foundation::LPARAM,
-    ) -> windows_sys::Win32::Foundation::BOOL {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetClassNameW, GetWindowThreadProcessId,
-        };
-        let list = &mut *(lparam as *mut WindowList<'_>);
-        if let Some(pid) = list.pid {
-            let mut window_pid = 0u32;
-            GetWindowThreadProcessId(hwnd, &mut window_pid);
-            if window_pid != pid {
-                return 1;
-            }
-        }
-        if let Some(class) = list.class {
-            let mut buf = [0u16; 256];
-            let len = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-            if len <= 0 {
-                return 1;
-            }
-            if String::from_utf16_lossy(&buf[..len as usize]) != class {
-                return 1;
-            }
-        }
-        list.found.push(hwnd as isize);
-        1
-    }
-    let mut list = WindowList {
-        class,
-        pid,
-        found: Vec::new(),
-    };
-    unsafe {
-        EnumWindows(
-            Some(collect_window_proc),
-            &mut list as *mut _ as windows_sys::Win32::Foundation::LPARAM,
-        );
-    }
-    list.found
-}
-
 /// True when the main Deryxen window is visible and not minimized.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn main_window_shown() -> bool {
@@ -803,6 +751,9 @@ pub fn spawn_restore_listener(ctx: egui::Context) {
             let wait = unsafe { WaitForSingleObject(handle_addr as *mut std::ffi::c_void, 250) };
             if wait == 0 {
                 restore_main_window();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 ctx.request_repaint();
             }
         });

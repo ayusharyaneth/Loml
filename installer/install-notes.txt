@@ -1,4 +1,4 @@
-Deryxen 2.14.0
+Deryxen 2.14.1
 =============
 
 Deryxen is a native Windows 11 desktop utility with:
@@ -8,11 +8,12 @@ Deryxen is a native Windows 11 desktop utility with:
                        from the main window or by clicking the tray icon.
   * Live Memory Watcher  One tray icon with live RAM usage as green digits.
   * Live CPU Watcher     One tray icon with overall CPU usage as green digits.
-  * Live Processor Monitor  One tray icon with average logical-processor
+  * Live Processor Usage Watcher  One tray icon with average logical-processor
                        usage as green digits.
                        Left click on any watcher opens Optimizer; right click
                        opens the menu. Choose watchers in Settings > System
-                       Tray Monitoring.
+                       Tray Monitoring. Closing the main window keeps Deryxen
+                       running; use Exit Deryxen in the sidebar to quit.
   * Battery Monitor    Live battery status, health details and recorded history.
   * Drive Cleaner      Scan and clean disk space safely.
   * Digital Wellbeing  Local screen-time dashboard with app usage history.

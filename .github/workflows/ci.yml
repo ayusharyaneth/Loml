@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.14.0"
+  APP_VERSION: "2.14.1"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.14.0-x64.exe
+            installer: Deryxen-v2.14.1-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.14.0-ARM64.exe
+            installer: Deryxen-v2.14.1-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -172,8 +172,10 @@ jobs:
 
             - **Live Memory Watcher:** shows overall physical RAM usage as bright green digits on a dark rounded square. It updates only when the rounded percentage changes and shows `N/A` when memory data is unavailable.
             - **Live CPU Usage Watcher:** shows overall system CPU utilization from Windows system time counters, using the same compact icon design.
-            - **Live Processor Usage Monitor:** shows the average utilization across all logical processors from per-processor Windows counters. It is a separate indicator from overall CPU usage.
+            - **Live Processor Usage Watcher:** shows the average utilization across all logical processors from per-processor Windows counters. It is a separate indicator from overall CPU usage.
             - **Independent tray settings:** Settings > System Tray Monitoring has one toggle for each watcher. Any combination works, including all three or none. Changes apply immediately, save automatically, and restore at startup. Existing users keep the Live Memory Watcher only.
+            - **Fixed duplicate tray icons:** each enabled watcher now owns one persistent tray icon and updates that icon in place, so three enabled watchers show exactly three icons.
+            - **Close keeps Deryxen running:** closing the main window hides it and keeps enabled watchers active. Use the Exit Deryxen action in the main window sidebar to stop monitoring, remove the tray icons and end the process.
             - **Tray interaction:** left click on any watcher opens the single compact Deryxen Optimizer window. Right click gives Open Deryxen Optimizer, Open Deryxen, Optimize Memory, Settings and Exit Deryxen. Exit stops all monitoring tasks and removes the tray icons cleanly.
             - **Always available:** monitoring and tray updates continue while the main window is minimized or hidden, and CPU sampling stops when both CPU-based watchers are off.
 

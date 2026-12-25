@@ -559,6 +559,26 @@ impl DeryxenApp {
         self.optimizer.request_open(ctx);
     }
 
+    /// Full application exit. Stops tray watchers and the background worker,
+    /// closes Optimizer and asks the main window to close. This is called by
+    /// the Exit Deryxen actions, never by the standard window Close button.
+    pub(crate) fn request_full_exit(&mut self, ctx: &egui::Context) {
+        if self.quit_requested {
+            return;
+        }
+        self.quit_requested = true;
+        self.optimizer.close();
+        ctx.send_viewport_cmd_to(
+            crate::optimizer::viewport_id(),
+            egui::ViewportCommand::Visible(false),
+        );
+        if let Some(tray) = self._tray.as_mut() {
+            tray.shutdown();
+        }
+        platform::shutdown_worker(&self.app_control);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     /// Bring the main window to the foreground, restoring it from minimized or
     /// hidden state.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -581,6 +601,10 @@ impl DeryxenApp {
                     self.screen = Screen::Settings;
                     self.settings_jump = Some(SettingsSection::Appearance);
                     self.screen_started = Instant::now();
+                }
+                crate::watcher::TrayAction::Exit => {
+                    self.request_full_exit(ctx);
+                    break;
                 }
             }
         }
@@ -1028,8 +1052,7 @@ impl DeryxenApp {
                     match updater::start_update_handoff(&path, &version) {
                         Ok(()) => {
                             self.update_phase = UpdatePhase::Installing;
-                            self.quit_requested = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            self.request_full_exit(ctx);
                         }
                         Err(err) => {
                             let _ = std::fs::remove_file(&path);
@@ -1116,8 +1139,7 @@ impl DeryxenApp {
 
     pub(crate) fn elevate_and_restart(&mut self, ctx: &egui::Context) {
         if platform::restart_as_admin() {
-            self.quit_requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.request_full_exit(ctx);
         } else {
             self.toast(
                 "Windows could not start an elevated copy. Close Deryxen and run it as administrator.",
@@ -1308,8 +1330,7 @@ impl DeryxenApp {
             )
             .clicked()
             {
-                self.quit_requested = true;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                self.request_full_exit(ui.ctx());
             }
             // Unobtrusive update hint. A click opens Settings -> About.
             if self.update_available() {
@@ -1559,6 +1580,15 @@ impl eframe::App for DeryxenApp {
 
     #[allow(clippy::all)]
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // The standard Close button hides the main window and keeps Deryxen
+        // running with its tray watchers. Only Exit Deryxen ends the process.
+        if !self.quit_requested && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if let Some(tray) = self._tray.as_mut() {
+            tray.refresh();
+        }
         self.apply_theme(ctx);
 
         // Leaving Settings cancels an unfinished shortcut recording.

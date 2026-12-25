@@ -308,7 +308,7 @@ pub struct TrayMonitoringSettings {
     pub memory: bool,
     /// Live CPU Usage Watcher: overall system CPU utilization percentage.
     pub cpu: bool,
-    /// Live Processor Usage Monitor: average logical-processor utilization.
+    /// Live Processor Usage Watcher: average logical-processor utilization.
     pub processor: bool,
 }
 
