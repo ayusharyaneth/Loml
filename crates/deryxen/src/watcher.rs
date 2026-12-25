@@ -77,10 +77,12 @@ impl TraySelection {
         }
     }
 
+    #[allow(dead_code)]
     pub fn any(&self) -> bool {
         self.memory || self.cpu || self.processor
     }
 
+    #[allow(dead_code)]
     pub fn count(&self) -> usize {
         usize::from(self.memory) + usize::from(self.cpu) + usize::from(self.processor)
     }
@@ -122,6 +124,7 @@ pub fn memory_value(stats: &MemoryStats) -> Option<u8> {
 
 /// Key for the memory icon. It changes only when the displayed value or the
 /// unavailable state changes.
+#[allow(dead_code)]
 pub fn memory_icon_key(stats: &MemoryStats) -> String {
     key_for(memory_value(stats))
 }
@@ -274,16 +277,19 @@ pub fn percent_icon_rgba(value: Option<u8>) -> (u32, u32, Vec<u8>) {
 }
 
 /// Render the Live Memory Watcher icon as top-down RGBA.
+#[allow(dead_code)]
 pub fn memory_icon_rgba(stats: &MemoryStats) -> (u32, u32, Vec<u8>) {
     percent_icon_rgba(memory_value(stats))
 }
 
 /// Render the Live CPU Usage Watcher icon as top-down RGBA.
+#[allow(dead_code)]
 pub fn cpu_icon_rgba(stats: &CpuStats) -> (u32, u32, Vec<u8>) {
     percent_icon_rgba(stats.cpu_rounded())
 }
 
 /// Render the Live Processor Usage Monitor icon as top-down RGBA.
+#[allow(dead_code)]
 pub fn processor_icon_rgba(stats: &CpuStats) -> (u32, u32, Vec<u8>) {
     percent_icon_rgba(stats.processor_rounded())
 }
