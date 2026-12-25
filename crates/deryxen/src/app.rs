@@ -355,7 +355,6 @@ impl DeryxenApp {
         );
         let worker_slot = Arc::new(Mutex::new(Some(worker_handle)));
         let app_control = Arc::new(platform::AppControl {
-            status: shared_status.clone(),
             clean_tx: tx.clone(),
             worker: worker_slot.clone(),
             optimizer: std::sync::OnceLock::new(),

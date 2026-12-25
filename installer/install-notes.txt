@@ -1,4 +1,4 @@
-Deryxen 2.12.1
+Deryxen 2.12.2
 =============
 
 Deryxen is a native Windows 11 desktop utility with:

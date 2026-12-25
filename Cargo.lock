@@ -492,7 +492,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "deryxen"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "chrono",
  "deryxen-core",
@@ -513,7 +513,7 @@ dependencies = [
 
 [[package]]
 name = "deryxen-core"
-version = "2.12.1"
+version = "2.12.2"
 dependencies = [
  "chrono",
  "dirs",
