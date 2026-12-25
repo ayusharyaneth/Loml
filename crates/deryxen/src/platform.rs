@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 static RESTORE_LISTENER_STOP: AtomicBool = AtomicBool::new(false);
+static HIDE_MAIN_AFTER_OPTIMIZER: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static RESTORE_EVENT_HANDLE: std::sync::atomic::AtomicIsize =
     std::sync::atomic::AtomicIsize::new(0);
@@ -384,18 +385,14 @@ pub fn shutdown_worker(control: &AppControl) {
     RESTORE_LISTENER_STOP.store(true, Ordering::Relaxed);
     let handle = control.worker.lock().ok().and_then(|mut slot| slot.take());
     let _ = control.clean_tx.send(WorkerCmd::Shutdown);
-    // Do not block the UI thread while the worker finishes. Join on a
-    // background thread with a bounded wait.
     if let Some(handle) = handle {
-        std::thread::spawn(move || {
-            let start = Instant::now();
-            while !handle.is_finished() && start.elapsed() < Duration::from_millis(1200) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if handle.is_finished() {
-                let _ = handle.join();
-            }
-        });
+        let start = Instant::now();
+        while !handle.is_finished() && start.elapsed() < Duration::from_millis(1200) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -503,7 +500,7 @@ unsafe extern "system" fn search_window_proc(
 }
 
 #[cfg(windows)]
-fn find_window(
+pub(crate) fn find_window(
     class: Option<&str>,
     title: Option<&str>,
     pid: Option<u32>,
@@ -653,6 +650,36 @@ pub fn primary_work_area() -> Option<WorkArea> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// Set when the main window had to be restored to register the Optimizer
+/// viewport from the tray. The app hides it again after that frame.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn request_hide_main_after_optimizer() {
+    HIDE_MAIN_AFTER_OPTIMIZER.store(true, Ordering::SeqCst);
+}
+
+/// Take the pending request to hide the main window after opening the Optimizer.
+pub fn take_hide_main_after_optimizer() -> bool {
+    HIDE_MAIN_AFTER_OPTIMIZER.swap(false, Ordering::SeqCst)
+}
+
+/// True when the main Deryxen window is visible and not minimized.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn main_window_shown() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+        let hwnd = find_window(None, Some("Deryxen"), Some(std::process::id()));
+        if hwnd.is_null() {
+            return false;
+        }
+        unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 

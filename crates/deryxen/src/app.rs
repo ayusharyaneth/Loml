@@ -298,6 +298,8 @@ pub struct DeryxenApp {
     pub(crate) shared_status: Arc<Mutex<platform::SharedStatus>>,
     /// Worker sender, join handle and shared Optimizer state.
     pub(crate) app_control: Arc<platform::AppControl>,
+    /// Handle that keeps the single Live Memory Watcher tray icon alive.
+    _tray: Option<crate::watcher::TrayHandle>,
 }
 
 impl DeryxenApp {
@@ -438,6 +440,7 @@ impl DeryxenApp {
             shared_status,
             app_control,
             optimizer,
+            _tray: None,
         };
 
         if let Some(warning) = settings_warning {
@@ -470,6 +473,12 @@ impl DeryxenApp {
         }
 
         app.sync_shared_status();
+        let tray = crate::watcher::init(
+            ctx.clone(),
+            app.app_control.clone(),
+            app.shared_status.clone(),
+        );
+        app._tray = tray;
 
         if let Some(message) = update_failed {
             // The helper reopened Deryxen after a failed update: open Settings
@@ -530,6 +539,33 @@ impl DeryxenApp {
     /// Open the compact Optimizer window.
     pub(crate) fn open_optimizer(&mut self, ctx: &egui::Context) {
         self.optimizer.request_open(ctx);
+    }
+
+    /// Bring the main window to the foreground, restoring it from minimized or
+    /// hidden state.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn bring_main_forward(&mut self, ctx: &egui::Context) {
+        platform::restore_main_window();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    /// Run queued tray menu actions on the UI thread.
+    pub(crate) fn handle_tray_actions(&mut self, ctx: &egui::Context) {
+        for action in crate::watcher::poll_tray_actions() {
+            match action {
+                crate::watcher::TrayAction::Open => self.bring_main_forward(ctx),
+                crate::watcher::TrayAction::OpenOptimizer => self.open_optimizer(ctx),
+                crate::watcher::TrayAction::Settings => {
+                    self.bring_main_forward(ctx);
+                    self.screen = Screen::Settings;
+                    self.settings_jump = Some(SettingsSection::Appearance);
+                    self.screen_started = Instant::now();
+                }
+            }
+        }
     }
 
     /// Restore default Optimizer preferences.
@@ -1488,12 +1524,14 @@ impl DeryxenApp {
 
 impl Drop for DeryxenApp {
     fn drop(&mut self) {
+        crate::watcher::shutdown();
         platform::shutdown_worker(&self.app_control);
     }
 }
 
 impl eframe::App for DeryxenApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::watcher::shutdown();
         platform::shutdown_worker(&self.app_control);
     }
 
@@ -1518,6 +1556,7 @@ impl eframe::App for DeryxenApp {
             }
         }
         self.sync_shared_status();
+        self.handle_tray_actions(ctx);
 
         self.handle_events(ctx);
         self.poll_updates(ctx);
@@ -1543,6 +1582,12 @@ impl eframe::App for DeryxenApp {
                 }
             },
         );
+
+        // Hide the main window again once a tray-opened Optimizer has had a
+        // chance to register its viewport.
+        if platform::take_hide_main_after_optimizer() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
 
         let repaint_ms = if self.notice.is_some() {
             16

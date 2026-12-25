@@ -8,6 +8,7 @@ mod platform;
 mod screens;
 mod theme;
 mod updater;
+mod watcher;
 mod widgets;
 mod worker;
 

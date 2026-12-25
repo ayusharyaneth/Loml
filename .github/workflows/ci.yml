@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.12.2"
+  APP_VERSION: "2.13.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.12.2-x64.exe
+            installer: Deryxen-v2.13.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.12.2-ARM64.exe
+            installer: Deryxen-v2.13.0-ARM64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,12 +170,10 @@ jobs:
 
             ### Highlights
 
-            - **No system tray icons:** Deryxen no longer creates the main app tray icon or the Live Memory Watcher tray icon. Tray registration, menus, click routing and rendering code were removed.
-            - **Exit from the main window:** use the new **Exit Deryxen** button in the sidebar, or close the main window, to quit. Shutdown stops the background worker cleanly.
-            - **Simplified settings:** tray appearance and tray click behaviour settings were removed. Older settings files still load without errors.
-            - **Optimizer kept:** the compact Deryxen Optimizer remains available from the main window, Overview, Memory Cleaner and Settings. Memory monitoring and optimization continue to work.
-            - **Sign-in start:** the optional sign-in task now starts Deryxen minimized in the taskbar.
-            - **Hotkey fix:** restored the Windows global hotkey helpers that were removed together with the tray code. The configured shortcut works again.
+            - **Live Memory Watcher tray icon:** Deryxen shows one system tray icon with the current physical RAM usage as bright green digits on a dark rounded square. The icon updates only when the rounded percentage changes, and it shows `N/A` when memory data is unavailable.
+            - **Click to open Optimizer:** a left click on the tray icon opens, restores and focuses the compact Deryxen Optimizer window. Only one Optimizer window exists.
+            - **Tray menu:** right click gives Open Deryxen Optimizer, Open Deryxen, Optimize Memory, Settings and Exit Deryxen. Exit stops the background worker cleanly.
+            - **Always available:** memory monitoring and tray updates continue while the main window is minimized or hidden.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |
