@@ -373,7 +373,6 @@ pub struct SharedStatus {
 /// callback and the UI thread without access to the eframe window.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct AppControl {
-    pub status: Arc<Mutex<SharedStatus>>,
     pub clean_tx: Sender<WorkerCmd>,
     pub worker: Arc<Mutex<Option<JoinHandle<()>>>>,
     /// Compact Optimizer state, filled once at startup.
@@ -957,7 +956,6 @@ mod tests {
             }
         });
         let control = AppControl {
-            status: Arc::new(Mutex::new(SharedStatus::default())),
             clean_tx: tx,
             worker: Arc::new(Mutex::new(Some(handle))),
             optimizer: std::sync::OnceLock::new(),
