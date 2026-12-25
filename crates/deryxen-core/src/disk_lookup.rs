@@ -329,8 +329,7 @@ fn list_dir(path: &str) -> std::io::Result<Vec<DirEntryInfo>> {
     use windows_sys::Win32::Storage::FileSystem::{
         FileFullDirectoryInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_DIRECTORY,
         FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE,
+        FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
 
     let handle = std::fs::OpenOptions::new()
@@ -378,7 +377,7 @@ fn list_dir(path: &str) -> std::io::Result<Vec<DirEntryInfo>> {
                 let hidden = has(FILE_ATTRIBUTE_HIDDEN);
                 let modified = {
                     const UNIX_EPOCH_STEPS: i64 = 116_444_736_000_000_000;
-                    Some(((record.LastWriteTime as i64 - UNIX_EPOCH_STEPS) / 10_000_000) as i64)
+                    Some((record.LastWriteTime - UNIX_EPOCH_STEPS) / 10_000_000)
                 };
                 let (size, allocated) = if is_dir {
                     (0, 0)
