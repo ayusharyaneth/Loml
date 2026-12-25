@@ -24,6 +24,24 @@ pub enum Tab {
     Search,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SearchSort {
+    Name,
+    #[default]
+    Modified,
+    Size,
+}
+
+impl SearchSort {
+    pub fn label(&self) -> &'static str {
+        match self {
+            SearchSort::Name => "Name",
+            SearchSort::Modified => "Modified",
+            SearchSort::Size => "Size",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct DiskLookupState {
     pub drives: Vec<DriveInfo>,
@@ -58,6 +76,10 @@ pub struct DiskLookupState {
     pub search_cancel: Option<Arc<AtomicBool>>,
     pub search_done: bool,
     pub search_cancelled: bool,
+    pub search_sort: SearchSort,
+    pub search_sort_desc: bool,
+    pub search_filter_category: Option<FileCategory>,
+    pub search_min_size_mb: String,
     pub history: Vec<HistoryEntry>,
     pub history_path: Option<PathBuf>,
 }
@@ -1031,21 +1053,111 @@ impl DeryxenApp {
             }
             return;
         }
+        let mut results = self.disk_lookup.search_results.clone();
+        if let Some(cat) = &self.disk_lookup.search_filter_category {
+            results.retain(|f| f.category == *cat);
+        }
+        if let Ok(mb) = self.disk_lookup.search_min_size_mb.trim().parse::<f64>() {
+            results.retain(|f| f.size >= (mb.max(0.0) * 1024.0 * 1024.0) as u64);
+        }
+        sort_search_results(
+            &mut results,
+            self.disk_lookup.search_sort,
+            self.disk_lookup.search_sort_desc,
+        );
+        let total_shown = results.len();
+        results.truncate(500);
         widgets::card_frame(p).show(ui, |ui| {
             widgets::card_title(
                 ui,
                 "Results",
-                Some(&format!("{}", self.disk_lookup.search_results.len())),
+                Some(&format!(
+                    "{} of {}",
+                    total_shown,
+                    self.disk_lookup.search_results.len()
+                )),
                 p,
             );
             ui.add_space(8.0);
-            for f in self.disk_lookup.search_results.clone().iter().take(500) {
+            ui.horizontal_wrapped(|ui| {
+                widgets::label(ui, "Sort", font_regular(12.0), p.text_muted);
+                egui::ComboBox::from_id_salt("search_sort")
+                    .selected_text(self.disk_lookup.search_sort.label())
+                    .show_ui(ui, |ui| {
+                        for sort in [SearchSort::Name, SearchSort::Modified, SearchSort::Size] {
+                            ui.selectable_value(
+                                &mut self.disk_lookup.search_sort,
+                                sort,
+                                sort.label(),
+                            );
+                        }
+                    });
+                ui.checkbox(&mut self.disk_lookup.search_sort_desc, "Descending");
+                widgets::label(ui, "Type", font_regular(12.0), p.text_muted);
+                let current = self
+                    .disk_lookup
+                    .search_filter_category
+                    .as_ref()
+                    .map(|c| c.label())
+                    .unwrap_or("All");
+                egui::ComboBox::from_id_salt("search_category")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.disk_lookup.search_filter_category,
+                            None,
+                            "All",
+                        );
+                        for cat in [
+                            FileCategory::Applications,
+                            FileCategory::Documents,
+                            FileCategory::Images,
+                            FileCategory::Videos,
+                            FileCategory::Audio,
+                            FileCategory::Archives,
+                            FileCategory::DiskImages,
+                            FileCategory::Temporary,
+                            FileCategory::Code,
+                            FileCategory::Data,
+                            FileCategory::Other,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.disk_lookup.search_filter_category,
+                                Some(cat.clone()),
+                                cat.label(),
+                            );
+                        }
+                    });
+                widgets::label(ui, "Min MB", font_regular(12.0), p.text_muted);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.disk_lookup.search_min_size_mb)
+                        .desired_width(60.0),
+                );
+            });
+            ui.add_space(8.0);
+            if results.is_empty() {
+                widgets::label(
+                    ui,
+                    "No results match the current filters.",
+                    font_regular(13.0),
+                    p.text_muted,
+                );
+            }
+            for f in &results {
                 ui.horizontal(|ui| {
                     widgets::label(ui, f.name.clone(), font_regular(12.0), p.text);
                     widgets::label(
                         ui,
                         f.category.label().to_string(),
                         font_regular(11.0),
+                        p.text_muted,
+                    );
+                    widgets::label(
+                        ui,
+                        f.modified
+                            .map(format::date_time)
+                            .unwrap_or_else(|| "Date unknown".to_string()),
+                        font_mono(11.0),
                         p.text_muted,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1060,6 +1172,19 @@ impl DeryxenApp {
                 });
                 widgets::label(ui, f.path.clone(), font_regular(10.5), p.text_muted);
                 ui.add_space(4.0);
+            }
+            if total_shown > results.len() {
+                ui.add_space(4.0);
+                widgets::label(
+                    ui,
+                    format!(
+                        "Showing first {} of {} matches.",
+                        results.len(),
+                        total_shown
+                    ),
+                    font_regular(11.5),
+                    p.text_muted,
+                );
             }
         });
     }
@@ -1107,6 +1232,47 @@ impl DeryxenApp {
         if widgets::button(ui, "Clear history", BtnKind::Secondary, p, true).clicked() {
             self.disk_lookup.history.clear();
             self.disk_lookup.save_history();
+        }
+    }
+}
+
+fn sort_search_results(results: &mut [FileEntry], sort: SearchSort, desc: bool) {
+    match sort {
+        SearchSort::Name => {
+            results.sort_by(|a, b| {
+                let ord = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+                if desc {
+                    ord.reverse()
+                } else {
+                    ord
+                }
+            });
+        }
+        SearchSort::Size => {
+            if desc {
+                results.sort_by_key(|f| std::cmp::Reverse(f.size));
+            } else {
+                results.sort_by_key(|f| f.size);
+            }
+        }
+        SearchSort::Modified => {
+            results.sort_by(|a, b| {
+                // Files without a date always go last.
+                let ord = match (a.modified, b.modified) {
+                    (Some(x), Some(y)) => {
+                        let cmp = x.cmp(&y);
+                        if desc {
+                            cmp.reverse()
+                        } else {
+                            cmp
+                        }
+                    }
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                };
+                ord.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
         }
     }
 }
