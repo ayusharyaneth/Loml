@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 use walkdir::WalkDir;
@@ -267,25 +267,6 @@ pub fn classify_extension(name: &str) -> FileCategory {
     }
 }
 
-fn is_hidden_name(name: &str) -> bool {
-    name.starts_with('.')
-}
-
-#[allow(clippy::needless_bool)]
-fn is_hidden_entry(e: &walkdir::DirEntry) -> bool {
-    if e.file_name().to_string_lossy().starts_with('.') {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(m) = e.metadata() {
-            use std::os::windows::fs::MetadataExt;
-            return m.file_attributes() & 0x2 != 0;
-        }
-    }
-    false
-}
-
 fn modified_ts(meta: &fs::Metadata) -> Option<i64> {
     meta.modified()
         .ok()
@@ -329,6 +310,139 @@ fn normalize_scan_root(input: &str) -> String {
     trimmed.to_string()
 }
 
+#[derive(Clone)]
+struct DirEntryInfo {
+    name: String,
+    is_dir: bool,
+    is_symlink: bool,
+    size: u64,
+    allocated: u64,
+    modified: Option<i64>,
+    hidden: bool,
+}
+
+#[cfg(windows)]
+fn list_dir(path: &str) -> std::io::Result<Vec<DirEntryInfo>> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileFullDirectoryInfo, GetFileInformationByHandleEx, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    };
+
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let mut out = Vec::new();
+    let mut buffer = vec![0u64; 8 * 1024];
+    let bytes = std::mem::size_of_val(buffer.as_slice()) as u32;
+    loop {
+        let filled = unsafe {
+            GetFileInformationByHandleEx(
+                handle.as_raw_handle(),
+                FileFullDirectoryInfo,
+                buffer.as_mut_ptr().cast(),
+                bytes,
+            )
+        };
+        if filled == 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                return Ok(out);
+            }
+            return Err(err);
+        }
+        let mut offset = 0usize;
+        loop {
+            let (record, name) = unsafe {
+                let start = buffer.as_ptr().cast::<u8>().add(offset);
+                let record =
+                    start.cast::<windows_sys::Win32::Storage::FileSystem::FILE_FULL_DIR_INFO>();
+                let name_ptr = std::ptr::addr_of!((*record).FileName).cast::<u16>();
+                let length = (*record).FileNameLength as usize / 2;
+                (&*record, std::slice::from_raw_parts(name_ptr, length))
+            };
+            let entry_name = String::from_utf16_lossy(name);
+            if entry_name != "." && entry_name != ".." {
+                const SYMLINK: u32 = 0xA000_000C;
+                const JUNCTION: u32 = 0xA000_0003;
+                let has = |attr: u32| record.FileAttributes & attr != 0;
+                let is_reparse = has(FILE_ATTRIBUTE_REPARSE_POINT)
+                    && matches!(record.EaSize, SYMLINK | JUNCTION);
+                let is_dir = has(FILE_ATTRIBUTE_DIRECTORY) && !is_reparse;
+                let hidden = has(FILE_ATTRIBUTE_HIDDEN);
+                let modified = {
+                    const UNIX_EPOCH_STEPS: i64 = 116_444_736_000_000_000;
+                    Some(((record.LastWriteTime as i64 - UNIX_EPOCH_STEPS) / 10_000_000) as i64)
+                };
+                let (size, allocated) = if is_dir {
+                    (0, 0)
+                } else {
+                    (record.EndOfFile as u64, record.AllocationSize as u64)
+                };
+                out.push(DirEntryInfo {
+                    name: entry_name,
+                    is_dir,
+                    is_symlink: is_reparse,
+                    size,
+                    allocated: if allocated == 0 && size > 0 {
+                        size
+                    } else {
+                        allocated
+                    },
+                    modified,
+                    hidden,
+                });
+            }
+            if record.NextEntryOffset == 0 {
+                break;
+            }
+            offset += record.NextEntryOffset as usize;
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn list_dir(path: &str) -> std::io::Result<Vec<DirEntryInfo>> {
+    let mut out = Vec::new();
+    for found in std::fs::read_dir(path)? {
+        let found = found?;
+        let name = found.file_name().to_string_lossy().to_string();
+        let meta = found.metadata().ok();
+        let sym_meta = std::fs::symlink_metadata(found.path()).ok();
+        let is_symlink = sym_meta
+            .as_ref()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false) && !is_symlink;
+        let hidden = name.starts_with('.');
+        let size = if is_dir {
+            0
+        } else {
+            sym_meta.as_ref().map(|m| m.len()).unwrap_or(0)
+        };
+        let allocated = if is_dir { 0 } else { allocated_size(size) };
+        let modified = sym_meta.as_ref().and_then(modified_ts);
+        out.push(DirEntryInfo {
+            name,
+            is_dir,
+            is_symlink,
+            size,
+            allocated,
+            modified,
+            hidden,
+        });
+    }
+    Ok(out)
+}
+
 pub fn scan_path(
     root: &str,
     max_depth: Option<usize>,
@@ -341,19 +455,22 @@ pub fn scan_path(
     let mut folders: BTreeMap<String, FolderSummary> = BTreeMap::new();
     let mut errors = Vec::new();
     let mut progress = ScanProgress::default();
-    let scan_root = normalize_scan_root(root);
-    let root = scan_root.as_str();
-    let _root_path = PathBuf::from(root);
 
-    // Ensure root folder exists in map.
+    let scan_root = normalize_scan_root(root);
+    // Use the path returned by the filesystem for the root so that child paths
+    // and parent paths agree exactly.
+    let root = scan_root.clone();
+
+    // Ensure root folder exists. It is inserted again later if the walk finds a
+    // different spelling.
     folders.insert(
-        root.to_string(),
+        root.clone(),
         FolderSummary {
-            path: root.to_string(),
-            name: Path::new(root)
+            path: root.clone(),
+            name: Path::new(&root)
                 .file_name()
                 .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| root.to_string()),
+                .unwrap_or_else(|| root.clone()),
             parent: None,
             size: 0,
             file_count: 0,
@@ -362,130 +479,123 @@ pub fn scan_path(
         },
     );
 
-    let mut walker = WalkDir::new(root).follow_links(false);
-    if let Some(d) = max_depth {
-        walker = walker.max_depth(d);
-    }
-    // Prune protected/system locations and (optionally) hidden entries so we
-    // neither record nor descend into them.
-    let walker = walker.into_iter().filter_entry(|e| {
-        let path_str = e.path().to_string_lossy().to_string();
-        if is_protected_path(&path_str) {
-            // Allow the scan root itself to be reported even if protected, but
-            // never descend into protected subtrees.
-            return e.depth() == 0;
-        }
-        if !include_hidden && is_hidden_entry(e) {
-            return false;
-        }
-        true
-    });
-    for raw in walker {
-        let entry = match raw {
-            Ok(e) => e,
-            Err(e) => {
-                if errors.len() < 200 {
-                    errors.push(e.to_string());
-                }
-                progress.error_count += 1;
-                continue;
-            }
-        };
+    // Iterative traversal. A directory is only opened when its depth is below
+    // the requested maximum, matching WalkDir semantics.
+    let mut stack: Vec<(String, usize)> = vec![(root.clone(), 0)];
+    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some((dir, depth)) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             progress.cancelled = true;
             progress.done = true;
             let _ = progress_tx.send(progress.clone());
-            return build_result(root, started, files, folders, errors, true);
+            return build_result(&root, started, files, folders, errors, true);
         }
-        let path = entry.path();
-        let path_str = path.to_string_lossy().to_string();
-        if is_protected_path(&path_str) && entry.depth() > 0 {
+        if !visited.insert(dir.clone()) {
             continue;
         }
-        let meta = match fs::symlink_metadata(path) {
-            Ok(m) => m,
+        if is_protected_path(&dir) && dir != root {
+            continue;
+        }
+        if depth > 0 && max_depth.map(|m| depth > m).unwrap_or(false) {
+            continue;
+        }
+        // Record the folder itself (already inserted for the root).
+        if dir != root {
+            let parent = Path::new(&dir)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let parent = if parent.is_empty() {
+                None
+            } else {
+                Some(parent)
+            };
+            folders.entry(dir.clone()).or_insert(FolderSummary {
+                path: dir.clone(),
+                name: Path::new(&dir)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| dir.clone()),
+                parent,
+                size: 0,
+                file_count: 0,
+                dir_count: 0,
+                modified: None,
+            });
+        }
+
+        // Do not enumerate when the depth limit has been reached.
+        if max_depth.map(|m| depth >= m).unwrap_or(false) {
+            continue;
+        }
+
+        let entries = match list_dir(&dir) {
+            Ok(v) => v,
             Err(e) => {
                 if errors.len() < 200 {
-                    errors.push(format!("{}: {}", path_str, e));
+                    errors.push(format!("{}: {}", dir, e));
                 }
                 progress.error_count += 1;
                 continue;
             }
         };
-        let is_dir = meta.is_dir();
-        let is_symlink = meta.file_type().is_symlink();
-        if is_symlink {
-            // Do not follow.
-            continue;
+
+        progress.scanned_dirs += 1;
+        progress.current = dir.clone();
+        if progress.scanned_dirs % 500 == 0 {
+            let _ = progress_tx.send(progress.clone());
         }
-        // Hidden files are skipped unless requested.
-        if !include_hidden {
-            if let Some(name) = path.file_name() {
-                if is_hidden_name(&name.to_string_lossy()) {
-                    continue;
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    if meta.file_attributes() & 0x2 != 0 {
-                        continue;
-                    }
-                }
+
+        for entry in entries {
+            if cancel.load(Ordering::Relaxed) {
+                progress.cancelled = true;
+                progress.done = true;
+                let _ = progress_tx.send(progress.clone());
+                return build_result(&root, started, files, folders, errors, true);
             }
-        }
-        let modified = modified_ts(&meta);
-        if is_dir {
-            progress.scanned_dirs += 1;
-            let parent = path
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if parent != path_str {
-                folders.entry(path_str.clone()).or_insert(FolderSummary {
-                    path: path_str.clone(),
-                    name: path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| path_str.clone()),
-                    parent: Some(parent),
-                    size: 0,
-                    file_count: 0,
-                    dir_count: 0,
-                    modified,
-                });
-            }
-        } else {
-            let size = meta.len();
-            let name = path
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if !include_hidden && name.starts_with('.') {
+            let path_buf = Path::new(&dir).join(&entry.name);
+            let path_str = path_buf.to_string_lossy().to_string();
+
+            if is_protected_path(&path_str) {
                 continue;
             }
-            let ext = name.rsplit('.').next().unwrap_or("").to_string();
-            let category = classify_extension(&name);
-            let allocated = allocated_size(size);
-            files.push(FileEntry {
-                path: path_str.clone(),
-                name: name.clone(),
-                size,
-                allocated,
-                modified,
-                is_dir: false,
-                extension: ext,
-                category,
-            });
-            progress.scanned_files += 1;
-            progress.bytes += size;
-        }
-        progress.current = path_str;
-        if progress.scanned_files % 500 == 0 || progress.scanned_dirs % 500 == 0 {
-            let _ = progress_tx.send(progress.clone());
+            if entry.is_symlink {
+                continue;
+            }
+            if !include_hidden && (entry.hidden || entry.name.starts_with('.')) {
+                continue;
+            }
+
+            if entry.is_dir {
+                if depth < max_depth.unwrap_or(usize::MAX) {
+                    stack.push((path_str, depth + 1));
+                }
+            } else {
+                let name = entry.name.clone();
+                let ext = name.rsplit('.').next().unwrap_or("").to_string();
+                let category = classify_extension(&name);
+                let modified = entry.modified;
+                files.push(FileEntry {
+                    path: path_str.clone(),
+                    name: name.clone(),
+                    size: entry.size,
+                    allocated: entry.allocated,
+                    modified,
+                    is_dir: false,
+                    extension: ext,
+                    category,
+                });
+                progress.scanned_files += 1;
+                progress.bytes += entry.size;
+                progress.current = path_str.clone();
+                if progress.scanned_files % 500 == 0 {
+                    let _ = progress_tx.send(progress.clone());
+                }
+            }
         }
     }
 
-    // Aggregate folder sizes from files
+    // Aggregate folder sizes from files.
     for f in &files {
         let mut cur = Path::new(&f.path).parent();
         while let Some(p) = cur {
@@ -497,7 +607,6 @@ pub fn scan_path(
                 folder.size += f.size;
                 folder.file_count += 1;
             } else {
-                // create on demand
                 folders.insert(
                     key.clone(),
                     FolderSummary {
@@ -520,6 +629,8 @@ pub fn scan_path(
             cur = p.parent();
         }
     }
+
+    // Directory counts.
     let parents: Vec<String> = folders.values().filter_map(|f| f.parent.clone()).collect();
     for parent in parents {
         if let Some(p) = folders.get_mut(&parent) {
@@ -527,10 +638,24 @@ pub fn scan_path(
         }
     }
 
+    // Ensure root exists.
+    folders.entry(root.clone()).or_insert(FolderSummary {
+        path: root.clone(),
+        name: Path::new(&root)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| root.clone()),
+        parent: None,
+        size: 0,
+        file_count: 0,
+        dir_count: 0,
+        modified: None,
+    });
+
     progress.done = true;
     progress.cancelled = false;
     let _ = progress_tx.send(progress.clone());
-    build_result(root, started, files, folders, errors, false)
+    build_result(&root, started, files, folders, errors, false)
 }
 
 fn build_result(
