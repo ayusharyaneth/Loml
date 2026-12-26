@@ -289,6 +289,37 @@ impl Default for WellbeingSettings {
     }
 }
 
+/// What a click on the Live Memory Watcher tray icon does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryWatcherClickAction {
+    /// Open only the compact Memory Cleaner (Deryxen Optimizer).
+    #[default]
+    OpenOptimizer,
+    /// Open only the full Deryxen main window.
+    OpenMainWindow,
+    /// Do not open any window.
+    DoNothing,
+}
+
+impl MemoryWatcherClickAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenOptimizer => "Minimized Memory Optimizer",
+            Self::OpenMainWindow => "Main Deryxen Window",
+            Self::DoNothing => "Do Nothing",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::OpenOptimizer => "Opens only the compact memory optimizer.",
+            Self::OpenMainWindow => "Opens only the full application window.",
+            Self::DoNothing => "Clicking the watcher does not open any window.",
+        }
+    }
+}
+
 /// Compact Deryxen Optimizer preferences. The live memory reading itself is
 /// kept current by the background worker.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -296,6 +327,8 @@ impl Default for WellbeingSettings {
 pub struct MemoryWatcherSettings {
     /// Keep the compact Deryxen Optimizer window on top of other windows.
     pub always_on_top: bool,
+    /// What a click on the Live Memory Watcher tray icon does.
+    pub click_action: MemoryWatcherClickAction,
 }
 
 /// Which live monitoring indicators appear as system tray icons. Each control

@@ -514,6 +514,7 @@ impl DeryxenApp {
         );
         tray.sync(selection);
         app._tray = Some(tray);
+        crate::watcher::set_memory_click_action(app.settings.memory_watcher.click_action);
 
         if let Some(message) = update_failed {
             // The helper reopened Deryxen after a failed update: open Settings
@@ -559,6 +560,7 @@ impl DeryxenApp {
         self.apply_runtime_config();
         self.sync_shared_status();
         self.sync_tray();
+        crate::watcher::set_memory_click_action(self.settings.memory_watcher.click_action);
     }
 
     /// Apply the selected system tray watchers immediately.

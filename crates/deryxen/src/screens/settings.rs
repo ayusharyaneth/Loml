@@ -6,7 +6,7 @@ use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
 use deryxen_core::settings::{
     hotkey_from_key, parse_auto_interval, parse_hotkey, HotkeySpec, IntervalUnit,
-    MemoryWatcherSettings, DEFAULT_HOTKEY,
+    MemoryWatcherClickAction, MemoryWatcherSettings, DEFAULT_HOTKEY,
 };
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update as core_update;
@@ -356,6 +356,43 @@ pub(super) fn optimizer_section_ui(
             p,
         ) {
             state.settings.always_on_top = always_on_top;
+            changed = true;
+        }
+
+        widgets::row_divider(ui, p);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            widgets::label(ui, "Live Memory Watcher click", font_medium(14.0), p.text);
+        });
+        widgets::label(
+            ui,
+            "Choose what happens when you click the Live Memory Watcher tray icon.",
+            font_regular(12.5),
+            p.text_muted,
+        );
+        ui.add_space(6.0);
+        let mut click_action = state.settings.click_action;
+        egui::ComboBox::from_id_salt("memory_watcher_click_action")
+            .width(260.0)
+            .selected_text(click_action.label())
+            .show_ui(ui, |ui| {
+                for option in [
+                    MemoryWatcherClickAction::OpenOptimizer,
+                    MemoryWatcherClickAction::OpenMainWindow,
+                    MemoryWatcherClickAction::DoNothing,
+                ] {
+                    ui.selectable_value(&mut click_action, option, option.label());
+                }
+            });
+        widgets::label(
+            ui,
+            click_action.description(),
+            font_regular(12.0),
+            p.text_faint,
+        );
+        if click_action != state.settings.click_action {
+            state.settings.click_action = click_action;
             changed = true;
         }
     });
