@@ -121,6 +121,10 @@ var
   InstallModePage: TWizardPage;
   RadioJustForMe: TRadioButton;
 
+procedure RadioClick(Sender: TObject);
+begin
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
@@ -139,5 +143,5 @@ begin
     'Choose how to install',
     'You can change this later by reinstalling.');
   RadioJustForMe := CreateRadioButton(InstallModePage.Surface,
-    'Just for me', True, ScaleX(0), ScaleY(4), ScaleX(400), ScaleY(18), nil);
+    'Just for me', True, ScaleX(0), ScaleY(4), ScaleX(400), ScaleY(18), @RadioClick);
 end;
