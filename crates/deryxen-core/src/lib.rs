@@ -5,14 +5,18 @@
 
 pub mod battery;
 pub mod battery_win;
-pub mod dock;
+pub mod cpu;
+pub mod disk_lookup;
+pub mod drive_cleaner;
 pub mod format;
 pub mod history;
 pub mod memory;
+pub mod network;
 pub mod process;
 pub mod settings;
 pub mod startup;
 pub mod update;
+pub mod wellbeing;
 
 /// App version, taken from the workspace package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

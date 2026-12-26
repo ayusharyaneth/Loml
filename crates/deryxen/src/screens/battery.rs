@@ -51,7 +51,7 @@ impl DeryxenApp {
                 }
             },
         );
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         // ------------------------------------------------------------
         // Live status
@@ -128,7 +128,7 @@ impl DeryxenApp {
                                 gauge_color,
                                 &p,
                                 GaugeText {
-                                    eyebrow: "BATTERY LEVEL",
+                                    eyebrow: "Battery level",
                                     value: &pct_value,
                                     sub,
                                 },
@@ -147,16 +147,16 @@ impl DeryxenApp {
                         let w = ((ui.available_width() - 20.0) / 3.0).max(80.0);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            widgets::mini_stat(ui, "POWER", bat.power_source.label(), p.text, &p, w);
+                            widgets::mini_stat(ui, "Power", bat.power_source.label(), p.text, &p, w);
                             widgets::mini_stat(
                                 ui,
-                                "RATE",
+                                "Rate",
                                 &format::power_rate(bat.rate_mw),
                                 if bat.charging { p.accent_text } else { p.text },
                                 &p,
                                 w,
                             );
-                            widgets::mini_stat(ui, "ESTIMATED TIME", &battery_time_text(&bat), p.text, &p, w);
+                            widgets::mini_stat(ui, "Estimated time", &battery_time_text(&bat), p.text, &p, w);
                         });
                     });
                 });
@@ -229,7 +229,7 @@ impl DeryxenApp {
             });
         }
 
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         // ------------------------------------------------------------
         // Recorded history
@@ -262,7 +262,7 @@ impl DeryxenApp {
 
             let info = match monitoring_start {
                 Some(ts) => format!(
-                    "Recording since {} · {} sample{} stored · one sample every {} s while Deryxen runs",
+                    "Recording since {}. {} sample{} stored, one every {} s while Deryxen runs",
                     format::date_time(ts),
                     sample_count,
                     if sample_count == 1 { "" } else { "s" },
@@ -291,12 +291,12 @@ impl DeryxenApp {
                 let w = ((ui.available_width() - 50.0) / 6.0).max(72.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    widgets::mini_stat(ui, "MINIMUM", &format::percent(stats.min_percent.map(|v| v as f32)), p.text, &p, w);
-                    widgets::mini_stat(ui, "MAXIMUM", &format::percent(stats.max_percent.map(|v| v as f32)), p.text, &p, w);
-                    widgets::mini_stat(ui, "AVERAGE", &format::percent(stats.avg_percent), p.text, &p, w);
-                    widgets::mini_stat(ui, "ON BATTERY", &format::duration(stats.time_on_battery_secs), p.text, &p, w);
-                    widgets::mini_stat(ui, "ON AC", &format::duration(stats.time_on_ac_secs), p.text, &p, w);
-                    widgets::mini_stat(ui, "SAMPLES", &format!("{}", stats.samples), p.text, &p, w);
+                    widgets::mini_stat(ui, "Minimum", &format::percent(stats.min_percent.map(|v| v as f32)), p.text, &p, w);
+                    widgets::mini_stat(ui, "Maximum", &format::percent(stats.max_percent.map(|v| v as f32)), p.text, &p, w);
+                    widgets::mini_stat(ui, "Average", &format::percent(stats.avg_percent), p.text, &p, w);
+                    widgets::mini_stat(ui, "On battery", &format::duration(stats.time_on_battery_secs), p.text, &p, w);
+                    widgets::mini_stat(ui, "On AC", &format::duration(stats.time_on_ac_secs), p.text, &p, w);
+                    widgets::mini_stat(ui, "Samples", &format!("{}", stats.samples), p.text, &p, w);
                 });
             } else if has_samples {
                 widgets::empty_state(
@@ -322,6 +322,89 @@ impl DeryxenApp {
                     ),
                     &p,
                 );
+            }
+        });
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Recent samples (battery activity history)
+        // ------------------------------------------------------------
+        let samples = self.chart_samples.clone();
+        widgets::card_frame(&p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                widgets::card_title(ui, "Recent battery samples", Some("Newest first, from the selected range."), &p);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::status_pill(ui, &format!("{} in range", samples.len()), Tone::Neutral, &p);
+                });
+            });
+            ui.add_space(10.0);
+            if samples.is_empty() {
+                widgets::empty_state(
+                    ui,
+                    "Nothing recorded in this range",
+                    "Choose a wider range, or wait for Deryxen to record its first sample while running on battery power or AC.",
+                    &p,
+                );
+            } else {
+                egui::Grid::new("deryxen_battery_samples_grid")
+                    .num_columns(6)
+                    .spacing([24.0, 9.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        super::cell(ui, "Time", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Level", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Power", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "State", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Rate", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Source", font_medium(11.5), p.text_faint);
+                        ui.end_row();
+
+                        for sample in samples.iter().rev().take(14) {
+                            super::cell(ui, &format::date_time(sample.timestamp), font_mono(11.5), p.text_muted);
+                            let level = format::percent(sample.percent.map(|v| v as f32));
+                            let level_color = if sample.percent.is_none() {
+                                p.text_faint
+                            } else if sample.percent.is_some_and(|v| v <= 20)
+                                && sample.power_source == PowerSource::Battery
+                            {
+                                p.danger
+                            } else {
+                                p.text
+                            };
+                            super::cell(ui, &level, font_mono_medium(12.0), level_color);
+                            super::cell(ui, sample.power_source.label(), font_regular(12.5), p.text);
+                            let state = if sample.charging {
+                                "Charging"
+                            } else if sample.discharging {
+                                "Discharging"
+                            } else if sample.power_source == PowerSource::Unknown {
+                                "Unavailable"
+                            } else {
+                                "Idle"
+                            };
+                            let state_color = if sample.charging {
+                                p.accent_text
+                            } else if sample.power_source == PowerSource::Battery {
+                                p.info
+                            } else {
+                                p.text_muted
+                            };
+                            super::cell(ui, state, font_regular(12.5), state_color);
+                            super::cell(ui, &format::power_rate(sample.rate_mw), font_mono(11.5), p.text_muted);
+                            super::cell(ui, sample.source.label(), font_regular(12.0), p.text_muted);
+                            ui.end_row();
+                        }
+                    });
+                if samples.len() > 14 {
+                    ui.add_space(6.0);
+                    widgets::label(
+                        ui,
+                        format!("Showing the newest 14 of {} samples in this range.", samples.len()),
+                        font_regular(11.5),
+                        p.text_faint,
+                    );
+                }
             }
         });
     }

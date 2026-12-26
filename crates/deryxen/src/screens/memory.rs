@@ -30,8 +30,8 @@ fn area_row(ui: &mut Ui, area: CleanArea, enabled: &mut bool, p: &Palette) -> bo
             .stroke(Stroke::new(1.0_f32, p.divider))
     };
     frame
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(12, 9))
+        .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+        .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -55,7 +55,7 @@ fn area_row(ui: &mut Ui, area: CleanArea, enabled: &mut bool, p: &Palette) -> bo
                 );
             });
         });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     changed
 }
 
@@ -84,8 +84,21 @@ impl DeryxenApp {
             {
                 self.request_clean("Memory Cleaner");
             }
+            if widgets::button_ex(
+                ui,
+                "Optimizer",
+                Some(Icon::Memory),
+                BtnKind::Secondary,
+                &p,
+                true,
+                120.0,
+            )
+            .clicked()
+            {
+                self.open_optimizer(ui.ctx());
+            }
         });
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         if !self.elevated {
             if admin_banner(ui, &p) {
@@ -137,7 +150,7 @@ impl DeryxenApp {
                             gauge_color,
                             &p,
                             GaugeText {
-                                eyebrow: "PHYSICAL MEMORY",
+                                eyebrow: "Physical memory",
                                 value: &gauge_value,
                                 sub: &gauge_sub,
                             },
@@ -164,7 +177,7 @@ impl DeryxenApp {
                     widgets::kv_row(ui, "Processes", &format!("{}", mem.process_count), &p);
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // Last optimization report.
                 widgets::card_frame(&p).show(ui, |ui| {
@@ -207,7 +220,7 @@ impl DeryxenApp {
                         widgets::label(
                             ui,
                             format!(
-                                "{} → {} available · {} ms",
+                                "Available {} to {} in {} ms",
                                 format::bytes(report.before.available_bytes),
                                 format::bytes(report.after.available_bytes),
                                 report.duration_ms
@@ -218,7 +231,7 @@ impl DeryxenApp {
                         ui.add_space(2.0);
                         widgets::label(
                             ui,
-                            format!("{} · {}", report.trigger, format::relative(report.requested_at, now_ts())),
+                            format!("{}, {}", report.trigger, format::relative(report.requested_at, now_ts())),
                             font_regular(11.5),
                             p.text_faint,
                         );
@@ -259,7 +272,7 @@ impl DeryxenApp {
                         widgets::label(
                             ui,
                             format!(
-                                "{} → {} available · {} ms",
+                                "Available {} to {} in {} ms",
                                 format::bytes(event.before_available_bytes),
                                 format::bytes(event.after_available_bytes),
                                 event.duration_ms
@@ -270,7 +283,7 @@ impl DeryxenApp {
                         ui.add_space(4.0);
                         widgets::label(
                             ui,
-                            format!("{} · {}", event.trigger, format::relative(event.timestamp, now_ts())),
+                            format!("{}, {}", event.trigger, format::relative(event.timestamp, now_ts())),
                             font_regular(12.0),
                             p.text_muted,
                         );
@@ -325,7 +338,7 @@ impl DeryxenApp {
                     );
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // Automation.
                 widgets::card_frame(&p).show(ui, |ui| {
@@ -412,7 +425,7 @@ impl DeryxenApp {
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(16.0);
 
                 // Exclusions.
                 widgets::card_frame(&p).show(ui, |ui| {
@@ -436,12 +449,12 @@ impl DeryxenApp {
                                 Frame::new()
                                     .fill(p.surface_alt)
                                     .stroke(Stroke::new(1.0_f32, p.border))
-                                    .corner_radius(egui::CornerRadius::same(9))
-                                    .inner_margin(Margin::symmetric(9, 4))
+                                    .corner_radius(egui::CornerRadius::same(RADIUS_SM))
+                                    .inner_margin(Margin::symmetric(8, 4))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;
-                                            widgets::label(ui, name.clone(), font_mono(11.5), p.text);
+                                            widgets::label(ui, name.clone(), font_regular(12.0), p.text);
                                             if widgets::icon_button(ui, Icon::Close, "Remove exclusion", &p, true, Tone::Danger).clicked() {
                                                 remove_idx = Some(i);
                                             }
@@ -498,6 +511,96 @@ impl DeryxenApp {
                     p.text_faint,
                 );
             });
+        });
+
+        ui.add_space(16.0);
+
+        // ------------------------------------------------------------
+        // Cleanup activity history
+        // ------------------------------------------------------------
+        let events = self.clean_events.clone();
+        widgets::card_frame(&p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                widgets::card_title(
+                    ui,
+                    "Cleanup history",
+                    Some("Every optimization, manual or automatic, with its before and after values."),
+                    &p,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::status_pill(ui, &format!("{} recorded", events.len()), Tone::Neutral, &p);
+                });
+            });
+            ui.add_space(10.0);
+            if events.is_empty() {
+                widgets::empty_state(
+                    ui,
+                    "No cleanups recorded",
+                    "Run Optimize memory from Overview or Memory Cleaner. Each run is saved here with the trigger, areas, free memory before and after, and the result.",
+                    &p,
+                );
+            } else {
+                egui::Grid::new("deryxen_clean_events_grid")
+                    .num_columns(6)
+                    .spacing([18.0, 9.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        super::cell(ui, "Time", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Trigger", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Areas", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Free memory", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Result", font_medium(11.5), p.text_faint);
+                        super::cell(ui, "Freed / time", font_medium(11.5), p.text_faint);
+                        ui.end_row();
+
+                        for ev in events.iter().take(30) {
+                            super::cell(ui, &format::date_time(ev.timestamp), font_mono(11.5), p.text_muted);
+                            super::cell(ui, &ev.trigger, font_medium(12.0), p.text);
+                            super::cell(ui, &shorten(&ev.areas, 32), font_regular(12.0), p.text_muted);
+                            super::cell(
+                                ui,
+                                &format!(
+                                    "{} to {}",
+                                    format::bytes(ev.before_available_bytes),
+                                    format::bytes(ev.after_available_bytes)
+                                ),
+                                font_mono(11.0),
+                                p.text,
+                            );
+                            ui.horizontal(|ui| {
+                                widgets::status_pill(
+                                    ui,
+                                    if ev.ok { "OK" } else { "Failed" },
+                                    if ev.ok { Tone::Success } else { Tone::Warning },
+                                    &p,
+                                );
+                            });
+                            let freed = if ev.freed_bytes > 0 {
+                                format!("+{}", format::bytes(ev.freed_bytes))
+                            } else {
+                                "No change".to_string()
+                            };
+                            super::cell(
+                                ui,
+                                &format!("{}, {} ms", freed, ev.duration_ms),
+                                font_mono(11.0),
+                                if ev.ok && ev.freed_bytes > 0 { p.success } else { p.text_muted },
+                            );
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(8.0);
+                widgets::label(
+                    ui,
+                    format!(
+                        "Stored locally in battery.db. {} cleanup event{} recorded; showing up to 30.",
+                        events.len(),
+                        if events.len() == 1 { "" } else { "s" }
+                    ),
+                    font_regular(11.5),
+                    p.text_faint,
+                );
+            }
         });
     }
 }

@@ -13,6 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  APP_VERSION: "2.21.0"
 
 jobs:
   core-tests:
@@ -161,25 +162,39 @@ jobs:
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          name: "2.21.0"
-          generate_release_notes: false
+          name: ${{ env.APP_VERSION }}
           body: |
-            ## Deryxen ${{ github.ref_name }}
+            ## Deryxen v${{ env.APP_VERSION }}
 
-            Native Windows 11 desktop utility: dock, memory cleaner and battery monitor.
+            Native Windows 11 desktop utility: memory cleaner, battery monitor, drive cleaner and screen-time tracker.
+
+            ### Highlights
+
+            - **Separate click actions for each watcher:** left-click the Live Memory Watcher to open the compact Memory Cleaner (Deryxen Optimizer) only, without opening the main window. Left-click the Live CPU Usage Watcher to bring the main Deryxen window to the front. Existing windows are reused, never duplicated.
+            - **Compact live-value tooltips:** the Memory Watcher tooltip shows `Physical Memory : X%` and the CPU Watcher tooltip shows `CPU : X%`. Each tooltip uses the same value as its icon digits and updates whenever that value changes.
+            - **Automatic Memory Optimization:** new Settings section with an enable toggle, preset intervals (5 minutes, 30 minutes, 1 hour, 2 hours) and a custom interval with a numeric field and a Minutes or Hours dropdown. Invalid, empty, negative and out-of-range values are rejected with a clear message; allowed intervals run from 5 minutes to 24 hours.
+            - **Scheduling that follows the app:** changes apply immediately, save automatically, survive restarts and reschedule the next run without a restart. The scheduler runs inside the existing background worker, keeps working while the main window is minimized or closed, stops when Deryxen exits and skips overlapping runs.
+            - **Grey refreshing indicator:** the Live Memory Watcher digits turn grey whenever memory optimization is running, whether started manually, from the global hotkey or by the scheduler. The icon returns to bright green only after the operation completes and the memory reading is refreshed, including after errors.
+            - **Expanded Drive Cleaner:** the Drive Cleaner now discovers Recycle Bin contents, browser and application caches, shader caches, crash reports, Windows Update leftovers, old installers, large downloads, Windows.old, uninstalled application leftovers, hibernation file and unused Steam games. Results use Safe, Review and Needs Admin classifications, with a redesigned Scan Now screen and category-based cleanup.
+            - **Customizable Overview dashboard:** the Overview tab is now a block-based dashboard (System Overview, Memory Usage, CPU Usage, Storage Overview, Battery Status, Quick Actions and more). Users can enter Edit Dashboard mode to reorder blocks by drag and drop, remove blocks, add available blocks, restore the default layout, and keep their choices across restarts. Layout changes apply immediately without restarting Deryxen.
+            - **Efficient updates:** each watcher still owns one persistent tray icon, icons and tooltips update only when their displayed value or state changes, CPU and memory monitoring continue during optimization, and close-to-hide and Exit Deryxen behavior stay the same.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |
-            | `Deryxen-v2.21.0-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
-            | `Deryxen-v2.21.0-arm64.exe` | ARM64 | Native ARM64 installer (no x64 emulation) |
+            | `Deryxen-v${{ env.APP_VERSION }}-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
+            | `Deryxen-v${{ env.APP_VERSION }}-arm64.exe` | ARM64 | Native ARM64 installer with the same wizard, shortcuts and uninstaller |
+            | `SHA256SUMS-x64.txt` | x64 | SHA-256 checksum of the x64 installer |
+            | `SHA256SUMS-arm64.txt` | ARM64 | SHA-256 checksum of the ARM64 installer |
 
+            Both installers use the same Inno Setup script and offer the same features,
+            including Start Menu and desktop shortcuts and a full uninstaller.
             The uninstaller keeps user data in `%APPDATA%\Deryxen` and `%LOCALAPPDATA%\Deryxen` by default.
-            SHA-256 checksums are included in `SHA256SUMS-*.txt`.
 
-            The executables and installers are not code-signed, so Windows SmartScreen may show a warning on first run.
+            The installers are not code-signed, so Windows SmartScreen may show a warning on first run.
+
           files: |
-            release-assets/Deryxen-v2.21.0-x64.exe
-            release-assets/Deryxen-v2.21.0-arm64.exe
+            release-assets/Deryxen-v${{ env.APP_VERSION }}-x64.exe
+            release-assets/Deryxen-v${{ env.APP_VERSION }}-arm64.exe
             release-assets/SHA256SUMS-x64.txt
             release-assets/SHA256SUMS-arm64.txt
           fail_on_unmatched_files: true

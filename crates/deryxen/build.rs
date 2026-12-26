@@ -17,7 +17,7 @@ fn main() {
     res.set("ProductName", "Deryxen");
     res.set(
         "FileDescription",
-        "Deryxen - Dock, Memory Cleaner and Battery Monitor",
+        "Deryxen - Memory Cleaner and Battery Monitor",
     );
     res.set("CompanyName", "Deryxen");
     res.set("LegalCopyright", "Copyright (c) 2026 Ayush. MIT License.");
