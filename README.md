@@ -15,7 +15,7 @@ A native Windows utility for system optimization, hardware monitoring, storage a
 
 <br><br>
 
-[**Download**](https://github.com/ayusharyaneth/Loml/releases) · [**Features**](#-features) · [**Build from Source**](#-build-from-source) · [**Report a Bug**](https://github.com/ayusharyaneth/Loml/issues)
+[**Download**](https://github.com/ayusharyaneth/Loml/releases) · [**Features**](#-features) · [**Report a Bug**](https://github.com/ayusharyaneth/Loml/issues)
 
 </div>
 
@@ -99,65 +99,6 @@ Download the latest available installer from GitHub Releases.
 </div>
 
 Choose the installer matching your Windows architecture, if available.
-
----
-
-## Build from Source
-
-### Prerequisites
-
-- [Rust](https://www.rust-lang.org/tools/install)
-- [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with Desktop development with C++
-- [Inno Setup 6](https://jrsoftware.org/isdl.php) — optional, for installer generation
-
-### Clone the repository
-
-```bash
-git clone https://github.com/ayusharyaneth/Loml.git
-cd Loml
-```
-
-### Install Windows compilation targets
-
-```powershell
-rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
-```
-
-### Run the application
-
-```bash
-cargo run -p deryxen
-```
-
-### Run tests
-
-```bash
-cargo test -p deryxen-core
-```
-
-### Build a release
-
-```bash
-cargo build --release -p deryxen
-```
-
-### Build Windows installers
-
-```powershell
-.\scripts\build-windows.ps1
-```
-
-Optional arguments:
-
-```powershell
-# Skip tests
-.\scripts\build-windows.ps1 -SkipTests
-
-# Skip installer generation
-.\scripts\build-windows.ps1 -SkipInstallers
-```
-
-Build artifacts are generated in the `dist/` directory.
 
 ---
 
