@@ -35,7 +35,6 @@ Built with **Rust**, it brings system monitoring, memory optimization, battery i
 
 ## 🧭 Quick Navigation
 
-- [📖 Overview](#-overview)
 - [✨ Features](#-features)
 - [🛠️ Technology Stack](#️-technology-stack)
 - [⬇️ Download & Installation](#download--installation)
