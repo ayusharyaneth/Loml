@@ -185,6 +185,6 @@ You are free to use, modify, and distribute the software in accordance with the 
 
 [🌐 Website](https://www.deryxen.ayusharyan.in/) · [💻 GitHub](https://github.com/ayusharyaneth/Loml) · [📦 Releases](https://github.com/ayusharyaneth/Loml/releases) · [🐛 Issues](https://github.com/ayusharyaneth/Loml/issues)
 
-Made with ❤️ by [@ayusharyaneth](https://github.com/ayusharyaneth)
+Made with ❤️ by [@ayusharyaneth](https://ayusharyan.in/)
 
 </div>
