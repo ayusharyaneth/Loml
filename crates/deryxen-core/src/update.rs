@@ -164,11 +164,11 @@ pub struct ReleaseInfo {
     pub checksums: Option<ReleaseAsset>,
 }
 
-/// Asset name of the installer for an architecture key (`x64` or `arm64`).
-pub fn installer_asset_name(arch: &str) -> Option<String> {
+/// Asset name of the installer for an architecture key (`x64` or `arm64`)
+/// and a release version (without a leading `v`).
+pub fn installer_asset_name(arch: &str, version: &str) -> Option<String> {
     match arch {
-        "x64" => Some("Deryxen-Setup-Windows-x64.exe".to_string()),
-        "arm64" => Some("Deryxen-Setup-Windows-ARM64.exe".to_string()),
+        "x64" | "arm64" => Some(format!("Deryxen-v{version}-{arch}.exe")),
         _ => None,
     }
 }
@@ -247,7 +247,7 @@ pub fn parse_release(json: &str, arch: &str) -> Result<ReleaseInfo, String> {
         .to_string();
     let version = Version::parse(&tag)
         .ok_or_else(|| format!("The release version \"{tag}\" could not be read."))?;
-    let installer_name = installer_asset_name(arch)
+    let installer_name = installer_asset_name(arch, &version.to_string())
         .ok_or_else(|| format!("Deryxen has no installer for \"{arch}\"."))?;
     let checksum_name = checksum_asset_name(arch);
     let assets = root
@@ -662,10 +662,10 @@ mod tests {
     #[test]
     fn release_parsing_selects_the_right_architecture() {
         let digest = "a".repeat(64);
-        let json = sample_release("v1.2.0", "Deryxen-Setup-Windows-x64.exe", &digest);
+        let json = sample_release("v1.2.0", "Deryxen-v1.2.0-x64.exe", &digest);
         let x64 = parse_release(&json, "x64").unwrap();
         assert_eq!(x64.version, Version::parse("1.2.0").unwrap());
-        assert_eq!(x64.installer.name, "Deryxen-Setup-Windows-x64.exe");
+        assert_eq!(x64.installer.name, "Deryxen-v1.2.0-x64.exe");
         assert_eq!(x64.installer.size, 4_700_000);
         assert_eq!(x64.installer.sha256.as_deref(), Some(digest.as_str()));
         assert_eq!(x64.checksums.as_ref().unwrap().name, "SHA256SUMS-x64.txt");
@@ -675,9 +675,9 @@ mod tests {
         // The x64-only release has no ARM64 installer.
         assert!(parse_release(&json, "arm64").is_err());
 
-        let arm_json = sample_release("v1.2.0", "Deryxen-Setup-Windows-ARM64.exe", "");
+        let arm_json = sample_release("v1.2.0", "Deryxen-v1.2.0-arm64.exe", "");
         let arm = parse_release(&arm_json, "arm64").unwrap();
-        assert_eq!(arm.installer.name, "Deryxen-Setup-Windows-ARM64.exe");
+        assert_eq!(arm.installer.name, "Deryxen-v1.2.0-arm64.exe");
         assert_eq!(arm.installer.sha256, None);
         assert_eq!(arm.checksums.as_ref().unwrap().name, "SHA256SUMS-arm64.txt");
     }
@@ -701,7 +701,7 @@ mod tests {
 
     #[test]
     fn update_availability_uses_semver() {
-        let json = sample_release("v1.10.0", "Deryxen-Setup-Windows-x64.exe", "");
+        let json = sample_release("v1.10.0", "Deryxen-v1.10.0-x64.exe", "");
         let release = parse_release(&json, "x64").unwrap();
         assert!(is_update_available("1.9.9", &release));
         assert!(is_update_available("1.1.0", &release));
@@ -710,7 +710,7 @@ mod tests {
         assert!(!is_update_available("not-a-version", &release));
 
         let same = parse_release(
-            &sample_release("v1.1.0", "Deryxen-Setup-Windows-x64.exe", ""),
+            &sample_release("v1.1.0", "Deryxen-v1.1.0-x64.exe", ""),
             "x64",
         )
         .unwrap();

@@ -3,8 +3,8 @@
 ;   ISCC.exe /DMyArch=x64   installer\Deryxen.iss
 ;   ISCC.exe /DMyArch=arm64 installer\Deryxen.iss
 ; Output:
-;   dist\Deryxen-Setup-Windows-x64.exe
-;   dist\Deryxen-Setup-Windows-ARM64.exe
+;   dist\Deryxen-v{#MyAppVersion}-x64.exe
+;   dist\Deryxen-v{#MyAppVersion}-arm64.exe
 ;
 ; The script expects the release binary at:
 ;   dist\build\<arch>\Deryxen.exe  (see scripts\build-windows.ps1)
@@ -17,7 +17,7 @@
 
 #if MyArch == "arm64"
   #define ArchLabel "ARM64"
-  #define SetupSuffix "ARM64"
+  #define SetupSuffix "arm64"
   #define ExeSource "..\target\aarch64-pc-windows-msvc\release\Deryxen.exe"
   #define ArchAllowed "arm64"
   #define ArchInstallMode "arm64"
@@ -34,7 +34,7 @@
 #endif
 
 #define MyAppName "Deryxen"
-#define MyAppVersion "1.4.0"
+#define MyAppVersion "2.21.0"
 #define MyAppPublisher "Deryxen"
 #define MyAppExeName "Deryxen.exe"
 #define MyAppId "{{7E2B4A0F-2F4C-4C4E-9E57-2F0F1B8E5D21}"
@@ -65,7 +65,7 @@ DisableWelcomePage=no
 DisableReadyPage=no
 AllowNoIcons=yes
 OutputDir=..\dist
-OutputBaseFilename=Deryxen-Setup-Windows-{#SetupSuffix}
+OutputBaseFilename=Deryxen-v{#MyAppVersion}-{#SetupSuffix}
 SetupIconFile=..\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName} {#MyAppVersion} ({#ArchLabel})
@@ -73,7 +73,7 @@ ArchitecturesAllowed={#ArchAllowed}
 ArchitecturesInstallIn64BitMode={#ArchArchitecturesInstallIn64BitMode}
 Compression=lzma2/max
 SolidCompression=yes
-WizardStyle=modern
+WizardStyle=modern dark
 WizardResizable=no
 MinVersion=10.0.17763
 ; Keep user data on uninstall. Only files copied into {app} are removed.

@@ -381,7 +381,7 @@ fn download_update_windows(
     use std::io::Write;
 
     let arch = arch_key();
-    let expected_name = update::installer_asset_name(arch)
+    let expected_name = update::installer_asset_name(arch, &release.version.to_string())
         .ok_or_else(|| "Deryxen has no installer for this architecture.".to_string())?;
     if release.installer.name != expected_name {
         return Err(format!(
