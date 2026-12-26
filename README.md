@@ -1,30 +1,24 @@
-<div align="center">
+\<div align="center">
 
 # ✦ Deryxen
 
-**Crafted for Seamless Efficiency.**
+### Crafted for Seamless Efficiency.
 
-A Rust-powered native Windows utility bringing monitoring, optimization, storage management, and digital wellbeing into one application.
+**A unified toolkit for your Windows PC.**
 
-<br>
+Monitor system performance, optimize memory, manage storage, track battery health, and build better digital habits — all from one lightweight desktop application.
 
-`RUST` &nbsp; `EGUI` &nbsp; `WINDOWS API` &nbsp; `SQLITE`
+\<br>
 
-<br><br>
+[**Download Deryxen**](https://www.deryxen.ayusharyan.in/) · [Explore Features](#features) · [View Releases](https://github.com/ayusharyaneth/Loml/releases) · [Report an Issue](https://github.com/ayusharyaneth/Loml/issues)
 
-[Download](https://www.deryxen.ayusharyan.in/) &nbsp; · &nbsp; [Documentation](#features) &nbsp; · &nbsp; [Source Code](https://github.com/ayusharyaneth/Loml) &nbsp; · &nbsp; [Report a Bug](https://github.com/ayusharyaneth/Loml/issues)
+\<br>
 
-<br>
+\<img src="[https://img.shields.io/badge/Built%20with-Rust-orange?style=flat-square&logo=rust&logoColor=white](https://img.shields.io/badge/Built%20with-Rust-orange?style=flat-square\&logo=rust\&logoColor=white)" alt="Built with Rust"> \<img src="[https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4?style=flat-square\&logo=windows\&logoColor=white)" alt="Windows"> \<img src="[https://img.shields.io/badge/Architecture-x64%20%7C%20ARM64-blue?style=flat-square](https://img.shields.io/badge/Architecture-x64%20%7C%20ARM64-blue?style=flat-square)" alt="Architecture"> \<img src="[https://img.shields.io/badge/License-MIT-green?style=flat-square](https://img.shields.io/badge/License-MIT-green?style=flat-square)" alt="MIT License">
 
-<img src="https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Platform">
-<img src="https://img.shields.io/badge/Architecture-x64%20%7C%20ARM64-blue?style=flat-square" alt="Architecture">
-<img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License">
-
-</div>
+\</div>
 
 ---
-
-
 
 ## 📖 Overview
 
