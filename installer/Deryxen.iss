@@ -140,5 +140,4 @@ begin
     'You can change this later by reinstalling.');
   RadioJustForMe := CreateRadioButton(InstallModePage.Surface,
     'Just for me', True, ScaleX(0), ScaleY(4), ScaleX(400), ScaleY(18), nil);
-  RadioJustForMe.Checked := True;
 end;
