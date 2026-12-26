@@ -2,23 +2,23 @@
 
 # ✦ Deryxen
 
-### Your PC. Your Control. Your Efficiency.
+**Crafted for Seamless Efficiency.**
 
-An all-in-one Windows companion for smarter system monitoring, effortless maintenance, and better digital habits.
+A Rust-powered native Windows utility bringing monitoring, optimization, storage management, and digital wellbeing into one application.
 
 <br>
 
-**POWERED BY RUST** &nbsp; · &nbsp; **BUILT FOR WINDOWS** &nbsp; · &nbsp; **OPEN SOURCE**
+`RUST` &nbsp; `EGUI` &nbsp; `WINDOWS API` &nbsp; `SQLITE`
 
 <br><br>
 
-[**Get Deryxen ↗**](https://www.deryxen.ayusharyan.in/) &nbsp; · &nbsp; [Explore Features](#features) &nbsp; · &nbsp; [GitHub Repository](https://github.com/ayusharyaneth/Loml)
+[Download](https://www.deryxen.ayusharyan.in/) &nbsp; · &nbsp; [Documentation](#features) &nbsp; · &nbsp; [Source Code](https://github.com/ayusharyaneth/Loml) &nbsp; · &nbsp; [Report a Bug](https://github.com/ayusharyaneth/Loml/issues)
 
 <br>
 
-<img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows">
+<img src="https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Platform">
 <img src="https://img.shields.io/badge/Architecture-x64%20%7C%20ARM64-blue?style=flat-square" alt="Architecture">
-<img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License">
+<img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License">
 
 </div>
 
