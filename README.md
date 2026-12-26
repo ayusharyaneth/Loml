@@ -1,10 +1,10 @@
-<div align="center">
+ <div align="center">
 
 # ✦ Deryxen
 
 ### Crafted for Seamless Efficiency.
 
-A native Windows utility built with Rust for system monitoring,<br>
+A native Windows utility built with Rust for system monitoring,  
 PC maintenance, and screen-time tracking.
 
 <br>
@@ -32,7 +32,7 @@ PC maintenance, and screen-time tracking.
 
 ---
 
-## Overview
+## 📖 Overview
 
 **Deryxen** is an all-in-one Windows utility designed to make everyday PC management effortless.
 
@@ -40,7 +40,7 @@ Built with **Rust**, it brings system monitoring, memory optimization, battery i
 
 **Less clutter. More control. Better efficiency.**
 
-## Features
+## ✨ Features
 
 | Feature | Description |
 |---|---|
@@ -82,7 +82,7 @@ Deryxen combines the performance of Rust with modern desktop technologies and na
 
 Deryxen is designed with a **local-first architecture**, keeping core system functionality and application data on your Windows device.
 
-### Data Handling
+### 📋 Data Handling
 
 | Category | How It's Handled |
 |---|---|
@@ -92,7 +92,7 @@ Deryxen is designed with a **local-first architecture**, keeping core system fun
 | **Account Requirements** | No cloud account is required for core functionality. |
 | **Update Services** | Connects to GitHub Releases to check for and download updates. |
 
-### Local Storage
+### 💾 Local Storage
 
 | Data | Location |
 |---|---|
@@ -100,22 +100,24 @@ Deryxen is designed with a **local-first architecture**, keeping core system fun
 | Battery History | `%LOCALAPPDATA%\Deryxen\battery.db` |
 | Application Logs | Local application data directory |
 
-### Network Communication
+### 🌐 Network Communication
 
 Network connectivity is used for application update checks and downloads through GitHub Releases. Core system-monitoring and management features are designed to operate locally.
 
 **Local-first by design. Focused on transparency and control.**
 
+---
+
 ## 🔄 Updates
 
-### Stay Up to Date.
+### Stay Up to Date
 
 Deryxen includes an integrated update system to help keep your application current with the latest available releases.
 
-- **Release Checks** — Checks GitHub Releases for newer versions.
-- **Architecture Detection** — Retrieves release information for the appropriate Windows architecture.
-- **Secure Verification** — Verifies downloaded installers using SHA-256 checksums.
-- **Guided Installation** — Uses a dedicated update helper to apply updates.
+- **🔎 Release Checks** — Checks GitHub Releases for newer versions.
+- **🖥️ Architecture Detection** — Retrieves release information for the appropriate Windows architecture.
+- **🔐 Secure Verification** — Verifies downloaded installers using SHA-256 checksums.
+- **📥 Guided Installation** — Uses a dedicated update helper to apply updates.
 
 Prefer manual updates?
 
@@ -123,11 +125,11 @@ Prefer manual updates?
 
 ---
 
-## Contributing
+## 🤝 Contributing
 
 Contributions are welcome! Whether you're fixing a bug, improving existing functionality, or proposing a new feature, your input helps make Deryxen better.
 
-### Reporting Issues
+### 🐛 Reporting Issues
 
 Before opening an issue:
 
@@ -139,7 +141,7 @@ Before opening an issue:
 
 [**Open an Issue →**](https://github.com/ayusharyaneth/Loml/issues)
 
-### Submitting Pull Requests
+### 🔧 Submitting Pull Requests
 
 1. Fork the repository.
 2. Create a dedicated branch for your changes.
@@ -154,7 +156,7 @@ When opening a pull request:
 - Include screenshots for user-interface changes where relevant.
 - Mention any important limitations or follow-up work.
 
-### Contribution Guidelines
+### 📌 Contribution Guidelines
 
 - Keep pull requests focused and easy to review.
 - Maintain compatibility with supported Windows architectures.
@@ -167,20 +169,21 @@ When opening a pull request:
 
 ---
 
-## License
+## 📄 License
 
 Deryxen is open-source software distributed under the [MIT License](LICENSE).
 
 You are free to use, modify, and distribute the software in accordance with the terms of the license.
 
 ---
+
 <div align="center">
 
 # ✦ Deryxen
 
 **Crafted for Seamless Efficiency.**
 
-[Website](https://www.deryxen.ayusharyan.in/) · [GitHub](https://github.com/ayusharyaneth/Loml) · [Releases](https://github.com/ayusharyaneth/Loml/releases) · [Issues](https://github.com/ayusharyaneth/Loml/issues)
+[🌐 Website](https://www.deryxen.ayusharyan.in/) · [💻 GitHub](https://github.com/ayusharyaneth/Loml) · [📦 Releases](https://github.com/ayusharyaneth/Loml/releases) · [🐛 Issues](https://github.com/ayusharyaneth/Loml/issues)
 
 Made with ❤️ by [@ayusharyaneth](https://github.com/ayusharyaneth)
 
