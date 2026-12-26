@@ -15,8 +15,7 @@ A native Windows utility built with Rust for seamless system monitoring, PC main
 
 <br><br>
 
-[**Download**](https://www.deryxen.ayusharyan.in/) · [**Features**](#-features) · [**Report a Bug**](https://github.com/ayusharyaneth/Loml/issues)
-
+[**Download**](https://www.deryxen.ayusharyan.in/) · [**Features**](#features) · [**Report a Bug**](https://github.com/ayusharyaneth/Loml/issues)
 </div>
 
 ---
