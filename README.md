@@ -169,10 +169,11 @@ When opening a pull request:
 
 ## License
 
-Deryxen is distributed under the [MIT License](LICENSE).
+Deryxen is open-source software distributed under the [MIT License](LICENSE).
+
+You are free to use, modify, and distribute the software in accordance with the terms of the license.
 
 ---
-
 <div align="center">
 
 # ✦ Deryxen
