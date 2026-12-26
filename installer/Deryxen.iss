@@ -117,9 +117,21 @@ Type: filesandordirs; Name: "{app}\logs"
 
 
 [Code]
+const
+  StepCount = 8;
+
 var
   InstallModePage: TWizardPage;
   RadioJustForMe: TNewRadioButton;
+  RadioAllUsers: TNewRadioButton;
+  LblRecommended: TLabel;
+  LblJustForMeDesc: TLabel;
+  LblJustForMePath: TLabel;
+  LblAllUsersDesc: TLabel;
+  LblAllUsersPath: TLabel;
+  AllUsers: Boolean;
+  SidebarLabels: array[0..StepCount-1] of TLabel;
+  StepNames: array[0..StepCount-1] of String;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
@@ -133,17 +145,187 @@ begin
   Result := True;
 end;
 
-procedure InitializeWizard();
+procedure UpdateSidebar(ActiveIndex: Integer);
+var
+  i: Integer;
 begin
+  for i := 0 to StepCount - 1 do
+  begin
+    if i < ActiveIndex then
+      SidebarLabels[i].Caption := '  +  ' + StepNames[i]
+    else if i = ActiveIndex then
+      SidebarLabels[i].Caption := '  >  ' + StepNames[i]
+    else
+      SidebarLabels[i].Caption := '     ' + StepNames[i];
+    if i = ActiveIndex then
+    begin
+      SidebarLabels[i].Font.Style := [fsBold];
+      SidebarLabels[i].Font.Color := clWindowText;
+    end
+    else if i < ActiveIndex then
+    begin
+      SidebarLabels[i].Font.Style := [];
+      SidebarLabels[i].Font.Color := $006B3F; // dark green
+    end
+    else
+    begin
+      SidebarLabels[i].Font.Style := [];
+      SidebarLabels[i].Font.Color := $00808080;
+    end;
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  idx: Integer;
+begin
+  idx := -1;
+  if CurPageID = wpWelcome then idx := 0
+  else if CurPageID = wpLicense then idx := 1
+  else if CurPageID = InstallModePage.ID then idx := 2
+  else if CurPageID = wpSelectDir then idx := 3
+  else if CurPageID = wpSelectTasks then idx := 4
+  else if CurPageID = wpReady then idx := 5
+  else if CurPageID = wpInstalling then idx := 6
+  else if CurPageID = wpFinished then idx := 7;
+  if idx >= 0 then
+  begin
+    UpdateSidebar(idx);
+    if CurPageID = wpSelectDir then
+    begin
+      if AllUsers then
+        WizardForm.DirEdit.Text := ExpandConstant('{pf}\Deryxen')
+      else
+        WizardForm.DirEdit.Text := ExpandConstant('{localappdata}\Programs\Deryxen');
+    end;
+  end;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if CurPageID = InstallModePage.ID then
+  begin
+    AllUsers := RadioAllUsers.Checked;
+  end;
+end;
+
+procedure InitializeWizard();
+var
+  i: Integer;
+  y: Integer;
+  HeaderLabel: TLabel;
+  SidebarW: Integer;
+begin
+  AllUsers := False;
+
+  StepNames[0] := 'Welcome';
+  StepNames[1] := 'License';
+  StepNames[2] := 'Install mode';
+  StepNames[3] := 'Location';
+  StepNames[4] := 'Options';
+  StepNames[5] := 'Ready';
+  StepNames[6] := 'Installing';
+  StepNames[7] := 'Finish';
+
+  SidebarW := ScaleX(170);
+
+  // Shift main content right to make room for sidebar
+  WizardForm.InnerPage.Left := WizardForm.InnerPage.Left + SidebarW;
+  WizardForm.InnerPage.Width := WizardForm.InnerPage.Width - SidebarW;
+  WizardForm.PageNameLabel.Left := WizardForm.PageNameLabel.Left + SidebarW;
+  WizardForm.PageDescriptionLabel.Left := WizardForm.PageDescriptionLabel.Left + SidebarW;
+  WizardForm.PageNameLabel.Width := WizardForm.PageNameLabel.Width - SidebarW;
+  WizardForm.PageDescriptionLabel.Width := WizardForm.PageDescriptionLabel.Width - SidebarW;
+
+  HeaderLabel := TLabel.Create(WizardForm);
+  HeaderLabel.Parent := WizardForm;
+  HeaderLabel.Left := ScaleX(16);
+  HeaderLabel.Top := ScaleY(46);
+  HeaderLabel.Caption := 'Setup steps';
+  HeaderLabel.Font.Style := [fsBold];
+  HeaderLabel.Font.Size := 10;
+  HeaderLabel.Font.Color := $00808080;
+
+  for i := 0 to StepCount - 1 do
+  begin
+    SidebarLabels[i] := TLabel.Create(WizardForm);
+    SidebarLabels[i].Parent := WizardForm;
+    SidebarLabels[i].Left := ScaleX(16);
+    SidebarLabels[i].Top := ScaleY(72) + i * ScaleY(22);
+    SidebarLabels[i].Width := SidebarW - ScaleX(20);
+    SidebarLabels[i].Caption := '     ' + StepNames[i];
+    SidebarLabels[i].Font.Size := 9;
+  end;
+
+  // Install mode page
   InstallModePage := CreateCustomPage(wpWelcome,
     'Choose how to install',
     'You can change this later by reinstalling.');
+
+  y := ScaleY(4);
+
   RadioJustForMe := TNewRadioButton.Create(WizardForm);
   RadioJustForMe.Parent := InstallModePage.Surface;
   RadioJustForMe.Left := ScaleX(0);
-  RadioJustForMe.Top := ScaleY(4);
-  RadioJustForMe.Width := ScaleX(400);
+  RadioJustForMe.Top := y;
+  RadioJustForMe.Width := ScaleX(420);
   RadioJustForMe.Height := ScaleY(18);
   RadioJustForMe.Caption := 'Just for me';
+  RadioJustForMe.Font.Style := [fsBold];
   RadioJustForMe.Checked := True;
+
+  LblRecommended := TLabel.Create(InstallModePage.Surface);
+  LblRecommended.Parent := InstallModePage.Surface;
+  LblRecommended.Left := ScaleX(130);
+  LblRecommended.Top := y + ScaleY(2);
+  LblRecommended.Caption := 'Recommended';
+  LblRecommended.Font.Color := $00808080;
+  LblRecommended.Font.Style := [fsItalic];
+
+  y := y + ScaleY(20);
+  LblJustForMeDesc := TLabel.Create(InstallModePage.Surface);
+  LblJustForMeDesc.Parent := InstallModePage.Surface;
+  LblJustForMeDesc.Left := ScaleX(20);
+  LblJustForMeDesc.Top := y;
+  LblJustForMeDesc.Caption := 'No administrator permission needed. Only your account can use Deryxen.';
+  LblJustForMeDesc.AutoSize := False;
+  LblJustForMeDesc.WordWrap := True;
+  LblJustForMeDesc.Width := ScaleX(400);
+
+  y := y + ScaleY(28);
+  LblJustForMePath := TLabel.Create(InstallModePage.Surface);
+  LblJustForMePath.Parent := InstallModePage.Surface;
+  LblJustForMePath.Left := ScaleX(20);
+  LblJustForMePath.Top := y;
+  LblJustForMePath.Caption := ExpandConstant('{localappdata}\Programs\Deryxen');
+  LblJustForMePath.Font.Color := $00808080;
+
+  y := y + ScaleY(30);
+  RadioAllUsers := TNewRadioButton.Create(WizardForm);
+  RadioAllUsers.Parent := InstallModePage.Surface;
+  RadioAllUsers.Left := ScaleX(0);
+  RadioAllUsers.Top := y;
+  RadioAllUsers.Width := ScaleX(420);
+  RadioAllUsers.Height := ScaleY(18);
+  RadioAllUsers.Caption := 'For all users';
+  RadioAllUsers.Font.Style := [fsBold];
+
+  y := y + ScaleY(20);
+  LblAllUsersDesc := TLabel.Create(InstallModePage.Surface);
+  LblAllUsersDesc.Parent := InstallModePage.Surface;
+  LblAllUsersDesc.Left := ScaleX(20);
+  LblAllUsersDesc.Top := y;
+  LblAllUsersDesc.Caption := 'Requires administrator. Every account on this PC can use Deryxen. Windows will ask for permission.';
+  LblAllUsersDesc.AutoSize := False;
+  LblAllUsersDesc.WordWrap := True;
+  LblAllUsersDesc.Width := ScaleX(400);
+
+  y := y + ScaleY(28);
+  LblAllUsersPath := TLabel.Create(InstallModePage.Surface);
+  LblAllUsersPath.Parent := InstallModePage.Surface;
+  LblAllUsersPath.Left := ScaleX(20);
+  LblAllUsersPath.Top := y;
+  LblAllUsersPath.Caption := ExpandConstant('{pf}\Deryxen');
+  LblAllUsersPath.Font.Color := $00808080;
 end;
