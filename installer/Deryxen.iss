@@ -119,7 +119,7 @@ Type: filesandordirs; Name: "{app}\logs"
 [Code]
 var
   InstallModePage: TWizardPage;
-  Lbl: TLabel;
+  RadioJustForMe: TNewRadioButton;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
@@ -138,7 +138,12 @@ begin
   InstallModePage := CreateCustomPage(wpWelcome,
     'Choose how to install',
     'You can change this later by reinstalling.');
-  Lbl := TLabel.Create(InstallModePage.Surface);
-  Lbl.Parent := InstallModePage.Surface;
-  Lbl.Caption := 'hello';
+  RadioJustForMe := TNewRadioButton.Create(WizardForm);
+  RadioJustForMe.Parent := InstallModePage.Surface;
+  RadioJustForMe.Left := ScaleX(0);
+  RadioJustForMe.Top := ScaleY(4);
+  RadioJustForMe.Width := ScaleX(400);
+  RadioJustForMe.Height := ScaleY(18);
+  RadioJustForMe.Caption := 'Just for me';
+  RadioJustForMe.Checked := True;
 end;
