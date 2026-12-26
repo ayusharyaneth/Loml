@@ -125,17 +125,45 @@ Prefer manual updates?
 
 ## Contributing
 
-Contributions, bug reports, suggestions, and feature requests are welcome.
+Contributions are welcome! Whether you're fixing a bug, improving existing functionality, or proposing a new feature, your input helps make Deryxen better.
+
+### Reporting Issues
+
+Before opening an issue:
+
+- Check existing issues to avoid duplicates.
+- Use a clear, descriptive title.
+- Explain the problem or feature request with enough context.
+- For bug reports, include steps to reproduce the issue, expected behavior, and actual behavior.
+- Include relevant error messages, screenshots, and your Windows version where applicable.
+
+[**Open an Issue →**](https://github.com/ayusharyaneth/Loml/issues)
+
+### Submitting Pull Requests
 
 1. Fork the repository.
-2. Create a feature branch.
-3. Make your changes.
-4. Run the relevant tests.
-5. Open a pull request with a clear description.
+2. Create a dedicated branch for your changes.
+3. Make focused changes that follow the existing code style.
+4. Test your changes and check for regressions.
+5. Submit a pull request against the main repository.
 
-Please maintain compatibility with the existing Rust workspace and supported Windows architectures.
+When opening a pull request:
 
-[**Report a Bug or Request a Feature →**](https://github.com/ayusharyaneth/Loml/issues)
+- Provide a descriptive title and explain what changed.
+- Link related issues using GitHub's issue references (for example, `Closes #123`).
+- Include screenshots for user-interface changes where relevant.
+- Mention any important limitations or follow-up work.
+
+### Contribution Guidelines
+
+- Keep pull requests focused and easy to review.
+- Maintain compatibility with supported Windows architectures.
+- Document significant changes where necessary.
+- Be respectful and constructive in discussions and code reviews.
+
+**Every contribution, big or small, is appreciated.**
+
+[**View Repository →**](https://github.com/ayusharyaneth/Loml)
 
 ---
 
