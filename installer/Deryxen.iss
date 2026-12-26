@@ -117,17 +117,24 @@ Type: filesandordirs; Name: "{app}\logs"
 
 
 [Code]
-// The uninstaller keeps %APPDATA%\Deryxen and %LOCALAPPDATA%\Deryxen by design.
-// This message tells the user where the data is, without offering a destructive default.
+var
+  InstallModePage: TWizardPage;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    // Nothing to delete. Data is preserved on purpose.
   end;
 end;
 
 function InitializeSetup(): Boolean;
 begin
   Result := True;
+end;
+
+procedure InitializeWizard();
+begin
+  InstallModePage := CreateCustomPage(wpWelcome,
+    'Choose how to install',
+    'You can change this later by reinstalling.');
 end;
