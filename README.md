@@ -59,42 +59,22 @@ Built with **Rust**, it brings system monitoring, memory optimization, battery i
 
 ---
 
-## Technology Stack
+## 🛠️ Technology Stack
+
+Deryxen combines the performance of Rust with modern desktop technologies and native Windows integration.
 
 | Technology | Purpose |
-|---|---|
-| **Rust** | Core application and system logic |
-| **egui / eframe** | Desktop user interface |
-| **windows-sys** | Windows API integration |
-| **SQLite / rusqlite** | Local data storage |
-| **Serde** | Serialization and configuration |
-| **SHA-256** | File fingerprinting and verification |
-| **WalkDir** | Filesystem traversal |
-| **Chrono** | Date and time handling |
-| **Inno Setup 6** | Windows installer generation |
-| **GitHub Actions** | Automated builds |
-
----
-
-## Download & Installation
-
-**Requirements:** Windows 10 / Windows 11
-
-**Supported architectures:** x64 and ARM64
-
-<div align="center">
-
-### Get Deryxen
-
-Discover Deryxen and get the latest available download from the official website.
-
-<br>
-
-[**⬇ Download Deryxen**](https://www.deryxen.ayusharyan.in/)
-
-</div>
-
-Choose the installer matching your Windows architecture, if available.
+|:---|:---|
+| 🦀 **Rust** | Core application and system logic |
+| 🎨 **egui / eframe** | Desktop user interface |
+| 🪟 **windows-sys** | Native Windows API integration |
+| 🗄️ **SQLite / rusqlite** | Local data storage |
+| 📦 **Serde** | Serialization and configuration |
+| 🔐 **SHA-256** | File fingerprinting and verification |
+| 📁 **WalkDir** | Filesystem traversal |
+| 🕒 **Chrono** | Date and time handling |
+| 📦 **Inno Setup 6** | Windows installer generation |
+| ⚙️ **GitHub Actions** | Automated builds |
 
 ---
 
