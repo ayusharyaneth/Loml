@@ -1,4 +1,4 @@
-\<div align="center">
+<div align="center">
 
 # ✦ Deryxen
 
@@ -6,15 +6,15 @@
 
 A modern Windows utility for system monitoring, PC maintenance, and digital wellbeing — built with Rust.
 
-\<br>
+<br>
 
-\<img src="[https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust&logoColor=white](https://img.shields.io/badge/Rust-2021-orange?style=flat-square\&logo=rust\&logoColor=white)" alt="Rust"> \<img src="[https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square\&logo=windows\&logoColor=white)" alt="Windows"> \<img src="[https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square](https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square)" alt="Architecture"> \<img src="[https://img.shields.io/badge/MIT-License-green?style=flat-square](https://img.shields.io/badge/MIT-License-green?style=flat-square)" alt="License">
+<img src="[https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust&logoColor=white](https://img.shields.io/badge/Rust-2021-orange?style=flat-square\&logo=rust\&logoColor=white)" alt="Rust"> \<img src="[https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square\&logo=windows\&logoColor=white)" alt="Windows"> \<img src="[https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square](https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square)" alt="Architecture"> \<img src="[https://img.shields.io/badge/MIT-License-green?style=flat-square](https://img.shields.io/badge/MIT-License-green?style=flat-square)" alt="License">
 
-\<br>\<br>
+<br>\<br>
 
 [Website](https://www.deryxen.ayusharyan.in/) · [Features](#features) · [Releases](https://github.com/ayusharyaneth/Loml/releases) · [Issues](https://github.com/ayusharyaneth/Loml/issues)
 
-\</div>
+</div>
 
 ---
 
