@@ -14,7 +14,7 @@ PC maintenance, and screen-time tracking.
 <img src="https://img.shields.io/badge/Architecture-x64%20%7C%20ARM64-blue?style=for-the-badge" alt="Architecture">
 <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="MIT License">
 
-<br><br>
+<br>
 
 <a href="https://www.deryxen.ayusharyan.in/">
   <img src="https://img.shields.io/badge/⬇_DOWNLOAD-Deryxen-2563EB?style=for-the-badge" alt="Download Deryxen">
