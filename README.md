@@ -37,7 +37,7 @@ Built with **Rust**, it brings system monitoring, memory optimization, battery i
 
 - [✨ Features](#-features)
 - [🛠️ Technology Stack](#️-technology-stack)
-- [⬇️ Download & Installation](#download--installation)
+- [⬇️ Download & Installation](https://deryxen.ayusharyan.in/)
 - [🔒 Privacy & Data](#-privacy--data)
 - [🔄 Updates](#-updates)
 - [🤝 Contributing](#-contributing)
