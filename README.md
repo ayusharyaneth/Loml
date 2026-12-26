@@ -2,7 +2,7 @@
 
 # ✦ Deryxen
 
-**A smarter way to understand, optimize, and manage Windows.**
+**Crafted for Seamless Efficiency.**
 
 A native Windows utility for system optimization, hardware monitoring, storage analysis, and digital wellbeing.
 
@@ -60,25 +60,6 @@ Built with **Rust**, it helps you manage memory, monitor hardware, analyze stora
 | Chrono | Date and time handling |
 | Inno Setup 6 | Windows installer generation |
 | GitHub Actions | Automated builds |
-
-## Project Architecture
-
-Deryxen is organized as a Rust workspace, separating the desktop application from its core system functionality.
-
-```text
-Loml/
-├── crates/
-│   ├── deryxen/          # Desktop application
-│   └── deryxen-core/     # Core system functionality
-├── assets/               # Application assets
-├── docs/                 # Project documentation
-├── installer/            # Windows installer configuration
-├── scripts/              # Build and utility scripts
-├── Cargo.toml
-├── Cargo.lock
-├── LICENSE
-└── README.md
-```
 
 ---
 
@@ -161,7 +142,7 @@ Deryxen is licensed under the [MIT License](LICENSE).
 
 ### ✦ Deryxen
 
-**Built with Rust. Designed for Windows.**
+**Crafted for Seamless Efficiency.**
 
 [GitHub](https://github.com/ayusharyaneth/Loml) · [Releases](https://github.com/ayusharyaneth/Loml/releases) · [Issues](https://github.com/ayusharyaneth/Loml/issues)
 
