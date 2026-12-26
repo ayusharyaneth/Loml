@@ -63,6 +63,7 @@ pub fn kind_for_tray_id(id: &str) -> Option<WatcherKind> {
 
 /// What a left click on one watcher icon does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum WatcherClickAction {
     /// Live Memory Watcher: compact Memory Cleaner (Deryxen Optimizer) only.
     OpenMemoryCleaner,
@@ -76,6 +77,7 @@ pub enum WatcherClickAction {
 ///
 /// The Live Memory Watcher follows the user's saved preference. The CPU
 /// watcher always opens the main window.
+#[allow(dead_code)]
 pub fn click_action(kind: WatcherKind, settings: &Settings) -> WatcherClickAction {
     match kind {
         WatcherKind::Memory => match settings.memory_watcher.click_action {
@@ -88,6 +90,7 @@ pub fn click_action(kind: WatcherKind, settings: &Settings) -> WatcherClickActio
 }
 
 /// Click action for the Live Memory Watcher from its own settings.
+#[allow(dead_code)]
 pub fn click_action_for_memory(settings: &MemoryWatcherSettings) -> WatcherClickAction {
     match settings.click_action {
         MemoryWatcherClickAction::OpenOptimizer => WatcherClickAction::OpenMemoryCleaner,
@@ -97,6 +100,7 @@ pub fn click_action_for_memory(settings: &MemoryWatcherSettings) -> WatcherClick
 }
 
 /// Default click action when no saved settings are available.
+#[allow(dead_code)]
 pub fn default_click_action(kind: WatcherKind) -> WatcherClickAction {
     click_action(kind, &Settings::default())
 }
