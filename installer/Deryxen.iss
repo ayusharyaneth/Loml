@@ -119,6 +119,13 @@ Type: filesandordirs; Name: "{app}\logs"
 [Code]
 var
   InstallModePage: TWizardPage;
+  RadioJustForMe: TRadioButton;
+  RadioAllUsers: TRadioButton;
+  LblRecommended: TLabel;
+  LblJustForMeDesc: TLabel;
+  LblJustForMePath: TLabel;
+  LblAllUsersDesc: TLabel;
+  LblAllUsersPath: TLabel;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
@@ -133,8 +140,71 @@ begin
 end;
 
 procedure InitializeWizard();
+var
+  y: Integer;
 begin
   InstallModePage := CreateCustomPage(wpWelcome,
     'Choose how to install',
     'You can change this later by reinstalling.');
+
+  y := ScaleY(4);
+
+  RadioJustForMe := CreateRadioButton(InstallModePage.Surface,
+    'Just for me', True, ScaleX(0), y, ScaleX(400), ScaleY(18), nil);
+  RadioJustForMe.Font.Style := [fsBold];
+  RadioJustForMe.Checked := True;
+
+  LblRecommended := TLabel.Create(InstallModePage.Surface);
+  LblRecommended.Parent := InstallModePage.Surface;
+  LblRecommended.Left := ScaleX(150);
+  LblRecommended.Top := y + ScaleY(2);
+  LblRecommended.Caption := 'Recommended';
+  LblRecommended.Font.Color := $00A0A0A0;
+  LblRecommended.Font.Style := [fsItalic];
+
+  y := y + ScaleY(22);
+  LblJustForMeDesc := TLabel.Create(InstallModePage.Surface);
+  LblJustForMeDesc.Parent := InstallModePage.Surface;
+  LblJustForMeDesc.Left := ScaleX(20);
+  LblJustForMeDesc.Top := y;
+  LblJustForMeDesc.Caption := 'No administrator permission needed. Only your account can use Deryxen.';
+  LblJustForMeDesc.AutoSize := False;
+  LblJustForMeDesc.WordWrap := True;
+  LblJustForMeDesc.Width := ScaleX(380);
+
+  y := y + ScaleY(30);
+  LblJustForMePath := TLabel.Create(InstallModePage.Surface);
+  LblJustForMePath.Parent := InstallModePage.Surface;
+  LblJustForMePath.Left := ScaleX(20);
+  LblJustForMePath.Top := y;
+  LblJustForMePath.Caption := '%LocalAppData%\Programs\Deryxen';
+  LblJustForMePath.Font.Color := $00808080;
+
+  y := y + ScaleY(34);
+  RadioAllUsers := CreateRadioButton(InstallModePage.Surface,
+    'For all users', False, ScaleX(0), y, ScaleX(400), ScaleY(18), nil);
+  RadioAllUsers.Font.Style := [fsBold];
+
+  y := y + ScaleY(22);
+  LblAllUsersDesc := TLabel.Create(InstallModePage.Surface);
+  LblAllUsersDesc.Parent := InstallModePage.Surface;
+  LblAllUsersDesc.Left := ScaleX(20);
+  LblAllUsersDesc.Top := y;
+  LblAllUsersDesc.Caption := 'Requires administrator. Every account on this PC can use Deryxen. Windows will ask for permission.';
+  LblAllUsersDesc.AutoSize := False;
+  LblAllUsersDesc.WordWrap := True;
+  LblAllUsersDesc.Width := ScaleX(380);
+
+  y := y + ScaleY(30);
+  LblAllUsersPath := TLabel.Create(InstallModePage.Surface);
+  LblAllUsersPath.Parent := InstallModePage.Surface;
+  LblAllUsersPath.Left := ScaleX(20);
+  LblAllUsersPath.Top := y;
+  LblAllUsersPath.Caption := 'C:\Program Files\Deryxen';
+  LblAllUsersPath.Font.Color := $00808080;
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
 end;
