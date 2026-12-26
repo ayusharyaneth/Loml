@@ -11,7 +11,7 @@ Monitor system performance, optimize memory, manage storage, track battery healt
 
 <br>
 
-[⬇️ **Download Deryxen**](https://www.deryxen.ayusharyan.in/) · [✨ **Explore Features**](https://github.com/ayusharyaneth/Loml/blob/main/README.md#features) · [📦 **View Releases**](https://github.com/ayusharyaneth/Loml/releases) · [🐛 **Report an Issue**](https://github.com/ayusharyaneth/Loml/issues)
+[⬇️ **Download Deryxen**](https://www.deryxen.ayusharyan.in/) · [✨ **Explore Features**](https://github.com/ayusharyaneth/Loml#-features) · [📦 **View Releases**](https://github.com/ayusharyaneth/Loml/releases) · [🐛 **Report an Issue**](https://github.com/ayusharyaneth/Loml/issues)
 
 <br>
 
