@@ -2,9 +2,9 @@
 
 # ✦ Deryxen
 
-**Crafted for Seamless Efficiency.**
+### Crafted for Seamless Efficiency.
 
-A native Windows utility for system optimization, hardware monitoring, storage analysis, and digital wellbeing.
+A native Windows utility built with Rust for seamless system monitoring, PC maintenance, and screen-time tracking.
 
 <br>
 
@@ -23,49 +23,49 @@ A native Windows utility for system optimization, hardware monitoring, storage a
 
 ## Overview
 
-**Deryxen** is a native Windows desktop application that brings essential PC maintenance and monitoring tools into one place.
-
-Built with **Rust**, it helps you manage memory, monitor hardware, analyze storage, clean unnecessary files, and understand your application usage — all through a unified desktop interface.
+**Deryxen** brings essential Windows utilities together in one clean desktop application. From memory optimization and hardware monitoring to storage analysis and digital wellbeing, it helps you understand and manage your PC with ease.
 
 ## Features
 
-| Feature | What it does |
+| Feature | Description |
 |---|---|
-| 🧠 **Memory Cleaner** | Monitor RAM, inspect memory usage, and run native Windows memory optimization. |
-| ⚡ **Deryxen Optimizer** | Quickly optimize memory through a compact, dedicated interface. |
+| 🧠 **Memory Cleaner** | Monitor RAM usage and perform native Windows memory optimization. |
+| ⚡ **Deryxen Optimizer** | Optimize memory through a compact, dedicated interface. |
 | 🔋 **Battery Monitor** | View battery health, capacity, charging rates, estimates, and history. |
 | 🧹 **Drive Cleaner** | Scan drives and review potential storage cleanup. |
-| 💽 **Disk Lookup** | Analyze storage, explore large folders, visualize disk usage, and detect duplicates. |
+| 💽 **Disk Lookup** | Analyze storage, visualize disk usage, explore large folders, and detect duplicates. |
 | 📊 **Memory Watcher** | Monitor live RAM utilization from the system tray. |
 | 🖥️ **CPU Watcher** | Keep track of CPU usage through a compact tray indicator. |
 | 🌿 **Digital Wellbeing** | Track application activity, usage duration, and daily history. |
 | ⚙️ **Auto Optimization** | Configure automatic memory optimization using intervals and thresholds. |
 | 🎨 **Settings** | Customize themes, startup behavior, watchers, and optimization preferences. |
 
-*Some hardware readings depend on information exposed by Windows and the device.*
+*Hardware readings depend on the information exposed by Windows and the device.*
 
 ---
 
 ## Technology Stack
 
-| Technology | Role |
+| Technology | Purpose |
 |---|---|
-| Rust | Core application and system logic |
-| egui / eframe | Desktop user interface and runtime |
-| windows-sys | Windows API integration |
-| SQLite / rusqlite | Local historical data |
-| Serde | Serialization and configuration |
-| SHA-256 | File fingerprinting |
-| WalkDir | Filesystem traversal |
-| Chrono | Date and time handling |
-| Inno Setup 6 | Windows installer generation |
-| GitHub Actions | Automated builds |
+| **Rust** | Core application and system logic |
+| **egui / eframe** | Desktop user interface |
+| **windows-sys** | Windows API integration |
+| **SQLite / rusqlite** | Local data storage |
+| **Serde** | Serialization and configuration |
+| **SHA-256** | File fingerprinting and verification |
+| **WalkDir** | Filesystem traversal |
+| **Chrono** | Date and time handling |
+| **Inno Setup 6** | Windows installer generation |
+| **GitHub Actions** | Automated builds |
 
 ---
 
 ## Download & Installation
 
-**Requirements:** Windows 10 / Windows 11 · x64 or ARM64
+**Requirements:** Windows 10 / Windows 11
+
+**Supported architectures:** x64 and ARM64
 
 <div align="center">
 
@@ -85,18 +85,18 @@ Choose the installer matching your Windows architecture, if available.
 
 ## Privacy & Data
 
-Deryxen is designed for local-first system management.
+Deryxen is designed with a local-first approach to system management.
 
 - Core system-management features operate locally.
 - Application settings and historical information are stored on your device.
 - No cloud account is required for core functionality.
 - Update checks and downloads communicate with GitHub Releases.
 
-### Local data locations
+### Local Data Locations
 
 | Data | Location |
 |---|---|
-| Settings | `%APPDATA%\Deryxen\settings.json` |
+| Application settings | `%APPDATA%\Deryxen\settings.json` |
 | Battery history | `%LOCALAPPDATA%\Deryxen\battery.db` |
 | Application logs | Local application data directory |
 
@@ -128,19 +128,19 @@ Contributions, bug reports, suggestions, and feature requests are welcome.
 
 Please maintain compatibility with the existing Rust workspace and supported Windows architectures.
 
-[Open an issue](https://github.com/ayusharyaneth/Loml/issues) to report bugs or suggest improvements.
+[**Report a Bug or Request a Feature →**](https://github.com/ayusharyaneth/Loml/issues)
 
 ---
 
 ## License
 
-Deryxen is licensed under the [MIT License](LICENSE).
+Deryxen is distributed under the [MIT License](LICENSE).
 
 ---
 
 <div align="center">
 
-### ✦ Deryxen
+# ✦ Deryxen
 
 **Crafted for Seamless Efficiency.**
 
