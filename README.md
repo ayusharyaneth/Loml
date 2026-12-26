@@ -1,22 +1,36 @@
- <div align="center">
+<div align="center">
 
 # ✦ Deryxen
 
 ### Crafted for Seamless Efficiency.
 
-A native Windows utility built with Rust for seamless system monitoring, PC maintenance, and screen-time tracking.
+A native Windows utility built with Rust for system monitoring,<br>
+PC maintenance, and screen-time tracking.
 
 <br>
 
-<img src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
-<img src="https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows">
-<img src="https://img.shields.io/badge/Architecture-x64%20%7C%20ARM64-blue?style=flat-square" alt="Architecture">
-<img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License">
+<img src="https://img.shields.io/badge/Rust-2021-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust">
+<img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows">
+<img src="https://img.shields.io/badge/Architecture-x64%20%7C%20ARM64-blue?style=for-the-badge" alt="Architecture">
+<img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="MIT License">
 
 <br><br>
 
-[**Download**](https://www.deryxen.ayusharyan.in/) · [**Features**](#features) · [**Report a Bug**](https://github.com/ayusharyaneth/Loml/issues)
+<a href="https://www.deryxen.ayusharyan.in/">
+  <img src="https://img.shields.io/badge/⬇_DOWNLOAD-Deryxen-2563EB?style=for-the-badge" alt="Download Deryxen">
+</a>
+&nbsp;
+<a href="#features">
+  <img src="https://img.shields.io/badge/EXPLORE-Features-30363D?style=for-the-badge" alt="Explore Features">
+</a>
+&nbsp;
+<a href="https://github.com/ayusharyaneth/Loml/issues">
+  <img src="https://img.shields.io/badge/SUPPORT-Report_a_Bug-30363D?style=for-the-badge" alt="Report a Bug">
+</a>
+
 </div>
+
+---
 
 ---
 
