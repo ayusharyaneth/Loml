@@ -4,7 +4,7 @@
 
 **A smarter way to understand, optimize, and manage Windows.**
 
-A native Windows utility that brings system optimization, hardware monitoring, storage analysis, and digital wellbeing together.
+A native Windows utility for system optimization, hardware monitoring, storage analysis, and digital wellbeing.
 
 <br>
 
@@ -23,108 +23,26 @@ A native Windows utility that brings system optimization, hardware monitoring, s
 
 ## Overview
 
-**Deryxen** is a Windows desktop application built to make PC maintenance and system monitoring simpler.
+**Deryxen** is a native Windows desktop application that brings essential PC maintenance and monitoring tools into one place.
 
-It brings several everyday system utilities into one application, allowing you to monitor memory and CPU usage, inspect battery health, understand disk consumption, clean up storage, and track application activity.
-
-Built with **Rust** and native Windows capabilities, Deryxen focuses on a modular architecture, practical tools, and a clean desktop experience.
+Built with **Rust**, it helps you manage memory, monitor hardware, analyze storage, clean unnecessary files, and understand your application usage — all through a unified desktop interface.
 
 ## Features
 
-### 🧠 Memory Cleaner
-Monitor physical memory and manage memory optimization.
+| Feature | What it does |
+|---|---|
+| 🧠 **Memory Cleaner** | Monitor RAM, inspect memory usage, and run native Windows memory optimization. |
+| ⚡ **Deryxen Optimizer** | Quickly optimize memory through a compact, dedicated interface. |
+| 🔋 **Battery Monitor** | View battery health, capacity, charging rates, estimates, and history. |
+| 🧹 **Drive Cleaner** | Scan drives and review potential storage cleanup. |
+| 💽 **Disk Lookup** | Analyze storage, explore large folders, visualize disk usage, and detect duplicates. |
+| 📊 **Memory Watcher** | Monitor live RAM utilization from the system tray. |
+| 🖥️ **CPU Watcher** | Keep track of CPU usage through a compact tray indicator. |
+| 🌿 **Digital Wellbeing** | Track application activity, usage duration, and daily history. |
+| ⚙️ **Auto Optimization** | Configure automatic memory optimization using intervals and thresholds. |
+| 🎨 **Settings** | Customize themes, startup behavior, watchers, and optimization preferences. |
 
-- Live RAM usage and availability.
-- Process memory information.
-- Native Windows memory optimization.
-- Configurable cleaning options.
-- Optimization history.
-
-### ⚡ Deryxen Optimizer
-A compact interface for quick memory optimization.
-
-- Dedicated optimizer window.
-- Live memory information.
-- One-click optimization.
-- Quick access from the memory watcher.
-
-### 🔋 Battery Monitor
-Get a better understanding of your laptop's battery.
-
-- Battery percentage and charging status.
-- Battery health and capacity information.
-- Charging and discharging rates.
-- Estimated remaining battery time.
-- Cycle count when available.
-- Historical battery information.
-
-*Available readings depend on the battery hardware and information exposed by Windows.*
-
-### 🧹 Drive Cleaner
-Find unnecessary files and review potential storage cleanup.
-
-- Drive and directory scanning.
-- Categorized scan results.
-- File-size information.
-- Protected-path handling.
-- Scan progress and cancellation.
-- Review-oriented cleanup workflow.
-
-### 💽 Disk Lookup
-Explore your drives and identify what is consuming storage.
-
-- Drive usage statistics.
-- File-type categorization.
-- Largest-folder analysis.
-- Visual storage treemap.
-- Searchable file listings.
-- Duplicate-file detection.
-- SHA-256 fingerprinting and byte-level verification.
-- Scan exclusions and hidden-file handling.
-
-### 📊 Live Memory Watcher
-Keep track of RAM usage from the Windows system tray.
-
-- Live memory utilization.
-- Compact tray indicator.
-- Configurable display behavior.
-- Quick access to the optimizer.
-
-### 🖥️ Live CPU Usage Watcher
-Monitor CPU utilization without opening the main window.
-
-- Live overall CPU usage.
-- System-tray indicator.
-- Independent monitoring controls.
-
-### 🌿 Digital Wellbeing
-Understand how you spend time on your PC.
-
-- Foreground application tracking.
-- Application usage duration.
-- Daily activity history.
-- Idle-time awareness.
-- Application exclusions.
-- Locally stored usage history.
-
-### ⚙️ Automatic Memory Optimization
-Configure memory optimization to suit your preferences.
-
-- Automatic optimization controls.
-- Configurable intervals and thresholds.
-- Custom optimization settings.
-- Background operation while Deryxen is running.
-- Optimization notifications and history.
-
-### 🎨 Personalization & Settings
-Configure how Deryxen works.
-
-- Dark, light, and system themes.
-- Windows startup configuration.
-- System-tray preferences.
-- Watcher and optimization settings.
-- Application exclusions.
-- Update management.
+*Some hardware readings depend on information exposed by Windows and the device.*
 
 ---
 
@@ -133,11 +51,9 @@ Configure how Deryxen works.
 | Technology | Role |
 |---|---|
 | Rust | Core application and system logic |
-| egui | Desktop user interface |
-| eframe | Native desktop application runtime |
+| egui / eframe | Desktop user interface and runtime |
 | windows-sys | Windows API integration |
-| SQLite | Local historical data |
-| rusqlite | SQLite database access |
+| SQLite / rusqlite | Local historical data |
 | Serde | Serialization and configuration |
 | SHA-256 | File fingerprinting |
 | WalkDir | Filesystem traversal |
@@ -147,33 +63,28 @@ Configure how Deryxen works.
 
 ## Project Architecture
 
-Deryxen is organized as a Rust workspace with separate crates for the desktop application and core functionality.
+Deryxen is organized as a Rust workspace, separating the desktop application from its core system functionality.
 
 ```text
 Loml/
 ├── crates/
 │   ├── deryxen/          # Desktop application
 │   └── deryxen-core/     # Core system functionality
-│
 ├── assets/               # Application assets
 ├── docs/                 # Project documentation
 ├── installer/            # Windows installer configuration
 ├── scripts/              # Build and utility scripts
-│
 ├── Cargo.toml
 ├── Cargo.lock
 ├── LICENSE
 └── README.md
 ```
 
-This separation keeps the application interface independent from much of the underlying system-management logic.
-
 ---
 
 ## Download & Installation
 
-**Operating System:** Windows 10 / Windows 11  
-**Supported architectures:** x64 and ARM64
+**Requirements:** Windows 10 / Windows 11 · x64 or ARM64
 
 <div align="center">
 
@@ -187,9 +98,7 @@ Download the latest available installer from GitHub Releases.
 
 </div>
 
-Choose the installer that matches your Windows architecture, if available.
-
-For manual installation or older versions, visit the [Releases page](https://github.com/ayusharyaneth/Loml/releases).
+Choose the installer matching your Windows architecture, if available.
 
 ---
 
@@ -198,8 +107,7 @@ For manual installation or older versions, visit the [Releases page](https://git
 ### Prerequisites
 
 - [Rust](https://www.rust-lang.org/tools/install)
-- [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/)
-- Desktop development with C++ workload
+- [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with Desktop development with C++
 - [Inno Setup 6](https://jrsoftware.org/isdl.php) — optional, for installer generation
 
 ### Clone the repository
@@ -211,8 +119,6 @@ cd Loml
 
 ### Install Windows compilation targets
 
-Run in PowerShell:
-
 ```powershell
 rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 ```
@@ -223,7 +129,7 @@ rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 cargo run -p deryxen
 ```
 
-### Run core tests
+### Run tests
 
 ```bash
 cargo test -p deryxen-core
@@ -237,13 +143,9 @@ cargo build --release -p deryxen
 
 ### Build Windows installers
 
-The repository includes a PowerShell build script:
-
 ```powershell
 .\scripts\build-windows.ps1
 ```
-
-The script handles the Windows build process, including tests, architecture-specific builds, and installer generation when Inno Setup is available.
 
 Optional arguments:
 
@@ -264,7 +166,7 @@ Build artifacts are generated in the `dist/` directory.
 Deryxen is designed for local-first system management.
 
 - Core system-management features operate locally.
-- Application settings and historical information are stored on the device.
+- Application settings and historical information are stored on your device.
 - No cloud account is required for core functionality.
 - Update checks and downloads communicate with GitHub Releases.
 
@@ -288,7 +190,7 @@ Deryxen includes an integrated update mechanism.
 - Verifies installer integrity using SHA-256 checksums.
 - Uses a separate update helper to apply updates.
 
-You can also download updates manually from [GitHub Releases](https://github.com/ayusharyaneth/Loml/releases).
+For manual updates, visit [GitHub Releases](https://github.com/ayusharyaneth/Loml/releases).
 
 ---
 
@@ -304,7 +206,7 @@ Contributions, bug reports, suggestions, and feature requests are welcome.
 
 Please maintain compatibility with the existing Rust workspace and supported Windows architectures.
 
-For bugs or suggestions, [open an issue](https://github.com/ayusharyaneth/Loml/issues).
+[Open an issue](https://github.com/ayusharyaneth/Loml/issues) to report bugs or suggest improvements.
 
 ---
 
