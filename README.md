@@ -1,26 +1,24 @@
-<div align="center">
+\<div align="center">
 
 # ✦ Deryxen
 
-### Crafted for Seamless Efficiency.
+**Crafted for Seamless Efficiency.**
 
-A native Windows utility built with Rust for system monitoring,  
-PC maintenance, and screen-time tracking.
+A modern Windows utility for system monitoring, PC maintenance, and digital wellbeing — built with Rust.
 
-<br>
+\<br>
 
-<img src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust">
-<img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows">
-<img src="https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square" alt="Supported Architectures">
-<img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License">
+\<img src="[https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust&logoColor=white](https://img.shields.io/badge/Rust-2021-orange?style=flat-square\&logo=rust\&logoColor=white)" alt="Rust"> \<img src="[https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square\&logo=windows\&logoColor=white)" alt="Windows"> \<img src="[https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square](https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square)" alt="Architecture"> \<img src="[https://img.shields.io/badge/MIT-License-green?style=flat-square](https://img.shields.io/badge/MIT-License-green?style=flat-square)" alt="License">
 
-<br><br>
+\<br>\<br>
 
-[**⬇ Download Deryxen**](https://www.deryxen.ayusharyan.in/) &nbsp; · &nbsp; [**Explore Features**](#features) &nbsp; · &nbsp; [**Report an Issue**](https://github.com/ayusharyaneth/Loml/issues)
+[Website](https://www.deryxen.ayusharyan.in/) · [Features](#features) · [Releases](https://github.com/ayusharyaneth/Loml/releases) · [Issues](https://github.com/ayusharyaneth/Loml/issues)
 
-</div>
+\</div>
 
 ---
+
+
 
 ## 📖 Overview
 
