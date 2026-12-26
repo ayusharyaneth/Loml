@@ -80,29 +80,31 @@ Deryxen combines the performance of Rust with modern desktop technologies and na
 
 ## 🔒 Privacy & Data
 
-### Your Data, Under Your Control.
+Deryxen is designed with a **local-first architecture**, keeping core system functionality and application data on your Windows device.
 
-Deryxen is designed to perform its core system-management tasks locally on your Windows device.
+### Data Handling
 
-- **Local System Operations** — Memory monitoring, storage analysis, and application tracking run on your PC.
-- **Local Configuration** — Application settings are stored in your Windows user profile.
-- **Local History** — Battery history is maintained in a local SQLite database.
-- **No Account Required** — Core application features do not require cloud registration.
-- **Update Communication** — Update checks and downloads connect to GitHub Releases.
+| Category | How It's Handled |
+|---|---|
+| **System Monitoring** | System information is accessed locally through Windows APIs. |
+| **Application Settings** | Stored in your local Windows user profile. |
+| **Historical Data** | Maintained locally using SQLite. |
+| **Account Requirements** | No cloud account is required for core functionality. |
+| **Update Services** | Connects to GitHub Releases to check for and download updates. |
 
-### Where Your Data Is Stored
+### Local Storage
 
 | Data | Location |
 |---|---|
-| Application Settings | `%APPDATA%\Deryxen\settings.json` |
+| Settings | `%APPDATA%\Deryxen\settings.json` |
 | Battery History | `%LOCALAPPDATA%\Deryxen\battery.db` |
 | Application Logs | Local application data directory |
 
-### Network Activity
+### Network Communication
 
-Deryxen communicates with GitHub Releases for update checks and downloads. This communication is separate from its local system-management functionality.
+Network connectivity is used for application update checks and downloads through GitHub Releases. Core system-monitoring and management features are designed to operate locally.
 
-**No cloud account is needed to use Deryxen's core features.**
+**Local-first by design. Focused on transparency and control.**
 
 ## Updates
 
