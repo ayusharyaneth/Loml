@@ -106,17 +106,20 @@ Network connectivity is used for application update checks and downloads through
 
 **Local-first by design. Focused on transparency and control.**
 
-## Updates
+## 🔄 Updates
 
-Deryxen includes an integrated update mechanism.
+### Stay Up to Date.
 
-- Checks GitHub Releases for newer versions.
-- Retrieves architecture-specific release information.
-- Downloads the appropriate installer.
-- Verifies installer integrity using SHA-256 checksums.
-- Uses a separate update helper to apply updates.
+Deryxen includes an integrated update system to help keep your application current with the latest available releases.
 
-For manual updates, visit [GitHub Releases](https://github.com/ayusharyaneth/Loml/releases).
+- **Release Checks** — Checks GitHub Releases for newer versions.
+- **Architecture Detection** — Retrieves release information for the appropriate Windows architecture.
+- **Secure Verification** — Verifies downloaded installers using SHA-256 checksums.
+- **Guided Installation** — Uses a dedicated update helper to apply updates.
+
+Prefer manual updates?
+
+[**Explore Latest Releases →**](https://github.com/ayusharyaneth/Loml/releases)
 
 ---
 
