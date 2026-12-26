@@ -34,7 +34,11 @@ PC maintenance, and screen-time tracking.
 
 ## Overview
 
-**Deryxen** brings essential Windows utilities together in one clean desktop application. From memory optimization and hardware monitoring to storage analysis and digital wellbeing, it helps you understand and manage your PC with ease.
+**Deryxen** is an all-in-one Windows utility designed to make everyday PC management effortless.
+
+Built with **Rust**, it brings system monitoring, memory optimization, battery insights, storage management, and digital wellbeing into a single, streamlined experience.
+
+**Less clutter. More control. Better efficiency.**
 
 ## Features
 
