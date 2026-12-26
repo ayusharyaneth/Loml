@@ -15,7 +15,7 @@ A native Windows utility built with Rust for seamless system monitoring, PC main
 
 <br><br>
 
-[**Download**](https://github.com/ayusharyaneth/Loml/releases) · [**Features**](#-features) · [**Report a Bug**](https://github.com/ayusharyaneth/Loml/issues)
+[**Download**](https://www.deryxen.ayusharyan.in/) · [**Features**](#-features) · [**Report a Bug**](https://github.com/ayusharyaneth/Loml/issues)
 
 </div>
 
@@ -71,11 +71,11 @@ A native Windows utility built with Rust for seamless system monitoring, PC main
 
 ### Get Deryxen
 
-Download the latest available installer from GitHub Releases.
+Discover Deryxen and get the latest available download from the official website.
 
 <br>
 
-[**⬇ Download Deryxen**](https://github.com/ayusharyaneth/Loml/releases)
+[**⬇ Download Deryxen**](https://www.deryxen.ayusharyan.in/)
 
 </div>
 
@@ -144,7 +144,7 @@ Deryxen is distributed under the [MIT License](LICENSE).
 
 **Crafted for Seamless Efficiency.**
 
-[GitHub](https://github.com/ayusharyaneth/Loml) · [Releases](https://github.com/ayusharyaneth/Loml/releases) · [Issues](https://github.com/ayusharyaneth/Loml/issues)
+[Website](https://www.deryxen.ayusharyan.in/) · [GitHub](https://github.com/ayusharyaneth/Loml) · [Releases](https://github.com/ayusharyaneth/Loml/releases) · [Issues](https://github.com/ayusharyaneth/Loml/issues)
 
 Made with ❤️ by [@ayusharyaneth](https://github.com/ayusharyaneth)
 
