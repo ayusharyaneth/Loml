@@ -115,9 +115,6 @@ Type: filesandordirs; Name: "{app}\logs"
 ;   {localappdata}\Deryxen\battery.db
 ; are intentionally preserved by default. See installer\README-installer.md.
 
-[Messages]
-WelcomeLabel1=Welcome to Deryxen
-WelcomeLabel2=Crafted for Seamless Efficiency.\n\nA native Windows utility built in Rust for system monitoring, maintenance, and screen time.
 
 [Code]
 var
