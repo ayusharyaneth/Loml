@@ -5,8 +5,6 @@
 
 ### Crafted for Seamless Efficiency.
 
-**A unified toolkit for your Windows PC.**
-
 Monitor system performance, optimize memory, manage storage, track battery health, and build better digital habits — all from one lightweight desktop application.
 
 <br>
