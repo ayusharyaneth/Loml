@@ -7,7 +7,7 @@
 A native Windows utility built with Rust for system monitoring,<br>
 PC maintenance, and screen-time tracking.
 
-<br><div></div>
+<br><br>
 
 <img src="https://img.shields.io/badge/Rust-2021-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust">
 <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows">
