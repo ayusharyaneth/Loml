@@ -203,7 +203,8 @@ mod imp {
         if module.is_null() {
             return -1;
         }
-        let Some(proc) = GetProcAddress(module, b"CallNtPowerInformation\0".as_ptr()) else {
+        let Some(proc) = GetProcAddress(module, c"CallNtPowerInformation".as_ptr() as *const u8)
+        else {
             return -1;
         };
         let func: unsafe extern "system" fn(i32, *const c_void, u32, *mut c_void, u32) -> i32 =
@@ -256,7 +257,9 @@ mod imp {
             return None;
         }
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|u| *u != 0)
             .collect();
@@ -324,7 +327,9 @@ mod imp {
         }
         // DevicePath is a null-terminated UTF-16 string at byte offset 4.
         let units: Vec<u16> = buffer[4..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|u| *u != 0)
             .collect();
@@ -691,7 +696,7 @@ mod imp {
         if snap.present
             && snap.power_source == PowerSource::Ac
             && !snap.charging
-            && snap.percent.map_or(false, |p| p >= 100)
+            && snap.percent.is_some_and(|p| p >= 100)
         {
             snap.full = true;
         }

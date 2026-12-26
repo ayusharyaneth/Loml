@@ -19,6 +19,15 @@ pub struct CleanEventRow {
     pub ok: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppUsageRow {
+    pub day: String,
+    pub app_key: String,
+    pub app_name: String,
+    pub app_path: Option<String>,
+    pub duration_ms: i64,
+}
+
 pub struct HistoryStore {
     conn: Connection,
 }
@@ -67,7 +76,16 @@ impl HistoryStore {
                  areas TEXT NOT NULL,
                  ok INTEGER NOT NULL
              );
-             CREATE INDEX IF NOT EXISTS idx_clean_events_ts ON clean_events(ts);",
+             CREATE INDEX IF NOT EXISTS idx_clean_events_ts ON clean_events(ts);
+             CREATE TABLE IF NOT EXISTS app_usage (
+                 day TEXT NOT NULL,
+                 app_key TEXT NOT NULL,
+                 app_name TEXT NOT NULL,
+                 app_path TEXT,
+                 duration_ms INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (day, app_key)
+             );
+             CREATE INDEX IF NOT EXISTS idx_app_usage_day ON app_usage(day);",
         )?;
         Ok(Self { conn })
     }
@@ -210,6 +228,83 @@ impl HistoryStore {
         self.conn
             .query_row("SELECT COUNT(*) FROM clean_events", [], |r| r.get(0))
     }
+
+    /// Add active usage for one local day and app. Rows merge by day and
+    /// executable key, so repeated writes never create duplicate app entries.
+    pub fn add_app_usage(
+        &self,
+        day: &str,
+        app_key: &str,
+        app_name: &str,
+        app_path: Option<&str>,
+        duration_ms: i64,
+    ) -> rusqlite::Result<()> {
+        if duration_ms <= 0 {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO app_usage (day, app_key, app_name, app_path, duration_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(day, app_key) DO UPDATE SET
+                 duration_ms = duration_ms + excluded.duration_ms,
+                 app_name = excluded.app_name,
+                 app_path = COALESCE(excluded.app_path, app_usage.app_path)",
+            params![day, app_key, app_name, app_path, duration_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Applications for one local day, largest usage first.
+    pub fn app_usage_for_day(&self, day: &str) -> rusqlite::Result<Vec<AppUsageRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT day, app_key, app_name, app_path, duration_ms
+             FROM app_usage WHERE day = ?1 AND duration_ms > 0
+             ORDER BY duration_ms DESC, app_name ASC",
+        )?;
+        let rows = stmt.query_map(params![day], map_app_usage_row)?;
+        rows.collect()
+    }
+
+    /// Total screen time per local day in an inclusive date range.
+    pub fn daily_usage_totals(
+        &self,
+        from_day: &str,
+        to_day: &str,
+    ) -> rusqlite::Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT day, SUM(duration_ms) FROM app_usage
+             WHERE day >= ?1 AND day <= ?2
+             GROUP BY day ORDER BY day ASC",
+        )?;
+        let rows = stmt.query_map(params![from_day, to_day], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        rows.collect()
+    }
+
+    /// Total screen time for one local day in milliseconds.
+    pub fn app_usage_day_total(&self, day: &str) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(duration_ms), 0) FROM app_usage WHERE day = ?1",
+            params![day],
+            |r| r.get(0),
+        )
+    }
+
+    /// Remove every screen-time record. Battery and optimizer history stay.
+    pub fn clear_app_usage(&self) -> rusqlite::Result<usize> {
+        self.conn.execute("DELETE FROM app_usage", [])
+    }
+}
+
+fn map_app_usage_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AppUsageRow> {
+    Ok(AppUsageRow {
+        day: r.get(0)?,
+        app_key: r.get(1)?,
+        app_name: r.get(2)?,
+        app_path: r.get(3)?,
+        duration_ms: r.get::<_, i64>(4)?.max(0),
+    })
 }
 
 fn source_str(source: BatterySource) -> &'static str {
@@ -338,5 +433,74 @@ mod tests {
         let last = store.last_clean_event().unwrap().unwrap();
         assert_eq!(last.timestamp, 2000);
         assert_eq!(store.clean_event_count().unwrap(), 2);
+    }
+
+    #[test]
+    fn app_usage_merges_ranks_and_clears() {
+        let store = HistoryStore::open_in_memory().unwrap();
+        store
+            .add_app_usage(
+                "2026-12-22",
+                "code.exe",
+                "Code",
+                Some(r"C:\Apps\Code.exe"),
+                600_000,
+            )
+            .unwrap();
+        store
+            .add_app_usage(
+                "2026-12-22",
+                "code.exe",
+                "Code",
+                Some(r"C:\Apps\Code.exe"),
+                300_000,
+            )
+            .unwrap();
+        store
+            .add_app_usage(
+                "2026-12-22",
+                "chrome.exe",
+                "Chrome",
+                Some(r"C:\Apps\Chrome.exe"),
+                1_200_000,
+            )
+            .unwrap();
+        store
+            .add_app_usage("2026-12-23", "notepad.exe", "Notepad", None, 60_000)
+            .unwrap();
+
+        let day = store.app_usage_for_day("2026-12-22").unwrap();
+        assert_eq!(day.len(), 2);
+        assert_eq!(day[0].app_key, "chrome.exe");
+        assert_eq!(day[1].app_key, "code.exe");
+        assert_eq!(day[1].duration_ms, 900_000);
+        assert_eq!(store.app_usage_day_total("2026-12-22").unwrap(), 2_100_000);
+
+        let totals = store
+            .daily_usage_totals("2026-12-22", "2026-12-23")
+            .unwrap();
+        assert_eq!(
+            totals,
+            vec![
+                ("2026-12-22".to_string(), 2_100_000),
+                ("2026-12-23".to_string(), 60_000)
+            ]
+        );
+        assert!(store.app_usage_for_day("2026-12-24").unwrap().is_empty());
+
+        // Zero or negative writes are ignored.
+        store
+            .add_app_usage("2026-12-24", "code.exe", "Code", None, 0)
+            .unwrap();
+        store
+            .add_app_usage("2026-12-24", "code.exe", "Code", None, -5)
+            .unwrap();
+        assert_eq!(store.app_usage_day_total("2026-12-24").unwrap(), 0);
+
+        // Clearing removes screen time only.
+        store.insert_battery_sample(&sample(100, Some(50))).unwrap();
+        assert_eq!(store.clear_app_usage().unwrap(), 3);
+        assert!(store.app_usage_for_day("2026-12-22").unwrap().is_empty());
+        assert_eq!(store.battery_sample_count().unwrap(), 1);
     }
 }

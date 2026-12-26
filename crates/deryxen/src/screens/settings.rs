@@ -1,10 +1,13 @@
 //! Settings screen: appearance, startup, global hotkey recorder, battery history and data.
 
-use super::page_header;
+use super::{page_header, text_edit};
 use crate::app::{DeryxenApp, SettingsSection, UpdatePhase};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
-use deryxen_core::settings::{hotkey_from_key, parse_hotkey, HotkeySpec, DEFAULT_HOTKEY};
+use deryxen_core::settings::{
+    hotkey_from_key, parse_auto_interval, parse_hotkey, HotkeySpec, IntervalUnit,
+    MemoryWatcherClickAction, MemoryWatcherSettings, DEFAULT_HOTKEY,
+};
 use deryxen_core::startup::apply_autostart;
 use deryxen_core::update as core_update;
 use eframe::egui::{
@@ -18,7 +21,7 @@ use std::time::Duration;
 // ---------------------------------------------------------------------------
 
 /// One settings row: title and description on the left, one control on the right.
-fn setting_row(
+pub(super) fn setting_row(
     ui: &mut Ui,
     title: &str,
     description: &str,
@@ -31,8 +34,8 @@ fn setting_row(
         let text_w = (ui.available_width() - control_w - 20.0).max(180.0);
         ui.allocate_ui_with_layout(Vec2::new(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(text_w);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            widgets::label(ui, title, font_medium(14.0), p.text);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            widgets::label(ui, title, font_medium(13.5), p.text);
             if !description.is_empty() {
                 widgets::label(ui, description, font_regular(12.5), p.text_muted);
             }
@@ -44,7 +47,13 @@ fn setting_row(
 }
 
 /// Toggle row with the standard right-aligned switch. Returns true when toggled.
-fn setting_toggle(ui: &mut Ui, title: &str, description: &str, on: &mut bool, p: &Palette) -> bool {
+pub(super) fn setting_toggle(
+    ui: &mut Ui,
+    title: &str,
+    description: &str,
+    on: &mut bool,
+    p: &Palette,
+) -> bool {
     let mut changed = false;
     setting_row(ui, title, description, 42.0, p, |ui| {
         changed = widgets::toggle(ui, on, p).changed();
@@ -53,7 +62,7 @@ fn setting_toggle(ui: &mut Ui, title: &str, description: &str, on: &mut bool, p:
 }
 
 /// Right-aligned mono value with a fixed width so sliders do not jump.
-fn value_text(ui: &mut Ui, text: String, p: &Palette) {
+pub(super) fn value_text(ui: &mut Ui, text: String, p: &Palette) {
     ui.allocate_ui_with_layout(
         Vec2::new(58.0, 22.0),
         Layout::right_to_left(Align::Center),
@@ -63,19 +72,31 @@ fn value_text(ui: &mut Ui, text: String, p: &Palette) {
     );
 }
 
+/// Readable interval text for labels and toasts.
+fn interval_summary(value: u32, unit: IntervalUnit) -> String {
+    match unit {
+        IntervalUnit::Minutes => {
+            if value == 1 {
+                "1 minute".to_string()
+            } else {
+                format!("{value} minutes")
+            }
+        }
+        IntervalUnit::Hours => {
+            if value == 1 {
+                "1 hour".to_string()
+            } else {
+                format!("{value} hours")
+            }
+        }
+    }
+}
+
 /// A card with a section title and body. Returns the card rectangle.
-fn card(
-    ui: &mut Ui,
-    title: &str,
-    subtitle: &str,
-    p: &Palette,
-    body: impl FnOnce(&mut Ui),
-) -> egui::Rect {
+pub(super) fn card(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) -> egui::Rect {
     widgets::card_frame(p)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            widgets::card_title(ui, title, Some(subtitle), p);
-            ui.add_space(14.0);
             body(ui);
         })
         .response
@@ -136,12 +157,12 @@ fn keycap(ui: &mut Ui, text: &str, p: &Palette, highlight: bool) {
         rect.min + egui::vec2(0.0, 2.0),
         Vec2::new(rect.width(), rect.height() - 2.0),
     );
-    painter.rect_filled(lip, CornerRadius::same(7), p.border);
+    painter.rect_filled(lip, CornerRadius::same(4), p.border_strong);
     let face = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height() - 2.0));
-    painter.rect_filled(face, CornerRadius::same(7), fill);
+    painter.rect_filled(face, CornerRadius::same(4), fill);
     painter.rect_stroke(
         face,
-        CornerRadius::same(7),
+        CornerRadius::same(4),
         Stroke::new(1.0_f32, edge),
         egui::StrokeKind::Inside,
     );
@@ -301,6 +322,128 @@ fn about_row(ui: &mut Ui, label: &str, value: &str, p: &Palette) {
     });
 }
 
+/// State needed to draw the Optimizer settings section. Kept separate from the
+/// full app so the section can be rendered in a visual snapshot test.
+pub(super) struct OptimizerSectionState<'a> {
+    pub settings: &'a mut MemoryWatcherSettings,
+}
+
+#[derive(Default)]
+pub(super) struct OptimizerSectionActions {
+    pub changed: bool,
+    pub open_optimizer: bool,
+    pub restore_defaults: bool,
+}
+
+/// Draw the Optimizer settings section. Returns the actions the caller must
+/// apply after the UI borrow ends.
+pub(super) fn optimizer_section_ui(
+    ui: &mut Ui,
+    p: &Palette,
+    state: &mut OptimizerSectionState<'_>,
+) -> OptimizerSectionActions {
+    let mut changed = false;
+    let mut open_optimizer = false;
+    let mut restore_defaults = false;
+
+    let _ = card(ui, p, |ui| {
+        let mut always_on_top = state.settings.always_on_top;
+        if setting_toggle(
+            ui,
+            "Keep Deryxen Optimizer on top",
+            "Pins the compact Optimizer window above other windows.",
+            &mut always_on_top,
+            p,
+        ) {
+            state.settings.always_on_top = always_on_top;
+            changed = true;
+        }
+
+        widgets::row_divider(ui, p);
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            widgets::label(ui, "Live Memory Watcher click", font_medium(14.0), p.text);
+        });
+        widgets::label(
+            ui,
+            "Choose what happens when you click the Live Memory Watcher tray icon.",
+            font_regular(12.5),
+            p.text_muted,
+        );
+        ui.add_space(6.0);
+        let mut click_action = state.settings.click_action;
+        egui::ComboBox::from_id_salt("memory_watcher_click_action")
+            .width(260.0)
+            .selected_text(click_action.label())
+            .show_ui(ui, |ui| {
+                for option in [
+                    MemoryWatcherClickAction::OpenOptimizer,
+                    MemoryWatcherClickAction::OpenMainWindow,
+                    MemoryWatcherClickAction::DoNothing,
+                ] {
+                    ui.selectable_value(&mut click_action, option, option.label());
+                }
+            });
+        widgets::label(
+            ui,
+            click_action.description(),
+            font_regular(12.0),
+            p.text_faint,
+        );
+        if click_action != state.settings.click_action {
+            state.settings.click_action = click_action;
+            changed = true;
+        }
+    });
+
+    ui.add_space(16.0);
+    let _ = card(ui, p, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if widgets::button_ex(
+                ui,
+                "Open Deryxen Optimizer",
+                Some(Icon::Memory),
+                BtnKind::Primary,
+                p,
+                true,
+                0.0,
+            )
+            .clicked()
+            {
+                open_optimizer = true;
+            }
+            if widgets::button_ex(
+                ui,
+                "Restore defaults",
+                Some(Icon::Restart),
+                BtnKind::Secondary,
+                p,
+                true,
+                0.0,
+            )
+            .clicked()
+            {
+                restore_defaults = true;
+            }
+        });
+        ui.add_space(6.0);
+        widgets::label(
+            ui,
+            "The Optimizer shows real physical memory from Windows. Used memory is total minus available; it never counts cached pages as used. Deryxen Optimizer is also available from Overview and Memory Cleaner. Settings save automatically and persist across restarts.",
+            font_regular(12.0),
+            p.text_faint,
+        );
+    });
+
+    OptimizerSectionActions {
+        changed,
+        open_optimizer,
+        restore_defaults,
+    }
+}
+
 impl DeryxenApp {
     /// Validate, register and persist a new global hotkey. On failure the old
     /// shortcut stays active and the error stays on screen.
@@ -393,7 +536,7 @@ impl DeryxenApp {
         Frame::new()
             .fill(fill)
             .stroke(Stroke::new(stroke_w, edge))
-            .corner_radius(CornerRadius::same(12))
+            .corner_radius(CornerRadius::same(RADIUS_MD))
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -520,6 +663,222 @@ impl DeryxenApp {
         }
     }
 
+    /// Optimizer section: compact Optimizer window preferences. Every change
+    /// saves at once.
+    pub(crate) fn memory_watcher_settings_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        let ctx = ui.ctx().clone();
+        let actions = {
+            let mut state = OptimizerSectionState {
+                settings: &mut self.settings.memory_watcher,
+            };
+            optimizer_section_ui(ui, p, &mut state)
+        };
+
+        if actions.changed {
+            self.save_settings();
+        }
+
+        if actions.restore_defaults {
+            self.reset_memory_watcher_defaults();
+            self.toast(
+                "Optimizer settings were restored to defaults.",
+                Tone::Success,
+            );
+        } else if actions.open_optimizer {
+            self.open_optimizer(&ctx);
+        }
+    }
+
+    /// System Tray Monitoring section: two independent watcher toggles.
+    /// Every change saves at once and updates the tray without a restart.
+    pub(crate) fn tray_monitoring_settings_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        let mut changed = false;
+        {
+            let monitoring = &mut self.settings.tray_monitoring;
+            let _ = card(ui, p, |ui| {
+                if setting_toggle(
+                    ui,
+                    "Live Memory Watcher",
+                    "Shows live physical RAM usage as a percentage. Click the icon to open the compact Memory Cleaner (Deryxen Optimizer) only.",
+                    &mut monitoring.memory,
+                    p,
+                ) {
+                    changed = true;
+                }
+                widgets::row_divider(ui, p);
+                if setting_toggle(
+                    ui,
+                    "Live CPU Usage Watcher",
+                    "Shows overall system CPU utilization as a percentage. Click the icon to open the main Deryxen window.",
+                    &mut monitoring.cpu,
+                    p,
+                ) {
+                    changed = true;
+                }
+            });
+        }
+
+        if changed {
+            self.save_settings();
+        }
+
+        ui.add_space(8.0);
+        widgets::label(
+            ui,
+            "Each enabled watcher adds one separate tray icon. Hover an icon to see its live value. Changes take effect immediately and save automatically. The CPU reading runs only while the CPU Usage Watcher is enabled.",
+            font_regular(12.0),
+            p.text_faint,
+        );
+    }
+
+    /// Automatic Memory Optimization section: enable toggle, presets and a
+    /// custom numeric interval with a Minutes/Hours dropdown. Valid changes
+    /// save and reschedule immediately without a restart.
+    pub(crate) fn auto_memory_settings_ui(&mut self, ui: &mut Ui, p: &Palette) {
+        let mut enable_changed: Option<bool> = None;
+        let current = self.settings.auto_memory.clone();
+        let mut enabled = current.enabled;
+        let _ = card(ui, p, |ui| {
+            if setting_toggle(
+                ui,
+                "Enable automatic memory optimization",
+                "Runs the same memory optimization as manual cleaning at a fixed interval while Deryxen stays open, including when the main window is closed.",
+                &mut enabled,
+                p,
+            ) {
+                enable_changed = Some(enabled);
+            }
+        });
+        if let Some(enabled) = enable_changed {
+            self.settings.auto_memory.enabled = enabled;
+            self.save_settings();
+            let note = if enabled {
+                format!(
+                    "Automatic memory optimization is on. It runs every {}.",
+                    interval_summary(
+                        self.settings.auto_memory.value,
+                        self.settings.auto_memory.unit
+                    )
+                )
+            } else {
+                "Automatic memory optimization is off.".to_string()
+            };
+            self.toast(note, Tone::Info);
+        }
+
+        ui.add_space(16.0);
+        let mut pick: Option<(u32, IntervalUnit)> = None;
+        let mut unit_changed = false;
+        let mut text_changed = false;
+        let mut unit = self.auto_unit;
+        let draft = parse_auto_interval(&self.auto_interval_input, unit).ok();
+        let _ = card(ui, p, |ui| {
+            widgets::card_title(
+                ui,
+                "Interval",
+                Some("Pick a preset or enter your own interval. Changes apply immediately and save automatically."),
+                p,
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                for (label, value, preset_unit) in [
+                    ("5 minutes", 5u32, IntervalUnit::Minutes),
+                    ("30 minutes", 30, IntervalUnit::Minutes),
+                    ("1 hour", 1, IntervalUnit::Hours),
+                    ("2 hours", 2, IntervalUnit::Hours),
+                ] {
+                    let selected = draft == Some(value) && unit == preset_unit;
+                    let kind = if selected {
+                        BtnKind::Primary
+                    } else {
+                        BtnKind::Secondary
+                    };
+                    if widgets::button(ui, label, kind, p, true).clicked() {
+                        pick = Some((value, preset_unit));
+                    }
+                }
+            });
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(10.0);
+            widgets::label(ui, "Custom interval", font_medium(13.5), p.text);
+            ui.add_space(3.0);
+            widgets::label(
+                ui,
+                "Enter a whole number and choose Minutes or Hours. The minimum is 5 minutes and the maximum is 24 hours.",
+                font_regular(12.5),
+                p.text_muted,
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let resp = text_edit(ui, &mut self.auto_interval_input, "e.g. 15", 110.0);
+                if resp.changed() {
+                    text_changed = true;
+                }
+                egui::ComboBox::from_id_salt("auto_memory_unit")
+                    .width(110.0)
+                    .selected_text(unit.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut unit, IntervalUnit::Minutes, "Minutes");
+                        ui.selectable_value(&mut unit, IntervalUnit::Hours, "Hours");
+                    });
+            });
+            ui.add_space(6.0);
+            match parse_auto_interval(&self.auto_interval_input, unit) {
+                Ok(value) => {
+                    widgets::label(
+                        ui,
+                        format!(
+                            "Runs every {} while Deryxen is running.",
+                            interval_summary(value, unit)
+                        ),
+                        font_regular(12.0),
+                        p.text_muted,
+                    );
+                }
+                Err(err) => {
+                    widgets::label(ui, err, font_medium(12.0), p.danger);
+                }
+            }
+        });
+
+        if let Some((value, unit)) = pick {
+            self.auto_interval_input = value.to_string();
+            self.auto_unit = unit;
+            self.settings.auto_memory.value = value;
+            self.settings.auto_memory.unit = unit;
+            self.save_settings();
+        } else {
+            if unit != self.auto_unit {
+                unit_changed = true;
+                self.auto_unit = unit;
+            }
+            if unit_changed || text_changed {
+                // Invalid input keeps the previous valid schedule and shows the
+                // message from the field check above. Nothing is substituted.
+                if let Ok(value) = parse_auto_interval(&self.auto_interval_input, self.auto_unit) {
+                    if self.settings.auto_memory.value != value
+                        || self.settings.auto_memory.unit != self.auto_unit
+                    {
+                        self.settings.auto_memory.value = value;
+                        self.settings.auto_memory.unit = self.auto_unit;
+                        self.save_settings();
+                    }
+                }
+            }
+        }
+
+        ui.add_space(8.0);
+        widgets::label(
+            ui,
+            "The scheduler runs inside the existing Deryxen background worker, so it keeps working when the main window is minimized or closed. It stops when Deryxen exits. Overlapping runs are skipped.",
+            font_regular(12.0),
+            p.text_faint,
+        );
+    }
+
     pub(crate) fn settings_screen_ui(&mut self, ui: &mut Ui) {
         let p = self.palette.clone();
         let settings_path = self.paths.settings_file.display().to_string();
@@ -527,13 +886,16 @@ impl DeryxenApp {
         let data_dir = self.paths.data_dir.display().to_string();
         let jump_target = self.settings_jump.take();
         if let Some(section) = jump_target {
+            if self.settings_section != section {
+                self.settings_section_started = std::time::Instant::now();
+            }
             self.settings_section = section;
         }
 
         page_header(
             ui,
             "Settings",
-            "Appearance, startup, hotkey, battery history, local data and updates. Changes save as you make them.",
+            "Appearance, startup, hotkey, battery history, screen time, local data and updates. Changes save as you make them.",
             &p,
             |_ui| {},
         );
@@ -552,6 +914,9 @@ impl DeryxenApp {
                     for (section, label) in SettingsSection::ALL {
                         let selected = self.settings_section == section;
                         if widgets::nav_item(ui, label, section.icon(), selected, &p).clicked() {
+                            if self.settings_section != section {
+                                self.settings_section_started = std::time::Instant::now();
+                            }
                             self.settings_section = section;
                         }
                         ui.add_space(2.0);
@@ -563,14 +928,37 @@ impl DeryxenApp {
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_width(content_w);
+                    // Fade the new category in for a short, calm transition.
+                    let fade = if crate::platform::animations_enabled() {
+                        (self
+                            .settings_section_started
+                            .elapsed()
+                            .as_secs_f32()
+                            / MOTION_PAGE)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let fade = 1.0 - (1.0 - fade).powi(2);
+                    if fade < 1.0 {
+                        ui.ctx().request_repaint();
+                    }
+                    ui.multiply_opacity(fade);
+                    let section = self.settings_section;
+                    widgets::section_header(
+                        ui,
+                        "Settings",
+                        section.title(),
+                        section.description(),
+                        &p,
+                    );
+                    ui.add_space(14.0);
                     match self.settings_section {
                         SettingsSection::Appearance => {
         let mut theme = self.settings.theme;
         let mut theme_changed = false;
         let _section_rect = card(
             ui,
-            "Appearance",
-            "How Deryxen looks on this PC.",
             &p,
             |ui| {
                 setting_row(
@@ -592,6 +980,53 @@ impl DeryxenApp {
                         );
                     },
                 );
+                widgets::row_divider(ui, &p);
+                widgets::label(
+                    ui,
+                    "Theme colors",
+                    font_medium(13.5),
+                    p.text,
+                );
+                ui.add_space(2.0);
+                widgets::label(
+                    ui,
+                    "The four colors every screen uses. They follow the theme you pick.",
+                    font_regular(12.5),
+                    p.text_muted,
+                );
+                ui.add_space(10.0);
+                let swatches: [(&str, Color32, Color32); 4] = [
+                    ("Window", p.bg, p.text_muted),
+                    ("Card", p.surface, p.text_muted),
+                    ("Text", p.text, p.text_muted),
+                    ("Accent", p.accent, p.text_muted),
+                ];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    for (name, color, caption) in swatches {
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(96.0, 44.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(RADIUS_SM), color);
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(RADIUS_SM),
+                            Stroke::new(1.0_f32, p.border_strong),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            egui::Pos2::new(rect.left(), rect.bottom() + 5.0),
+                            Align2::LEFT_TOP,
+                            name,
+                            font_regular(11.5),
+                            caption,
+                        );
+                        ui.add_space(0.0);
+                    }
+                });
+                ui.add_space(22.0);
             },
         );
         if theme_changed {
@@ -606,8 +1041,6 @@ impl DeryxenApp {
                         SettingsSection::Startup => {
         let _section_rect = card(
             ui,
-            "Startup & window",
-            "How Deryxen starts and behaves when you close its window.",
             &p,
             |ui| {
                 let mut run_at_startup = self.settings.run_at_startup;
@@ -641,33 +1074,7 @@ impl DeryxenApp {
                         }
                     }
 
-                ui.add_space(14.0);
-                let mut start_minimized = self.settings.start_minimized;
-                if setting_toggle(
-                        ui,
-                        "Start minimized to the notification area",
-                        "Deryxen starts in the tray and the dock still appears. Open the window from the tray menu.",
-                        &mut start_minimized,
-                        &p,
-                    ) {
-                        self.settings.start_minimized = start_minimized;
-                        self.save_settings();
-                    }
-
-                ui.add_space(14.0);
-                let mut close_to_tray = self.settings.close_to_tray;
-                if setting_toggle(
-                        ui,
-                        "Close to the notification area",
-                        "The X button hides the window. Use Quit Deryxen in the tray menu to exit fully.",
-                        &mut close_to_tray,
-                        &p,
-                    ) {
-                        self.settings.close_to_tray = close_to_tray;
-                        self.save_settings();
-                    }
-
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 let mut always_on_top = self.settings.always_on_top;
                 if setting_toggle(
                     ui,
@@ -694,8 +1101,6 @@ impl DeryxenApp {
                         SettingsSection::Hotkey => {
         let _section_rect = card(
                 ui,
-                "Global hotkey",
-                "Starts Optimize Memory from any app, even when Deryxen is hidden in the notification area.",
                 &p,
                 |ui| {
                     self.hotkey_recorder_ui(ui, &p);
@@ -705,12 +1110,19 @@ impl DeryxenApp {
         ui.add_space(16.0);
 
                         }
+                        SettingsSection::Optimizer => {
+                            self.memory_watcher_settings_ui(ui, &p);
+                        }
+                        SettingsSection::AutoMemory => {
+                            self.auto_memory_settings_ui(ui, &p);
+                        }
+                        SettingsSection::TrayMonitoring => {
+                            self.tray_monitoring_settings_ui(ui, &p);
+                        }
                         SettingsSection::Battery => {
         let mut changed = false;
         let _section_rect = card(
                 ui,
-                "Battery & history",
-                "History lives in a local SQLite file. Deryxen only stores samples that it reads from Windows.",
                 &p,
                 |ui| {
                     let mut record = self.settings.battery.monitor;
@@ -733,7 +1145,7 @@ impl DeryxenApp {
                         );
                     }
 
-                    ui.add_space(14.0);
+                    widgets::row_divider(ui, &p);
                     let poll = self.settings.battery.poll_seconds;
                     setting_row(
                         ui,
@@ -755,7 +1167,7 @@ impl DeryxenApp {
                         },
                     );
 
-                    ui.add_space(14.0);
+                    widgets::row_divider(ui, &p);
                     let sample = self.settings.battery.sample_seconds;
                     setting_row(
                         ui,
@@ -780,7 +1192,7 @@ impl DeryxenApp {
                         },
                     );
 
-                    ui.add_space(14.0);
+                    widgets::row_divider(ui, &p);
                     let days = self.settings.battery.retention_days;
                     setting_row(
                         ui,
@@ -805,7 +1217,7 @@ impl DeryxenApp {
                         },
                     );
 
-                    ui.add_space(14.0);
+                    widgets::row_divider(ui, &p);
                     let mut low_alerts = self.settings.battery.low_battery_notifications;
                     if setting_toggle(
                         ui,
@@ -818,7 +1230,7 @@ impl DeryxenApp {
                         changed = true;
                     }
                     if self.settings.battery.low_battery_notifications {
-                        ui.add_space(14.0);
+                        widgets::row_divider(ui, &p);
                         let percent = self.settings.battery.low_battery_percent;
                         setting_row(
                             ui,
@@ -853,11 +1265,12 @@ impl DeryxenApp {
         ui.add_space(16.0);
 
                         }
+                        SettingsSection::Wellbeing => {
+                            self.wellbeing_settings_ui(ui, &p);
+                        }
                         SettingsSection::Data => {
         let _section_rect = card(
             ui,
-            "Data",
-            "Everything stays on this PC. Deryxen sends no telemetry.",
             &p,
             |ui| {
                 widgets::kv_row(ui, "Settings file", &settings_path, &p);
@@ -865,7 +1278,14 @@ impl DeryxenApp {
                 widgets::kv_row(ui, "History database", &db_path, &p);
                 ui.add_space(8.0);
                 widgets::kv_row(ui, "Data folder", &data_dir, &p);
-                ui.add_space(14.0);
+                ui.add_space(8.0);
+                widgets::label(
+                    ui,
+                    "The local database also holds Digital Wellbeing screen-time history for each application and day.",
+                    font_regular(12.0),
+                    p.text_muted,
+                );
+                widgets::row_divider(ui, &p);
                 widgets::label(
                         ui,
                         "Memory cleaning uses NtSetSystemInformation, SetSystemFileCacheSize and EmptyWorkingSet. Battery data comes from GetSystemPowerStatus, CallNtPowerInformation, the battery device interface and, when needed, Win32_Battery through WMI.",
@@ -879,7 +1299,7 @@ impl DeryxenApp {
                         font_regular(12.0),
                         p.text_faint,
                     );
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 if widgets::button_ex(
                     ui,
                     "Open data folder",
@@ -909,8 +1329,6 @@ impl DeryxenApp {
         let description = env!("CARGO_PKG_DESCRIPTION");
         let _section_rect = card(
             ui,
-            "About",
-            "Application information, project links and software updates.",
             &p,
             |ui| {
                 // App mark, name and installed version.
@@ -941,15 +1359,15 @@ impl DeryxenApp {
                         widgets::label(ui, deryxen_core::PRODUCT, font_semibold(24.0), p.text);
                         widgets::label(
                             ui,
-                            format!("Version {} · {}", deryxen_core::VERSION, build_target),
-                            font_mono(11.5),
+                            format!("Version {}, {}", deryxen_core::VERSION, build_target),
+                            font_regular(12.5),
                             p.text_muted,
                         );
                     });
                 });
                 ui.add_space(12.0);
                 widgets::label(ui, description, font_regular(13.5), p.text);
-                ui.add_space(14.0);
+                widgets::row_divider(ui, &p);
                 about_row(ui, "Developer", deryxen_core::AUTHORS, &p);
                 ui.add_space(6.0);
                 about_row(ui, "Copyright", deryxen_core::COPYRIGHT, &p);
@@ -990,7 +1408,7 @@ impl DeryxenApp {
     }
     /// Update status, Check for Updates, release notes and the automatic check toggle.
     fn about_updates_ui(&mut self, ui: &mut Ui, p: &Palette) {
-        widgets::label(ui, "Updates", font_semibold(16.0), p.text);
+        widgets::label(ui, "Updates", font_semibold(15.0), p.text);
         ui.add_space(2.0);
         widgets::label(
             ui,
@@ -1054,11 +1472,7 @@ impl DeryxenApp {
                 );
             }
             UpdatePhase::Checking => {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.spinner();
-                    widgets::label(ui, "Checking for updates…", font_medium(13.5), p.text);
-                });
+                widgets::loading_row(ui, "Checking for updates…", p);
             }
             UpdatePhase::UpToDate => {
                 widgets::icon_label(
@@ -1159,7 +1573,7 @@ impl DeryxenApp {
                 widgets::label(
                     ui,
                     format!(
-                        "{} of {} · {:.0}%",
+                        "{} of {} ({:.0}%)",
                         deryxen_core::format::bytes(*received),
                         deryxen_core::format::bytes(*total),
                         fraction * 100.0
@@ -1250,5 +1664,188 @@ impl DeryxenApp {
         if download_clicked {
             self.start_update_download(ui.ctx());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive};
+    use eframe::egui::{ColorImage, TextureId};
+    use std::collections::HashMap;
+
+    /// Visual check helper. Renders the real Optimizer settings section into a
+    /// software-rasterized PNG on a machine without a display. Run with
+    /// DERYXEN_SETTINGS_SNAPSHOT=<path> and --ignored.
+    #[test]
+    #[ignore]
+    #[allow(clippy::chunks_exact_to_as_chunks, clippy::needless_range_loop)]
+    fn snapshot_optimizer_settings() {
+        let Ok(path) = std::env::var("DERYXEN_SETTINGS_SNAPSHOT") else {
+            return;
+        };
+        let width = 760usize;
+        let height = 900usize;
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let p = Palette::for_mode(ThemeMode::Dark, true);
+        crate::theme::apply_style(&ctx, &p);
+        let mut settings = MemoryWatcherSettings::default();
+        let mut textures: HashMap<TextureId, ColorImage> = HashMap::new();
+        let mut primitives: Vec<ClippedPrimitive> = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(width as f32, height as f32),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(raw, |octx| {
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(p.bg))
+                    .show(octx, |ui| {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.set_width((width as f32 - 24.0).max(320.0));
+                                widgets::section_header(
+                                    ui,
+                                    "Settings",
+                                    "Deryxen Optimizer",
+                                    "Compact Optimizer window and live memory monitoring.",
+                                    &p,
+                                );
+                                ui.add_space(14.0);
+                                let mut state = OptimizerSectionState {
+                                    settings: &mut settings,
+                                };
+                                let _ = optimizer_section_ui(ui, &p, &mut state);
+                            });
+                        });
+                    });
+            });
+            for (id, delta) in &out.textures_delta.set {
+                let image = match &delta.image {
+                    ImageData::Color(image) => (**image).clone(),
+                    ImageData::Font(font) => ColorImage {
+                        size: font.size,
+                        pixels: font.srgba_pixels(None).collect(),
+                    },
+                };
+                textures.insert(*id, image);
+            }
+            primitives = ctx.tessellate(out.shapes, 1.0);
+        }
+
+        let mut fb = vec![[p.bg.r() as f32, p.bg.g() as f32, p.bg.b() as f32]; width * height];
+        let edge = |a: Pos2, b: Pos2, c: Pos2| -> f32 {
+            (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        };
+        for cp in &primitives {
+            let Primitive::Mesh(mesh) = &cp.primitive else {
+                continue;
+            };
+            let Some(tex) = textures.get(&mesh.texture_id) else {
+                continue;
+            };
+            let tw = tex.size[0] as f32;
+            let th = tex.size[1] as f32;
+            let clip = cp.clip_rect;
+            for tri in mesh.indices.chunks_exact(3) {
+                let v = [
+                    mesh.vertices[tri[0] as usize],
+                    mesh.vertices[tri[1] as usize],
+                    mesh.vertices[tri[2] as usize],
+                ];
+                let area = edge(v[0].pos, v[1].pos, v[2].pos);
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let min_x = v.iter().map(|p| p.pos.x).fold(f32::MAX, f32::min).floor() as i32;
+                let max_x = v.iter().map(|p| p.pos.x).fold(f32::MIN, f32::max).ceil() as i32;
+                let min_y = v.iter().map(|p| p.pos.y).fold(f32::MAX, f32::min).floor() as i32;
+                let max_y = v.iter().map(|p| p.pos.y).fold(f32::MIN, f32::max).ceil() as i32;
+                for y in min_y.max(0)..=max_y.min(height as i32 - 1) {
+                    for x in min_x.max(0)..=max_x.min(width as i32 - 1) {
+                        let pos = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        if !clip.contains(pos) {
+                            continue;
+                        }
+                        let w0 = edge(v[1].pos, v[2].pos, pos) / area;
+                        let w1 = edge(v[2].pos, v[0].pos, pos) / area;
+                        let w2 = edge(v[0].pos, v[1].pos, pos) / area;
+                        if w0 < -0.001 || w1 < -0.001 || w2 < -0.001 {
+                            continue;
+                        }
+                        let u =
+                            (w0 * v[0].uv.x + w1 * v[1].uv.x + w2 * v[2].uv.x).clamp(0.0, 0.9999);
+                        let vv =
+                            (w0 * v[0].uv.y + w1 * v[1].uv.y + w2 * v[2].uv.y).clamp(0.0, 0.9999);
+                        let texel =
+                            tex.pixels[((vv * th) as usize) * tex.size[0] + (u * tw) as usize];
+                        let mut chan = [0.0f32; 4];
+                        let cols = [v[0].color, v[1].color, v[2].color];
+                        let ws = [w0, w1, w2];
+                        for i in 0..4 {
+                            let c = match i {
+                                0 => cols
+                                    .iter()
+                                    .zip(ws)
+                                    .map(|(c, w)| c.r() as f32 * w)
+                                    .sum::<f32>(),
+                                1 => cols
+                                    .iter()
+                                    .zip(ws)
+                                    .map(|(c, w)| c.g() as f32 * w)
+                                    .sum::<f32>(),
+                                2 => cols
+                                    .iter()
+                                    .zip(ws)
+                                    .map(|(c, w)| c.b() as f32 * w)
+                                    .sum::<f32>(),
+                                _ => cols
+                                    .iter()
+                                    .zip(ws)
+                                    .map(|(c, w)| c.a() as f32 * w)
+                                    .sum::<f32>(),
+                            };
+                            let t = match i {
+                                0 => texel.r() as f32,
+                                1 => texel.g() as f32,
+                                2 => texel.b() as f32,
+                                _ => texel.a() as f32,
+                            };
+                            chan[i] = c / 255.0 * t / 255.0;
+                        }
+                        let dst = &mut fb[y as usize * width + x as usize];
+                        let inv = 1.0 - chan[3];
+                        dst[0] = chan[0] * 255.0 + dst[0] * inv;
+                        dst[1] = chan[1] * 255.0 + dst[1] * inv;
+                        dst[2] = chan[2] * 255.0 + dst[2] * inv;
+                    }
+                }
+            }
+        }
+        let raw: Vec<u8> = fb
+            .iter()
+            .flat_map(|p| {
+                [
+                    p[0].round().clamp(0.0, 255.0) as u8,
+                    p[1].round().clamp(0.0, 255.0) as u8,
+                    p[2].round().clamp(0.0, 255.0) as u8,
+                    255,
+                ]
+            })
+            .collect();
+        let img = image::RgbaImage::from_raw(width as u32, height as u32, raw).unwrap();
+        let big = image::imageops::resize(
+            &img,
+            (width as u32 * 3) / 2,
+            (height as u32 * 3) / 2,
+            image::imageops::FilterType::Lanczos3,
+        );
+        big.save(&path).unwrap();
     }
 }

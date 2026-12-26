@@ -12,8 +12,8 @@ Run this from a Windows machine with:
 Outputs:
   target\x86_64-pc-windows-msvc\release\Deryxen.exe
   target\aarch64-pc-windows-msvc\release\Deryxen.exe
-  dist\Deryxen-Setup-Windows-x64.exe
-  dist\Deryxen-Setup-Windows-ARM64.exe
+  dist\Deryxen-v<version>-x64.exe
+  dist\Deryxen-v<version>-ARM64.exe
   dist\Deryxen-Windows-x64.exe
   dist\Deryxen-Windows-ARM64.exe
 #>
@@ -67,7 +67,7 @@ if (-not $SkipInstallers) {
 }
 
 Write-Host "== SHA-256 ==" -ForegroundColor Cyan
-Get-FileHash "dist\Deryxen-Setup-Windows-*.exe", "dist\Deryxen-Windows-*.exe" -Algorithm SHA256 |
+Get-FileHash "dist\Deryxen-v*.exe", "dist\Deryxen-Windows-*.exe" -Algorithm SHA256 |
     ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), (Split-Path $_.Path -Leaf) } |
     Tee-Object -FilePath "dist\SHA256SUMS.txt"
 

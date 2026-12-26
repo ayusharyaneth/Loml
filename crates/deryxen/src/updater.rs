@@ -381,14 +381,13 @@ fn download_update_windows(
     use std::io::Write;
 
     let arch = arch_key();
-    let expected_name = update::installer_asset_name(arch, &release.version.to_string())
-        .ok_or_else(|| "Deryxen has no installer for this architecture.".to_string())?;
-    if release.installer.name != expected_name {
+    if !update::is_installer_asset(arch, &release.installer.name) {
         return Err(format!(
             "The release file {} does not match this PC's architecture.",
             release.installer.name
         ));
     }
+    let expected_name = release.installer.name.clone();
     if release.installer.download_url.starts_with("http://") {
         return Err("Deryxen only downloads updates over HTTPS.".to_string());
     }
@@ -509,8 +508,8 @@ fn http_stream(
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| "Deryxen only downloads updates over HTTPS.".to_string())?;
-    let (host, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
+    let (host, path) = match rest.split_once('/') {
+        Some((h, _)) => (h, &rest[h.len()..]),
         None => (rest, "/"),
     };
     if host.is_empty() || host.contains('\\') || host.contains(' ') {

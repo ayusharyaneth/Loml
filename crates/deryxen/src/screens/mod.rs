@@ -2,10 +2,11 @@
 
 mod battery;
 mod dashboard;
-mod dock;
-mod history;
+pub mod disk_lookup;
+mod drive_cleaner;
 mod memory;
 mod settings;
+mod wellbeing;
 
 use crate::theme::*;
 use crate::widgets::*;
@@ -31,6 +32,18 @@ pub(crate) fn page_header(
             right(ui);
         });
     });
+}
+
+/// Small table cell helper.
+pub(crate) fn cell(ui: &mut Ui, text: &str, font: egui::FontId, color: egui::Color32) {
+    ui.add(
+        egui::Label::new(
+            eframe::egui::RichText::new(text.to_string())
+                .font(font)
+                .color(color),
+        )
+        .selectable(false),
+    );
 }
 
 /// Shorten a string to at most `max_chars` characters, ending with an ellipsis.

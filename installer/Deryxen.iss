@@ -3,8 +3,8 @@
 ;   ISCC.exe /DMyArch=x64   installer\Deryxen.iss
 ;   ISCC.exe /DMyArch=arm64 installer\Deryxen.iss
 ; Output:
-;   dist\Deryxen-v{#MyAppVersion}-x64.exe
-;   dist\Deryxen-v{#MyAppVersion}-arm64.exe
+;   dist\Deryxen-v2.21.0-x64.exe
+;   dist\Deryxen-v2.21.0-arm64.exe
 ;
 ; The script expects the release binary at:
 ;   dist\build\<arch>\Deryxen.exe  (see scripts\build-windows.ps1)
@@ -97,8 +97,8 @@ Source: "..\assets\fonts\OFL-Barlow.txt"; DestDir: "{app}\licenses"; Flags: igno
 Source: "..\assets\fonts\OFL-JetBrainsMono.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Comment: "Deryxen dock, memory cleaner and battery monitor"
-Name: "{autodesktop}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Comment: "Deryxen dock, memory cleaner and battery monitor"
+Name: "{autoprograms}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Comment: "Deryxen memory cleaner and battery monitor"
+Name: "{autodesktop}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Comment: "Deryxen memory cleaner and battery monitor"
 
 [Run]
 ; Deryxen.exe requires administrator rights (manifest requireAdministrator).

@@ -1,8 +1,10 @@
 //! Design tokens, fonts and egui style for Deryxen.
 //!
-//! Design direction: calm "instrument panel" minimalism. Deep ink surfaces, a single
-//! signal-mint accent, crisp Barlow type, tabular JetBrains Mono numbers, thin borders
-//! and almost no decoration. Light theme uses the same structure on a cool paper base.
+//! Design direction: Windows 11 Fluent. Neutral layered surfaces (base, card, control),
+//! one system-blue accent, hairline strokes instead of drop shadows, 6-8 px corners,
+//! small calm type and motion that answers the user's action. Barlow carries the UI
+//! text, JetBrains Mono is reserved for aligned numeric values. The light theme keeps
+//! the same structure on a quiet warm-white base.
 
 use eframe::egui::{self, Color32};
 
@@ -19,6 +21,16 @@ pub const FAMILY_SEMIBOLD: &str = "barlow-semibold";
 pub const FAMILY_BOLD: &str = "barlow-bold";
 pub const FAMILY_MONO: &str = "jbmono";
 pub const FAMILY_MONO_MEDIUM: &str = "jbmono-medium";
+
+/// Shared corner radii (px): controls, surfaces, dialogs.
+pub const RADIUS_SM: u8 = 6;
+pub const RADIUS_MD: u8 = 8;
+pub const RADIUS_LG: u8 = 10;
+
+/// Shared motion timings (seconds).
+pub const MOTION_FAST: f32 = 0.10;
+pub const MOTION_STANDARD: f32 = 0.16;
+pub const MOTION_PAGE: f32 = 0.14;
 
 #[derive(Clone, Debug)]
 pub struct Palette {
@@ -49,9 +61,6 @@ pub struct Palette {
     pub danger: Color32,
     pub danger_soft: Color32,
     pub gauge_track: Color32,
-    pub dock_bar: Color32,
-    pub dock_tile: Color32,
-    pub dock_tile_hover: Color32,
     pub shadow: Color32,
 }
 
@@ -59,72 +68,66 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            bg: Color32::from_rgb(9, 15, 24),
-            sidebar: Color32::from_rgb(6, 11, 18),
-            surface: Color32::from_rgb(16, 25, 37),
-            surface_alt: Color32::from_rgb(21, 33, 48),
-            surface_hover: Color32::from_rgb(27, 43, 62),
-            surface_strong: Color32::from_rgb(34, 52, 74),
-            border: Color32::from_rgb(31, 47, 66),
-            border_strong: Color32::from_rgb(48, 70, 96),
-            divider: Color32::from_rgb(26, 40, 57),
-            text: Color32::from_rgb(233, 241, 250),
-            text_muted: Color32::from_rgb(147, 166, 189),
-            text_faint: Color32::from_rgb(96, 117, 141),
-            accent: Color32::from_rgb(85, 224, 194),
-            accent_hover: Color32::from_rgb(111, 235, 208),
-            accent_text: Color32::from_rgb(103, 230, 203),
-            accent_soft: Color32::from_rgba_premultiplied(24, 68, 63, 255),
-            on_accent: Color32::from_rgb(3, 28, 24),
-            info: Color32::from_rgb(116, 180, 255),
-            info_soft: Color32::from_rgb(22, 42, 66),
-            success: Color32::from_rgb(99, 217, 155),
-            success_soft: Color32::from_rgb(19, 48, 39),
-            warning: Color32::from_rgb(245, 186, 99),
-            warning_soft: Color32::from_rgb(56, 43, 23),
-            danger: Color32::from_rgb(243, 126, 134),
-            danger_soft: Color32::from_rgb(58, 29, 36),
-            gauge_track: Color32::from_rgb(26, 41, 59),
-            dock_bar: Color32::from_rgba_premultiplied(13, 22, 34, 236),
-            dock_tile: Color32::from_rgb(24, 38, 56),
-            dock_tile_hover: Color32::from_rgb(35, 55, 79),
-            shadow: Color32::from_rgba_premultiplied(0, 0, 0, 110),
+            bg: Color32::from_rgb(32, 32, 32),
+            sidebar: Color32::from_rgb(26, 26, 26),
+            surface: Color32::from_rgb(43, 43, 43),
+            surface_alt: Color32::from_rgb(54, 54, 54),
+            surface_hover: Color32::from_rgb(64, 64, 64),
+            surface_strong: Color32::from_rgb(76, 76, 76),
+            border: Color32::from_rgb(58, 58, 58),
+            border_strong: Color32::from_rgb(82, 82, 82),
+            divider: Color32::from_rgb(54, 54, 54),
+            text: Color32::from_rgb(255, 255, 255),
+            text_muted: Color32::from_rgb(196, 196, 196),
+            text_faint: Color32::from_rgb(142, 142, 142),
+            accent: Color32::from_rgb(76, 194, 255),
+            accent_hover: Color32::from_rgb(118, 213, 255),
+            accent_text: Color32::from_rgb(118, 213, 255),
+            accent_soft: Color32::from_rgb(28, 58, 78),
+            on_accent: Color32::from_rgb(8, 26, 38),
+            info: Color32::from_rgb(110, 170, 255),
+            info_soft: Color32::from_rgb(32, 48, 70),
+            success: Color32::from_rgb(108, 203, 95),
+            success_soft: Color32::from_rgb(28, 48, 32),
+            warning: Color32::from_rgb(240, 200, 80),
+            warning_soft: Color32::from_rgb(56, 46, 20),
+            danger: Color32::from_rgb(255, 120, 124),
+            danger_soft: Color32::from_rgb(66, 30, 34),
+            gauge_track: Color32::from_rgb(58, 58, 58),
+            shadow: Color32::from_rgba_premultiplied(0, 0, 0, 90),
         }
     }
 
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            bg: Color32::from_rgb(242, 246, 250),
-            sidebar: Color32::from_rgb(252, 253, 255),
+            bg: Color32::from_rgb(243, 243, 243),
+            sidebar: Color32::from_rgb(249, 249, 249),
             surface: Color32::from_rgb(255, 255, 255),
-            surface_alt: Color32::from_rgb(238, 243, 249),
-            surface_hover: Color32::from_rgb(229, 237, 246),
-            surface_strong: Color32::from_rgb(214, 226, 239),
-            border: Color32::from_rgb(219, 229, 240),
-            border_strong: Color32::from_rgb(190, 206, 223),
-            divider: Color32::from_rgb(228, 236, 245),
-            text: Color32::from_rgb(15, 27, 45),
-            text_muted: Color32::from_rgb(86, 106, 130),
-            text_faint: Color32::from_rgb(128, 145, 166),
-            accent: Color32::from_rgb(13, 143, 122),
-            accent_hover: Color32::from_rgb(10, 125, 106),
-            accent_text: Color32::from_rgb(9, 116, 99),
-            accent_soft: Color32::from_rgb(222, 244, 239),
+            surface_alt: Color32::from_rgb(246, 246, 246),
+            surface_hover: Color32::from_rgb(237, 237, 237),
+            surface_strong: Color32::from_rgb(226, 226, 226),
+            border: Color32::from_rgb(229, 229, 229),
+            border_strong: Color32::from_rgb(203, 203, 203),
+            divider: Color32::from_rgb(234, 234, 234),
+            text: Color32::from_rgb(26, 26, 26),
+            text_muted: Color32::from_rgb(92, 92, 92),
+            text_faint: Color32::from_rgb(117, 117, 117),
+            accent: Color32::from_rgb(0, 95, 184),
+            accent_hover: Color32::from_rgb(0, 120, 212),
+            accent_text: Color32::from_rgb(0, 102, 184),
+            accent_soft: Color32::from_rgb(222, 238, 252),
             on_accent: Color32::from_rgb(255, 255, 255),
-            info: Color32::from_rgb(35, 111, 214),
-            info_soft: Color32::from_rgb(226, 238, 253),
-            success: Color32::from_rgb(22, 133, 84),
-            success_soft: Color32::from_rgb(224, 244, 234),
-            warning: Color32::from_rgb(173, 107, 15),
-            warning_soft: Color32::from_rgb(253, 240, 217),
-            danger: Color32::from_rgb(197, 48, 61),
-            danger_soft: Color32::from_rgb(253, 229, 232),
-            gauge_track: Color32::from_rgb(224, 233, 243),
-            dock_bar: Color32::from_rgba_premultiplied(250, 252, 255, 242),
-            dock_tile: Color32::from_rgb(233, 240, 247),
-            dock_tile_hover: Color32::from_rgb(219, 230, 242),
-            shadow: Color32::from_rgba_premultiplied(20, 41, 66, 46),
+            info: Color32::from_rgb(0, 102, 184),
+            info_soft: Color32::from_rgb(222, 238, 252),
+            success: Color32::from_rgb(15, 123, 15),
+            success_soft: Color32::from_rgb(223, 246, 221),
+            warning: Color32::from_rgb(157, 93, 0),
+            warning_soft: Color32::from_rgb(255, 244, 206),
+            danger: Color32::from_rgb(196, 43, 28),
+            danger_soft: Color32::from_rgb(253, 231, 229),
+            gauge_track: Color32::from_rgb(229, 229, 229),
+            shadow: Color32::from_rgba_premultiplied(0, 0, 0, 40),
         }
     }
 
@@ -255,12 +258,13 @@ pub fn font_mono_medium(size: f32) -> egui::FontId {
 pub fn apply_style(ctx: &egui::Context, p: &Palette) {
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.spacing.menu_margin = egui::Margin::same(8);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.window_margin = egui::Margin::same(0);
     style.spacing.indent = 16.0;
     style.spacing.slider_width = 160.0;
-    style.animation_time = 0.12;
+    style.spacing.combo_width = 160.0;
+    style.animation_time = MOTION_STANDARD;
 
     let mut v = if p.is_dark {
         egui::Visuals::dark()
@@ -300,6 +304,20 @@ pub fn apply_style(ctx: &egui::Context, p: &Palette) {
     v.widgets.open.weak_bg_fill = p.surface_hover;
     v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, p.border_strong);
     v.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, p.text);
+    v.window_corner_radius = egui::CornerRadius::same(RADIUS_LG);
+    v.menu_corner_radius = egui::CornerRadius::same(RADIUS_MD);
+    // Fluent controls use small 4-6 px corners, not pills.
+    v.widgets.noninteractive.corner_radius = egui::CornerRadius::same(4);
+    v.widgets.inactive.corner_radius = egui::CornerRadius::same(RADIUS_SM);
+    v.widgets.hovered.corner_radius = egui::CornerRadius::same(RADIUS_SM);
+    v.widgets.active.corner_radius = egui::CornerRadius::same(RADIUS_SM);
+    v.widgets.open.corner_radius = egui::CornerRadius::same(RADIUS_SM);
+    // Text fields sit one step darker than their surface, with a quiet stroke.
+    v.extreme_bg_color = if p.is_dark {
+        Color32::from_rgb(36, 36, 36)
+    } else {
+        Color32::from_rgb(251, 251, 251)
+    };
     style.visuals = v;
     ctx.set_style(style);
 }
