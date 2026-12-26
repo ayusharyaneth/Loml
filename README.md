@@ -2,17 +2,23 @@
 
 # ✦ Deryxen
 
-**Crafted for Seamless Efficiency.**
+### Your PC. Your Control. Your Efficiency.
 
-A modern Windows utility for system monitoring, PC maintenance, and digital wellbeing — built with Rust.
+An all-in-one Windows companion for smarter system monitoring, effortless maintenance, and better digital habits.
 
 <br>
 
-<img src="[https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust&logoColor=white](https://img.shields.io/badge/Rust-2021-orange?style=flat-square\&logo=rust\&logoColor=white)" alt="Rust"> \<img src="[https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square\&logo=windows\&logoColor=white)" alt="Windows"> \<img src="[https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square](https://img.shields.io/badge/x64%20%7C%20ARM64-Supported-blue?style=flat-square)" alt="Architecture"> \<img src="[https://img.shields.io/badge/MIT-License-green?style=flat-square](https://img.shields.io/badge/MIT-License-green?style=flat-square)" alt="License">
+**POWERED BY RUST** &nbsp; · &nbsp; **BUILT FOR WINDOWS** &nbsp; · &nbsp; **OPEN SOURCE**
 
-<br>\<br>
+<br><br>
 
-[Website](https://www.deryxen.ayusharyan.in/) · [Features](#features) · [Releases](https://github.com/ayusharyaneth/Loml/releases) · [Issues](https://github.com/ayusharyaneth/Loml/issues)
+[**Get Deryxen ↗**](https://www.deryxen.ayusharyan.in/) &nbsp; · &nbsp; [Explore Features](#features) &nbsp; · &nbsp; [GitHub Repository](https://github.com/ayusharyaneth/Loml)
+
+<br>
+
+<img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white" alt="Windows">
+<img src="https://img.shields.io/badge/Architecture-x64%20%7C%20ARM64-blue?style=flat-square" alt="Architecture">
+<img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License">
 
 </div>
 
