@@ -78,24 +78,31 @@ Deryxen combines the performance of Rust with modern desktop technologies and na
 
 ---
 
-## Privacy & Data
+## 🔒 Privacy & Data
 
-Deryxen is designed with a local-first approach to system management.
+### Your Data, Under Your Control.
 
-- Core system-management features operate locally.
-- Application settings and historical information are stored on your device.
-- No cloud account is required for core functionality.
-- Update checks and downloads communicate with GitHub Releases.
+Deryxen is designed to perform its core system-management tasks locally on your Windows device.
 
-### Local Data Locations
+- **Local System Operations** — Memory monitoring, storage analysis, and application tracking run on your PC.
+- **Local Configuration** — Application settings are stored in your Windows user profile.
+- **Local History** — Battery history is maintained in a local SQLite database.
+- **No Account Required** — Core application features do not require cloud registration.
+- **Update Communication** — Update checks and downloads connect to GitHub Releases.
+
+### Where Your Data Is Stored
 
 | Data | Location |
 |---|---|
-| Application settings | `%APPDATA%\Deryxen\settings.json` |
-| Battery history | `%LOCALAPPDATA%\Deryxen\battery.db` |
-| Application logs | Local application data directory |
+| Application Settings | `%APPDATA%\Deryxen\settings.json` |
+| Battery History | `%LOCALAPPDATA%\Deryxen\battery.db` |
+| Application Logs | Local application data directory |
 
----
+### Network Activity
+
+Deryxen communicates with GitHub Releases for update checks and downloads. This communication is separate from its local system-management functionality.
+
+**No cloud account is needed to use Deryxen's core features.**
 
 ## Updates
 
