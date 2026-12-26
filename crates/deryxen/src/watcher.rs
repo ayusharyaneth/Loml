@@ -16,7 +16,9 @@ use crate::platform::{AppControl, SharedStatus};
 use crate::worker::WorkerCmd;
 use deryxen_core::cpu::CpuStats;
 use deryxen_core::memory::MemoryStats;
-use deryxen_core::settings::TrayMonitoringSettings;
+use deryxen_core::settings::{
+    MemoryWatcherClickAction, MemoryWatcherSettings, Settings, TrayMonitoringSettings,
+};
 use eframe::egui;
 use std::sync::atomic::AtomicBool;
 #[cfg(windows)]
@@ -66,14 +68,55 @@ pub enum WatcherClickAction {
     OpenMemoryCleaner,
     /// Live CPU Usage Watcher: the main Deryxen window.
     OpenMainWindow,
+    /// Do not open any window.
+    DoNothing,
 }
 
-/// Independent click behaviour for each watcher icon.
-pub fn click_action(kind: WatcherKind) -> WatcherClickAction {
+/// What a left click on one watcher icon does.
+///
+/// The Live Memory Watcher follows the user's saved preference. The CPU
+/// watcher always opens the main window.
+pub fn click_action(kind: WatcherKind, settings: &Settings) -> WatcherClickAction {
     match kind {
-        WatcherKind::Memory => WatcherClickAction::OpenMemoryCleaner,
+        WatcherKind::Memory => match settings.memory_watcher.click_action {
+            MemoryWatcherClickAction::OpenOptimizer => WatcherClickAction::OpenMemoryCleaner,
+            MemoryWatcherClickAction::OpenMainWindow => WatcherClickAction::OpenMainWindow,
+            MemoryWatcherClickAction::DoNothing => WatcherClickAction::DoNothing,
+        },
         WatcherKind::Cpu => WatcherClickAction::OpenMainWindow,
     }
+}
+
+/// Click action for the Live Memory Watcher from its own settings.
+pub fn click_action_for_memory(settings: &MemoryWatcherSettings) -> WatcherClickAction {
+    match settings.click_action {
+        MemoryWatcherClickAction::OpenOptimizer => WatcherClickAction::OpenMemoryCleaner,
+        MemoryWatcherClickAction::OpenMainWindow => WatcherClickAction::OpenMainWindow,
+        MemoryWatcherClickAction::DoNothing => WatcherClickAction::DoNothing,
+    }
+}
+
+/// Default click action when no saved settings are available.
+pub fn default_click_action(kind: WatcherKind) -> WatcherClickAction {
+    click_action(kind, &Settings::default())
+}
+
+static MEMORY_CLICK_ACTION: Mutex<MemoryWatcherClickAction> =
+    Mutex::new(MemoryWatcherClickAction::OpenOptimizer);
+
+/// Store the selected Live Memory Watcher click behaviour for tray events.
+pub fn set_memory_click_action(action: MemoryWatcherClickAction) {
+    if let Ok(mut current) = MEMORY_CLICK_ACTION.lock() {
+        *current = action;
+    }
+}
+
+/// Read the selected Live Memory Watcher click behaviour for tray events.
+pub fn memory_click_action() -> MemoryWatcherClickAction {
+    MEMORY_CLICK_ACTION
+        .lock()
+        .map(|action| *action)
+        .unwrap_or(MemoryWatcherClickAction::OpenOptimizer)
 }
 
 /// Centralized memory optimization lifecycle. The Live Memory Watcher shows
@@ -371,15 +414,29 @@ fn dispatch_ui_action(ctx: &egui::Context, action: TrayAction) {
 
 #[cfg(windows)]
 fn open_optimizer_from_tray(control: &Arc<AppControl>, ctx: &egui::Context) {
-    // The compact Optimizer viewport is registered by the main eframe loop.
-    // Wake a hidden window for one frame, then let the app hide it again.
-    if !crate::platform::main_window_shown() {
-        crate::platform::restore_main_window();
-        crate::platform::request_hide_main_after_optimizer();
-    }
     match control.optimizer.get() {
-        Some(optimizer) => optimizer.request_open(ctx),
+        Some(optimizer) => {
+            // Only wake the main window when the Optimizer viewport has not
+            // been created yet. An existing Optimizer opens without touching
+            // the main window.
+            if crate::platform::find_window(
+                None,
+                Some("Deryxen Optimizer"),
+                Some(std::process::id()),
+            )
+            .is_null()
+                && !crate::platform::main_window_shown()
+            {
+                crate::platform::restore_main_window();
+                crate::platform::request_hide_main_after_optimizer();
+            }
+            optimizer.request_open(ctx);
+        }
         None => {
+            if !crate::platform::main_window_shown() {
+                crate::platform::restore_main_window();
+                crate::platform::request_hide_main_after_optimizer();
+            }
             crate::platform::request_hide_main_after_optimizer();
             dispatch_ui_action(ctx, TrayAction::OpenOptimizer);
         }
@@ -456,15 +513,17 @@ fn install_event_handlers(
             let Some(kind) = kind_for_tray_id(id.as_ref()) else {
                 return;
             };
-            match click_action(kind) {
-                // Live Memory Watcher: compact Memory Cleaner only, never the main window.
-                WatcherClickAction::OpenMemoryCleaner => {
-                    open_optimizer_from_tray(&control_click, &ctx_click)
-                }
-                // Live CPU Usage Watcher: bring the existing main window forward.
-                WatcherClickAction::OpenMainWindow => {
-                    dispatch_ui_action(&ctx_click, TrayAction::Open)
-                }
+            match kind {
+                WatcherKind::Memory => match memory_click_action() {
+                    MemoryWatcherClickAction::OpenOptimizer => {
+                        open_optimizer_from_tray(&control_click, &ctx_click)
+                    }
+                    MemoryWatcherClickAction::OpenMainWindow => {
+                        dispatch_ui_action(&ctx_click, TrayAction::Open)
+                    }
+                    MemoryWatcherClickAction::DoNothing => {}
+                },
+                WatcherKind::Cpu => dispatch_ui_action(&ctx_click, TrayAction::Open),
             }
         }
     }));
@@ -875,17 +934,18 @@ mod tests {
 
     #[test]
     fn each_watcher_has_its_own_click_action_and_tray_id() {
+        let settings = deryxen_core::settings::Settings::default();
         assert_eq!(
-            click_action(WatcherKind::Memory),
+            click_action(WatcherKind::Memory, &settings),
             WatcherClickAction::OpenMemoryCleaner
         );
         assert_eq!(
-            click_action(WatcherKind::Cpu),
+            click_action(WatcherKind::Cpu, &settings),
             WatcherClickAction::OpenMainWindow
         );
         assert_ne!(
-            click_action(WatcherKind::Memory),
-            click_action(WatcherKind::Cpu)
+            click_action(WatcherKind::Memory, &settings),
+            click_action(WatcherKind::Cpu, &settings)
         );
         assert_eq!(
             kind_for_tray_id(tray_id(WatcherKind::Memory)),
