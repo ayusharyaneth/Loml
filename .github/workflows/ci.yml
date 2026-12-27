@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.22.0"
+  APP_VERSION: "2.23.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.22.0-x64.exe
+            installer: Deryxen-v2.23.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.22.0-arm64.exe
+            installer: Deryxen-v2.23.0-arm64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,6 +170,7 @@ jobs:
 
             ### Highlights
 
+            - **Redesigned Overview:** the Overview dashboard now follows the new card-grid design with System overview, Memory usage, CPU usage with a last-60-seconds sparkline, Battery, Storage, Quick actions, Memory Cleaner, Drive Cleaner and System Information cards.
             - **Separate click actions for each watcher:** left-click the Live Memory Watcher to open the compact Memory Cleaner (Deryxen Optimizer) only, without opening the main window. Left-click the Live CPU Usage Watcher to bring the main Deryxen window to the front. Existing windows are reused, never duplicated.
             - **Compact live-value tooltips:** the Memory Watcher tooltip shows `Physical Memory : X%` and the CPU Watcher tooltip shows `CPU : X%`. Each tooltip uses the same value as its icon digits and updates whenever that value changes.
             - **Automatic Memory Optimization:** new Settings section with an enable toggle, preset intervals (5 minutes, 30 minutes, 1 hour, 2 hours) and a custom interval with a numeric field and a Minutes or Hours dropdown. Invalid, empty, negative and out-of-range values are rejected with a clear message; allowed intervals run from 5 minutes to 24 hours.

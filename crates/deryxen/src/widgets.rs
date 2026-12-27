@@ -276,14 +276,44 @@ pub fn button_ex(
     enabled: bool,
     min_width: f32,
 ) -> Response {
+    button_impl(ui, text, icon, kind, p, enabled, min_width, false)
+}
+
+/// Full-width button that fills the available row width.
+pub fn button_wide(
+    ui: &mut Ui,
+    text: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    p: &Palette,
+    enabled: bool,
+) -> Response {
+    button_impl(ui, text, icon, kind, p, enabled, 0.0, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn button_impl(
+    ui: &mut Ui,
+    text: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    p: &Palette,
+    enabled: bool,
+    min_width: f32,
+    fill_width: bool,
+) -> Response {
     let font = font_medium(13.5);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
     let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
     let gap = if icon.is_some() { 7.0 } else { 0.0 };
     let pad = 14.0;
-    let width = (galley.size().x + icon_w + gap + pad * 2.0)
-        .max(min_width)
-        .max(40.0);
+    let width = if fill_width {
+        ui.available_width().max(40.0)
+    } else {
+        (galley.size().x + icon_w + gap + pad * 2.0)
+            .max(min_width)
+            .max(40.0)
+    };
     let height = 32.0;
     let sense = if enabled {
         Sense::click()

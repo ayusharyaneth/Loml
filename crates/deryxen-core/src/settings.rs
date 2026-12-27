@@ -393,17 +393,31 @@ pub const DASHBOARD_BLOCKS: &[&str] = &[
     "system_info",
 ];
 
-/// Default Overview layout. Only the most useful blocks, in a sensible order.
+/// Default Overview layout. Matches the Overview design grid.
 pub fn default_dashboard_blocks() -> Vec<String> {
     vec![
         "system_overview".to_string(),
         "memory".to_string(),
         "cpu".to_string(),
-        "storage".to_string(),
         "battery".to_string(),
+        "storage".to_string(),
         "quick_actions".to_string(),
+        "memory_cleaner".to_string(),
+        "drive_cleaner".to_string(),
+        "system_info".to_string(),
     ]
 }
+
+/// Default layout used before the Overview redesign. Settings that still hold
+/// exactly this list move to the new default layout once.
+const LEGACY_DEFAULT_BLOCKS: [&str; 6] = [
+    "system_overview",
+    "memory",
+    "cpu",
+    "storage",
+    "battery",
+    "quick_actions",
+];
 
 /// Human-readable name for a dashboard block.
 pub fn dashboard_block_name(id: &str) -> &'static str {
@@ -658,7 +672,7 @@ impl Settings {
             .filter(|id| seen.insert((*id).clone()))
             .cloned()
             .collect();
-        if cleaned.is_empty() {
+        if cleaned.is_empty() || cleaned.iter().map(String::as_str).eq(LEGACY_DEFAULT_BLOCKS) {
             cleaned = default_dashboard_blocks();
         }
         self.dashboard.blocks = cleaned;

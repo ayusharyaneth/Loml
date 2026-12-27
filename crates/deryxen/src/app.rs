@@ -239,6 +239,10 @@ pub struct DeryxenApp {
     pub(crate) dashboard_draft: Vec<String>,
     /// True while the Add Block list is expanded in edit mode.
     pub(crate) dashboard_add_open: bool,
+    /// Recent CPU readings (0..100) for the Overview sparkline, oldest first.
+    pub(crate) cpu_history: Vec<f32>,
+    /// Time of the last sparkline sample.
+    pub(crate) cpu_history_last: Option<Instant>,
     pub(crate) dark: bool,
     pub(crate) palette: Palette,
 
@@ -407,6 +411,8 @@ impl DeryxenApp {
             dashboard_edit: false,
             dashboard_draft: Vec::new(),
             dashboard_add_open: false,
+            cpu_history: Vec::new(),
+            cpu_history_last: None,
             dark: palette.is_dark,
             palette,
             memory,
@@ -1405,7 +1411,7 @@ impl DeryxenApp {
         let (_, ram_color) = widgets::tone_colors(mem_tone, &p);
         let ram_text = if self.memory.total_bytes > 0 {
             format!(
-                "RAM {:.0}%, {} free",
+                "RAM {:.0}% · {} free",
                 mem_pct,
                 format::bytes(self.memory.available_bytes)
             )
@@ -1417,7 +1423,7 @@ impl DeryxenApp {
             (Tone::Neutral, "Battery Unavailable".to_string())
         } else {
             let text = match self.battery.percent {
-                Some(pct) => format!("Battery {pct}%, {}", self.battery.status_label()),
+                Some(pct) => format!("{pct}% · {}", self.battery.status_label()),
                 None => "Battery Unavailable".to_string(),
             };
             let tone = if self.battery.charging {
@@ -1442,9 +1448,6 @@ impl DeryxenApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::status_pill(ui, &bat_text, bat_tone, &p);
                 widgets::status_pill(ui, &ram_text, mem_tone, &p);
-                if self.elevated {
-                    widgets::status_pill(ui, "Admin", Tone::Success, &p);
-                }
                 if self.cleaning {
                     ui.spinner();
                     widgets::label(ui, "Optimizing", theme::font_medium(12.0), p.accent_text);
