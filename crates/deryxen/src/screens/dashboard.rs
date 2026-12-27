@@ -294,6 +294,9 @@ impl DeryxenApp {
 
     fn block_memory(&mut self, ui: &mut Ui, p: &Palette) {
         widgets::card_title(ui, "Memory Usage", Some("Live physical RAM"), p);
+        if self.elevated {
+            widgets::label(ui, "Elevated", font_medium(11.5), p.success);
+        }
         ui.add_space(8.0);
         let mem = self.memory;
         if mem.total_bytes > 0 {
@@ -343,6 +346,7 @@ impl DeryxenApp {
 
     fn block_cpu(&mut self, ui: &mut Ui, p: &Palette) {
         widgets::card_title(ui, "CPU Usage", Some("Live utilization"), p);
+        widgets::label(ui, "Live", font_medium(11.5), p.accent);
         ui.add_space(8.0);
         let cpu = crate::watcher::latest_cpu().unwrap_or_default();
         match cpu.cpu_rounded() {
@@ -444,6 +448,14 @@ impl DeryxenApp {
         }
         ui.add_space(6.0);
         widgets::kv_row(ui, "Power source", bat.power_source.label(), p);
+        if let Some(health) = bat.health_percent {
+            widgets::kv_row(
+                ui,
+                "Battery health",
+                &format!("{health:.0}% of design capacity"),
+                p,
+            );
+        }
     }
 
     fn block_quick_actions(&mut self, ui: &mut Ui, p: &Palette) {
@@ -481,6 +493,26 @@ impl DeryxenApp {
             font_semibold(16.0),
             p.text,
         );
+        if let Some(event) = self.last_clean_event.clone() {
+            let ago = (crate::app::now_ts() - event.timestamp).max(0);
+            let mins = ago / 60;
+            let when = if mins < 1 {
+                "just now".to_string()
+            } else if mins < 60 {
+                format!("{mins} min ago")
+            } else {
+                format!("{} h ago", mins / 60)
+            };
+            widgets::label(
+                ui,
+                format!(
+                    "Last run {when}, freed {}",
+                    format::bytes(event.freed_bytes)
+                ),
+                font_regular(12.0),
+                p.text_muted,
+            );
+        }
         ui.add_space(6.0);
         if widgets::button(ui, "Open Memory Cleaner", BtnKind::Secondary, p, true).clicked() {
             self.screen = Screen::Memory;
@@ -490,6 +522,23 @@ impl DeryxenApp {
     fn block_drive_cleaner(&mut self, ui: &mut Ui, p: &Palette) {
         widgets::card_title(ui, "Drive Cleaner", Some("Shortcut"), p);
         ui.add_space(8.0);
+        if let Some(scan) = self.drive_scan.clone() {
+            widgets::label(
+                ui,
+                format!("{} can be cleaned", format::bytes(scan.total_size)),
+                font_semibold(16.0),
+                p.text,
+            );
+            widgets::label(
+                ui,
+                format!("{} items found", scan.total_count),
+                font_regular(12.0),
+                p.text_muted,
+            );
+        } else {
+            widgets::label(ui, "Not scanned yet", font_semibold(16.0), p.text);
+        }
+        ui.add_space(6.0);
         if widgets::button(ui, "Open Drive Cleaner", BtnKind::Secondary, p, true).clicked() {
             self.screen = Screen::DriveCleaner;
         }
