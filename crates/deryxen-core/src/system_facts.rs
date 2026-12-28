@@ -52,10 +52,10 @@ pub fn windows_build() -> Option<String> {
         if build.is_empty() {
             return None;
         }
-        return match read_reg_dword(KEY, "UBR") {
+        match read_reg_dword(KEY, "UBR") {
             Some(ubr) => Some(format!("{build}.{ubr}")),
             None => Some(build.to_string()),
-        };
+        }
     }
     #[cfg(not(windows))]
     {
