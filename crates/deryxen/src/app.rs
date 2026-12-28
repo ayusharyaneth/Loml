@@ -4,7 +4,7 @@ use crate::optimizer::{self, OptimizerShared};
 use crate::platform;
 use crate::theme::{self, Palette, ThemeMode};
 use crate::updater::{self, DownloadEvent};
-use crate::widgets::{self, BtnKind, Icon, Tone};
+use crate::widgets::{self, Icon, Tone};
 use crate::worker::{self, AppEvent, RuntimeConfig, WorkerCmd};
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
 use deryxen_core::battery::{
@@ -32,6 +32,37 @@ use std::time::{Duration, Instant};
 
 pub fn now_ts() -> i64 {
     Utc::now().timestamp()
+}
+
+/// Small badge tile for the sidebar version card (Admin, x64, Win 11).
+fn sidebar_badge(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icon: Icon,
+    text: &str,
+    color: egui::Color32,
+    fill: egui::Color32,
+    width: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 48.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    let icon_rect = egui::Rect::from_center_size(
+        egui::Pos2::new(rect.center().x, rect.top() + 16.0),
+        egui::Vec2::splat(15.0),
+    );
+    widgets::paint_icon(ui, icon_rect, icon, color);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), theme::font_medium(12.0), color);
+    ui.painter().galley(
+        egui::Pos2::new(
+            rect.center().x - galley.size().x / 2.0,
+            rect.bottom() - 9.0 - galley.size().y,
+        ),
+        galley,
+        color,
+    );
+    let _ = p;
 }
 
 /// Monday of the week that contains `day`.
@@ -81,7 +112,7 @@ impl Screen {
             Screen::Dashboard => Icon::Dashboard,
             Screen::Memory => Icon::Memory,
             Screen::Battery => Icon::Battery,
-            Screen::DriveCleaner => Icon::Folder,
+            Screen::DriveCleaner => Icon::Drive,
             Screen::DiskLookup => Icon::Folder,
             Screen::Wellbeing => Icon::Wellbeing,
             Screen::Settings => Icon::Settings,
@@ -293,6 +324,8 @@ pub struct DeryxenApp {
     pub(crate) quit_requested: bool,
     // Drive Cleaner state
     pub(crate) drive_scan: Option<ScanResult>,
+    /// Unix time of the last finished Drive Cleaner scan, shown on the Overview.
+    pub(crate) drive_scan_at: Option<i64>,
     pub(crate) drive_scan_progress: Vec<ScanProgress>,
     pub(crate) drive_scan_progress_rx: Option<Receiver<ScanProgress>>,
     // Disk Lookup state
@@ -460,6 +493,7 @@ impl DeryxenApp {
             new_wellbeing_exclusion: String::new(),
             icons: HashMap::new(),
             drive_scan: None,
+            drive_scan_at: None,
             drive_scan_progress: Vec::new(),
             drive_scan_progress_rx: None,
             disk_lookup: crate::screens::disk_lookup::DiskLookupState::default(),
@@ -1200,12 +1234,12 @@ impl DeryxenApp {
     fn main_ui(&mut self, ctx: &egui::Context) {
         let p = self.palette.clone();
         egui::SidePanel::left("deryxen_sidebar")
-            .exact_width(212.0)
+            .exact_width(260.0)
             .resizable(false)
             .frame(
                 Frame::new()
                     .fill(p.sidebar)
-                    .inner_margin(Margin::symmetric(14, 16)),
+                    .inner_margin(Margin::symmetric(16, 16)),
             )
             .show(ctx, |ui| self.sidebar_ui(ui));
 
@@ -1265,17 +1299,27 @@ impl DeryxenApp {
                 p.on_accent,
             );
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().item_spacing.y = 1.0;
                 widgets::label(ui, "Deryxen", theme::font_semibold(19.0), p.text);
-                widgets::label(
-                    ui,
-                    "Windows companion",
-                    theme::font_regular(11.5),
-                    p.text_faint,
+                let sub_w = ui.available_width().min(152.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(sub_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(sub_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("Crafted for Seamless Efficiency.")
+                                    .font(theme::font_regular(11.5))
+                                    .color(p.text_faint),
+                            )
+                            .wrap(),
+                        );
+                    },
                 );
             });
         });
-        ui.add_space(22.0);
+        ui.add_space(24.0);
 
         let mut navigate_to: Option<Screen> = None;
         let groups: [(&str, &[Screen]); 3] = [
@@ -1324,49 +1368,151 @@ impl DeryxenApp {
             }
         }
 
-        // Bottom block.
+        // Bottom block: version card, build number and exit, like the reference.
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-            widgets::label(
-                ui,
-                format!("Version {}", deryxen_core::VERSION),
-                theme::font_regular(11.5),
-                p.text_muted,
-            );
-            ui.add_space(2.0);
-            widgets::label(
-                ui,
-                "Native Windows 11 build",
-                theme::font_regular(11.5),
-                p.text_faint,
-            );
-            ui.add_space(10.0);
-            let (fill, color, text) = if self.elevated {
-                (p.success_soft, p.success, "Administrator")
+            let exit_w = ui.available_width();
+            let (exit_rect, exit_resp) =
+                ui.allocate_exact_size(egui::vec2(exit_w, 34.0), egui::Sense::click());
+            if exit_resp.hovered() {
+                ui.painter().rect_filled(
+                    exit_rect,
+                    CornerRadius::same(theme::RADIUS_SM),
+                    p.surface_alt,
+                );
+            }
+            let power_color = if exit_resp.hovered() {
+                p.text
             } else {
-                (p.warning_soft, p.warning, "Standard user")
+                p.text_muted
             };
-            ui.horizontal(|ui| {
-                let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.5, color);
-                widgets::label(ui, text, theme::font_medium(12.0), color);
-            });
-            let _ = fill;
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(8.0);
-            if widgets::button_ex(
-                ui,
-                "Exit Deryxen",
-                Some(Icon::Close),
-                BtnKind::Secondary,
-                &p,
-                true,
-                0.0,
-            )
-            .clicked()
+            let power_rect = egui::Rect::from_center_size(
+                egui::Pos2::new(exit_rect.left() + 14.0, exit_rect.center().y),
+                egui::Vec2::splat(16.0),
+            );
+            widgets::paint_icon(ui, power_rect, Icon::Power, power_color);
+            let exit_galley = ui.painter().layout_no_wrap(
+                "Exit Deryxen".to_string(),
+                theme::font_medium(14.0),
+                p.text,
+            );
+            ui.painter().galley(
+                egui::Pos2::new(
+                    exit_rect.left() + 34.0,
+                    exit_rect.center().y - exit_galley.size().y / 2.0,
+                ),
+                exit_galley,
+                p.text,
+            );
+            if exit_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
             {
                 self.request_full_exit(ui.ctx());
             }
+            ui.add_space(14.0);
+
+            let card_w = ui.available_width();
+            egui::Frame::new()
+                .fill(p.bg)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(14))
+                .show(ui, |ui| {
+                    ui.set_width((card_w - 30.0).max(0.0));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        let (logo, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(42.0), egui::Sense::hover());
+                        let painter = ui.painter().clone();
+                        painter.rect_filled(logo, CornerRadius::same(11), p.accent);
+                        painter.text(
+                            logo.center(),
+                            Align2::CENTER_CENTER,
+                            "D",
+                            theme::font_bold(25.0),
+                            p.on_accent,
+                        );
+                        let badge_c = egui::Pos2::new(logo.right() - 3.0, logo.bottom() - 3.0);
+                        painter.circle_filled(badge_c, 10.5, p.bg);
+                        painter.circle_filled(badge_c, 8.5, p.success);
+                        widgets::paint_icon_painter(
+                            painter.with_clip_rect(egui::Rect::from_center_size(
+                                badge_c,
+                                egui::Vec2::splat(11.0),
+                            )),
+                            egui::Rect::from_center_size(badge_c, egui::Vec2::splat(10.0)),
+                            Icon::Check,
+                            p.on_accent,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            widgets::label(ui, "Deryxen", theme::font_regular(12.5), p.text_muted);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                widgets::label(ui, "v", theme::font_regular(13.0), p.text_muted);
+                                widgets::label(
+                                    ui,
+                                    deryxen_core::VERSION,
+                                    theme::font_bold(25.0),
+                                    p.text,
+                                );
+                            });
+                        });
+                    });
+                    ui.add_space(12.0);
+                    let tile_w = ((ui.available_width() - 16.0) / 3.0).floor();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        sidebar_badge(
+                            ui,
+                            &p,
+                            Icon::Shield,
+                            "Admin",
+                            p.success,
+                            p.success_soft,
+                            tile_w,
+                        );
+                        sidebar_badge(
+                            ui,
+                            &p,
+                            Icon::Memory,
+                            "x64",
+                            p.accent_text,
+                            p.accent_soft,
+                            tile_w,
+                        );
+                        sidebar_badge(
+                            ui,
+                            &p,
+                            Icon::Dashboard,
+                            "Win 11",
+                            p.text,
+                            p.surface_alt,
+                            tile_w,
+                        );
+                    });
+                    ui.add_space(12.0);
+                    let (line, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(line, 0.0, p.divider);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        widgets::label(
+                            ui,
+                            "Windows build",
+                            theme::font_regular(12.5),
+                            p.text_muted,
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let build = deryxen_core::system_facts::windows_build()
+                                .unwrap_or_else(|| "Unavailable".to_string());
+                            widgets::label(ui, build, theme::font_semibold(12.5), p.text);
+                        });
+                    });
+                });
+
             // Unobtrusive update hint. A click opens Settings -> About.
             if self.update_available() {
                 if let Some(release) = &self.update_release {
@@ -1403,10 +1549,10 @@ impl DeryxenApp {
         let mem_pct = self.memory.used_percent;
         let mem_tone = if mem_pct >= 90.0 {
             Tone::Danger
-        } else if mem_pct >= 75.0 {
+        } else if mem_pct >= 60.0 {
             Tone::Warning
         } else {
-            Tone::Accent
+            Tone::Info
         };
         let (_, ram_color) = widgets::tone_colors(mem_tone, &p);
         let ram_text = if self.memory.total_bytes > 0 {
@@ -1439,15 +1585,15 @@ impl DeryxenApp {
         };
 
         ui.horizontal(|ui| {
-            widgets::label(
-                ui,
-                format!("Deryxen  /  {}", self.screen.label()),
-                theme::font_medium(12.0),
-                p.text_muted,
-            );
+            ui.spacing_mut().item_spacing.x = 6.0;
+            widgets::label(ui, "Deryxen", theme::font_regular(13.5), p.text_muted);
+            let (chev, _) = ui.allocate_exact_size(egui::Vec2::splat(11.0), egui::Sense::hover());
+            widgets::paint_icon(ui, chev, Icon::ChevronRight, p.text_muted);
+            widgets::label(ui, self.screen.label(), theme::font_medium(13.5), p.text);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                widgets::status_pill(ui, &bat_text, bat_tone, &p);
-                widgets::status_pill(ui, &ram_text, mem_tone, &p);
+                ui.spacing_mut().item_spacing.x = 10.0;
+                widgets::icon_pill(ui, Icon::Battery, &bat_text, bat_tone, &p);
+                widgets::icon_pill(ui, Icon::Memory, &ram_text, mem_tone, &p);
                 if self.cleaning {
                     ui.spinner();
                     widgets::label(ui, "Optimizing", theme::font_medium(12.0), p.accent_text);
@@ -1455,7 +1601,7 @@ impl DeryxenApp {
                 let _ = ram_color;
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
         ui.painter().rect_filled(rect, 0.0, p.divider);

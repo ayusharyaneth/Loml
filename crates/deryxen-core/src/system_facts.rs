@@ -41,6 +41,28 @@ pub fn os_name() -> String {
     }
 }
 
+/// Windows build number and update revision, for example `26100.2605`.
+/// Returns `None` when the value is not readable or the OS is not Windows.
+pub fn windows_build() -> Option<String> {
+    #[cfg(windows)]
+    {
+        const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let build = read_reg_string(KEY, "CurrentBuildNumber")?;
+        let build = build.trim();
+        if build.is_empty() {
+            return None;
+        }
+        return match read_reg_dword(KEY, "UBR") {
+            Some(ubr) => Some(format!("{build}.{ubr}")),
+            None => Some(build.to_string()),
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Read the current CPU speed and logical core count.
 pub fn cpu_facts() -> CpuFacts {
     let cores = std::thread::available_parallelism()
@@ -122,6 +144,14 @@ mod tests {
     #[test]
     fn os_name_is_never_empty() {
         assert!(!os_name().trim().is_empty());
+    }
+
+    #[test]
+    fn windows_build_is_formatted_when_present() {
+        if let Some(build) = windows_build() {
+            assert!(!build.trim().is_empty());
+            assert!(build.chars().all(|c| c.is_ascii_digit() || c == '.'));
+        }
     }
 
     #[test]

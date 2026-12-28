@@ -1,46 +1,91 @@
 //! Overview screen: customizable system dashboard laid out in the design grid.
 
-use super::page_header;
 use crate::app::{DeryxenApp, Screen};
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
+use chrono::{Local, TimeZone};
 use deryxen_core::battery::PowerSource;
 use deryxen_core::disk_lookup::{self, DriveInfo};
 use deryxen_core::format;
 use deryxen_core::settings;
 use deryxen_core::system_facts;
-use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, Sense, Ui, Vec2};
+use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use std::time::{Duration, Instant};
 
-const GRID_GAP: f32 = 12.0;
+/// Space between cards in the Overview grid.
+const GRID_GAP: f32 = 14.0;
+/// Inner padding of every Overview card.
+const CARD_PAD: f32 = 20.0;
+/// Corner radius of every Overview card.
+const CARD_RADIUS: u8 = 10;
 
 impl DeryxenApp {
     pub(crate) fn dashboard_ui(&mut self, ui: &mut Ui) {
         let p = self.palette.clone();
         self.sample_cpu_history();
 
-        page_header(ui, "Overview", Screen::Dashboard.subtitle(), &p, |ui| {
-            if self.dashboard_edit {
-                if widgets::button_ex(
+        // Page header: title, subtitle and action buttons, like the reference.
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                widgets::label(ui, "Overview", font_bold(32.0), p.text);
+                widgets::label(
                     ui,
-                    "Done",
-                    Some(Icon::Check),
-                    BtnKind::Primary,
-                    &p,
-                    true,
-                    0.0,
-                )
-                .clicked()
-                {
-                    self.settings.dashboard.blocks = self.dashboard_draft.clone();
-                    self.dashboard_edit = false;
-                    self.dashboard_add_open = false;
-                    self.save_settings();
-                }
-                if widgets::button_ex(
+                    Screen::Dashboard.subtitle(),
+                    font_regular(14.5),
+                    p.text_muted,
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.dashboard_edit {
+                    if widgets::button_ex(
+                        ui,
+                        "Done",
+                        Some(Icon::Check),
+                        BtnKind::Primary,
+                        &p,
+                        true,
+                        0.0,
+                    )
+                    .clicked()
+                    {
+                        self.settings.dashboard.blocks = self.dashboard_draft.clone();
+                        self.dashboard_edit = false;
+                        self.dashboard_add_open = false;
+                        self.save_settings();
+                    }
+                    if widgets::button_ex(
+                        ui,
+                        "Cancel",
+                        Some(Icon::Close),
+                        BtnKind::Secondary,
+                        &p,
+                        true,
+                        0.0,
+                    )
+                    .clicked()
+                    {
+                        self.dashboard_edit = false;
+                        self.dashboard_draft.clear();
+                        self.dashboard_add_open = false;
+                    }
+                    if widgets::button_ex(
+                        ui,
+                        "Restore default",
+                        Some(Icon::Restart),
+                        BtnKind::Ghost,
+                        &p,
+                        true,
+                        0.0,
+                    )
+                    .clicked()
+                    {
+                        self.dashboard_draft = settings::default_dashboard_blocks();
+                    }
+                } else if widgets::button_ex(
                     ui,
-                    "Cancel",
-                    Some(Icon::Close),
+                    "Edit dashboard",
+                    Some(Icon::Pencil),
                     BtnKind::Secondary,
                     &p,
                     true,
@@ -48,41 +93,14 @@ impl DeryxenApp {
                 )
                 .clicked()
                 {
-                    self.dashboard_edit = false;
-                    self.dashboard_draft.clear();
+                    self.dashboard_edit = true;
+                    self.dashboard_draft = self.settings.dashboard.blocks.clone();
                     self.dashboard_add_open = false;
                 }
-                if widgets::button_ex(
-                    ui,
-                    "Restore default",
-                    Some(Icon::Restart),
-                    BtnKind::Ghost,
-                    &p,
-                    true,
-                    0.0,
-                )
-                .clicked()
-                {
-                    self.dashboard_draft = settings::default_dashboard_blocks();
-                }
-            } else if widgets::button_ex(
-                ui,
-                "Edit dashboard",
-                Some(Icon::Settings),
-                BtnKind::Secondary,
-                &p,
-                true,
-                0.0,
-            )
-            .clicked()
-            {
-                self.dashboard_edit = true;
-                self.dashboard_draft = self.settings.dashboard.blocks.clone();
-                self.dashboard_add_open = false;
-            }
+            });
         });
 
-        ui.add_space(16.0);
+        ui.add_space(18.0);
 
         if !self.elevated {
             if super::admin_banner(ui, &p) {
@@ -196,10 +214,10 @@ impl DeryxenApp {
     }
 
     fn render_grid_block(&mut self, ui: &mut Ui, p: &Palette, id: &str, w: f32, min_h: f32) {
-        widgets::card_frame(p).show(ui, |ui| {
-            ui.set_min_width((w - 32.0).max(0.0));
+        dash_card(p).show(ui, |ui| {
+            ui.set_min_width((w - CARD_PAD * 2.0).max(0.0));
             if min_h > 0.0 {
-                ui.set_min_height((min_h - 32.0).max(0.0));
+                ui.set_min_height((min_h - CARD_PAD * 2.0).max(0.0));
             }
             self.render_dashboard_block(ui, p, id);
         });
@@ -218,7 +236,7 @@ impl DeryxenApp {
             if id == "battery" && !self.battery.present {
                 continue;
             }
-            let frame_resp = widgets::card_frame(p).show(ui, |ui| {
+            let frame_resp = dash_card(p).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     widgets::label(ui, "⋮⋮", font_medium(16.0), p.text_faint);
@@ -244,8 +262,8 @@ impl DeryxenApp {
                     });
                 });
                 ui.add_space(6.0);
-                ui.separator();
-                ui.add_space(6.0);
+                hairline(ui, p);
+                ui.add_space(8.0);
                 self.render_dashboard_block(ui, p, &id);
             });
 
@@ -260,7 +278,7 @@ impl DeryxenApp {
                 if from != i {
                     ui.painter().rect_stroke(
                         rect,
-                        egui::CornerRadius::same(RADIUS_MD),
+                        egui::CornerRadius::same(CARD_RADIUS),
                         egui::Stroke::new(2.0_f32, p.accent),
                         egui::StrokeKind::Inside,
                     );
@@ -276,7 +294,7 @@ impl DeryxenApp {
                 }
             }
 
-            ui.add_space(12.0);
+            ui.add_space(GRID_GAP);
         }
 
         if let Some(i) = remove_idx {
@@ -297,7 +315,7 @@ impl DeryxenApp {
 
         if self.dashboard_add_open {
             ui.add_space(10.0);
-            widgets::card_frame(p).show(ui, |ui| {
+            dash_card(p).show(ui, |ui| {
                 widgets::label(ui, "Available blocks", font_semibold(14.0), p.text);
                 ui.add_space(8.0);
                 let available: Vec<String> = settings::DASHBOARD_BLOCKS
@@ -376,14 +394,7 @@ impl DeryxenApp {
     }
 
     fn block_system_overview(&mut self, ui: &mut Ui, p: &Palette) {
-        card_header(
-            ui,
-            p,
-            Icon::Dashboard,
-            "System overview",
-            "Device and operating system",
-            None,
-        );
+        card_header(ui, p, Icon::Monitor, "System overview", "", None);
         ui.add_space(14.0);
         let device = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
@@ -408,18 +419,25 @@ impl DeryxenApp {
             ("Drives", format!("{} available", drives.len())),
         ];
         let inner = ui.available_width();
-        let col_w = ((inner - GRID_GAP * 4.0) / 5.0).max(80.0);
+        let sep = 33.0_f32;
+        let col_w = ((inner - sep * 4.0) / 5.0).max(60.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GRID_GAP;
-            for (key, value) in items {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (i, (key, value)) in items.into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(16.0);
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 38.0), Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, p.divider);
+                    ui.add_space(16.0);
+                }
                 ui.allocate_ui_with_layout(
                     Vec2::new(col_w, 0.0),
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(col_w);
-                        widgets::label(ui, key, font_regular(11.0), p.text_muted);
-                        ui.add_space(2.0);
-                        widgets::label(ui, value, font_semibold(13.0), p.text);
+                        widgets::label(ui, key, font_regular(12.0), p.text_muted);
+                        ui.add_space(3.0);
+                        widgets::label(ui, value, font_semibold(15.0), p.text);
                     },
                 );
             }
@@ -428,21 +446,12 @@ impl DeryxenApp {
 
     fn block_memory(&mut self, ui: &mut Ui, p: &Palette) {
         let mem = self.memory;
-        let subtitle = if mem.total_bytes > 0 {
-            format!(
-                "{} of {} used",
-                format::bytes(mem.used_bytes),
-                format::bytes(mem.total_bytes)
-            )
-        } else {
-            "Unavailable".to_string()
-        };
         let badge = if self.elevated {
-            Some(("Elevated", Tone::Warning))
+            Some(("Elevated", Tone::Warning, Icon::Pulse))
         } else {
             None
         };
-        card_header(ui, p, Icon::Memory, "Memory usage", &subtitle, badge);
+        card_header(ui, p, Icon::Memory, "Memory usage", "", badge);
         ui.add_space(12.0);
         if mem.total_bytes == 0 {
             widgets::label(ui, "Unavailable", font_semibold(22.0), p.text);
@@ -455,11 +464,18 @@ impl DeryxenApp {
             return;
         }
         let pct = mem.used_percent.clamp(0.0, 100.0);
-        widgets::label(ui, format!("{pct:.0}%"), font_bold(27.0), p.text);
-        ui.add_space(8.0);
+        let detail = format!(
+            "{} of {} used",
+            format::bytes(mem.used_bytes),
+            format::bytes(mem.total_bytes)
+        );
+        big_stat_row(ui, &format!("{pct:.0}%"), &detail, p);
+        ui.add_space(10.0);
         let color = if pct >= 90.0 { p.danger } else { p.warning };
-        widgets::progress_bar(ui, pct / 100.0, color, p, 6.0, 0.0);
+        widgets::progress_bar(ui, pct / 100.0, color, p, 8.0, 0.0);
         ui.add_space(14.0);
+        hairline(ui, p);
+        ui.add_space(12.0);
         let col_w = ((ui.available_width() - GRID_GAP) / 2.0).max(60.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = GRID_GAP;
@@ -493,7 +509,7 @@ impl DeryxenApp {
         if let Some(cores) = facts.cores {
             parts.push(format!("{cores} cores"));
         }
-        let subtitle = if parts.is_empty() {
+        let detail = if parts.is_empty() {
             "Live utilization".to_string()
         } else {
             parts.join(" · ")
@@ -501,36 +517,30 @@ impl DeryxenApp {
         card_header(
             ui,
             p,
-            Icon::Wellbeing,
+            Icon::Memory,
             "CPU usage",
-            &subtitle,
-            Some(("Live", Tone::Accent)),
+            "",
+            Some(("Live", Tone::Accent, Icon::Pulse)),
         );
         ui.add_space(12.0);
         let cpu = crate::watcher::latest_cpu().unwrap_or_default();
         match cpu.cpu_rounded() {
             Some(pct) => {
-                widgets::label(ui, format!("{pct}%"), font_bold(27.0), p.text);
-                ui.add_space(8.0);
-                let color = if pct >= 90 {
-                    p.danger
-                } else if pct >= 75 {
-                    p.warning
-                } else {
-                    p.accent
-                };
-                widgets::progress_bar(ui, pct as f32 / 100.0, color, p, 6.0, 0.0);
+                big_stat_row(ui, &format!("{pct}%"), &detail, p);
                 ui.add_space(10.0);
-                cpu_sparkline(ui, &self.cpu_history, p, 32.0);
-                ui.add_space(4.0);
+                let color = if pct >= 90 { p.danger } else { p.accent };
+                widgets::progress_bar(ui, pct as f32 / 100.0, color, p, 8.0, 0.0);
+                ui.add_space(12.0);
+                cpu_sparkline(ui, &self.cpu_history, p, 36.0);
+                ui.add_space(5.0);
                 ui.horizontal(|ui| {
-                    widgets::label(ui, "Last 60 seconds", font_regular(10.5), p.text_muted);
+                    widgets::label(ui, "Last 60 seconds", font_regular(11.5), p.text_muted);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let peak = self.cpu_history.iter().cloned().fold(0.0_f32, f32::max);
                         widgets::label(
                             ui,
                             format!("Peak {peak:.0}%"),
-                            font_regular(10.5),
+                            font_regular(11.5),
                             p.text_muted,
                         );
                     });
@@ -554,17 +564,19 @@ impl DeryxenApp {
         card_header(
             ui,
             p,
-            Icon::Folder,
+            Icon::Drive,
             "Storage",
             &format!("{} drives detected", drives.len()),
             None,
         );
-        ui.add_space(12.0);
+        ui.add_space(14.0);
         if drives.is_empty() {
             widgets::empty_state(ui, "No drives", "No storage devices were reported.", p);
             return;
         }
-        for drive in drives.iter().take(6) {
+        let shown: Vec<&DriveInfo> = drives.iter().take(6).collect();
+        let count = shown.len();
+        for (idx, drive) in shown.into_iter().enumerate() {
             let pct = if drive.total_bytes > 0 {
                 drive.used_bytes as f32 / drive.total_bytes as f32
             } else {
@@ -575,10 +587,10 @@ impl DeryxenApp {
             } else if pct >= 0.75 {
                 p.warning
             } else {
-                p.info
+                p.accent
             };
             ui.horizontal(|ui| {
-                widgets::label(ui, drive_display_name(drive), font_medium(12.5), p.text);
+                widgets::label(ui, drive_display_name(drive), font_semibold(14.5), p.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     widgets::label(
                         ui,
@@ -587,14 +599,18 @@ impl DeryxenApp {
                             format::bytes(drive.used_bytes),
                             format::bytes(drive.total_bytes)
                         ),
-                        font_regular(11.0),
+                        font_regular(13.0),
                         p.text_muted,
                     );
                 });
             });
-            ui.add_space(5.0);
-            widgets::progress_bar(ui, pct, color, p, 5.0, 0.0);
-            ui.add_space(10.0);
+            ui.add_space(8.0);
+            widgets::progress_bar(ui, pct, color, p, 8.0, 0.0);
+            if idx + 1 < count {
+                ui.add_space(14.0);
+                hairline(ui, p);
+                ui.add_space(14.0);
+            }
         }
     }
 
@@ -613,11 +629,11 @@ impl DeryxenApp {
             return;
         }
         let badge = if bat.charging {
-            Some(("Charging", Tone::Success))
+            Some(("Charging", Tone::Success, Icon::Battery))
         } else if bat.full {
-            Some(("Full", Tone::Success))
+            Some(("Full", Tone::Success, Icon::Battery))
         } else if bat.power_source == PowerSource::Battery {
-            Some(("On battery", Tone::Info))
+            Some(("On battery", Tone::Info, Icon::Battery))
         } else {
             None
         };
@@ -628,13 +644,8 @@ impl DeryxenApp {
             None => "Unavailable".to_string(),
         };
         let eta = battery_eta_label(&bat);
-        ui.horizontal(|ui| {
-            widgets::label(ui, pct_text, font_bold(27.0), p.text);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                widgets::label(ui, eta, font_regular(11.0), p.text_muted);
-            });
-        });
-        ui.add_space(8.0);
+        big_stat_row(ui, &pct_text, &eta, p);
+        ui.add_space(10.0);
         if let Some(v) = bat.percent {
             let color = if bat.charging || bat.full {
                 p.success
@@ -643,17 +654,19 @@ impl DeryxenApp {
             } else {
                 p.info
             };
-            widgets::progress_bar(ui, v as f32 / 100.0, color, p, 6.0, 0.0);
+            widgets::progress_bar(ui, v as f32 / 100.0, color, p, 8.0, 0.0);
         }
         ui.add_space(14.0);
+        hairline(ui, p);
+        ui.add_space(12.0);
         let col_w = ((ui.available_width() - GRID_GAP) / 2.0).max(60.0);
         let health = match bat.health_percent {
             Some(h) => format!("{h:.0}% of design capacity"),
             None => "Unavailable".to_string(),
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GRID_GAP;
-            mini_stat(ui, p, "Power source", bat.power_source.label(), col_w);
+            power_source_stat(ui, p, bat.power_source.label(), col_w);
             mini_stat(ui, p, "Battery health", &health, col_w);
         });
     }
@@ -667,11 +680,11 @@ impl DeryxenApp {
             "Frequently used tools",
             None,
         );
-        ui.add_space(12.0);
-        if widgets::button_wide(
+        ui.add_space(14.0);
+        if widgets::quick_button(
             ui,
             "Optimize memory",
-            Some(Icon::Bolt),
+            Icon::Bolt,
             BtnKind::Primary,
             p,
             !self.cleaning,
@@ -680,11 +693,11 @@ impl DeryxenApp {
         {
             self.request_clean("Overview");
         }
-        ui.add_space(8.0);
-        if widgets::button_wide(
+        ui.add_space(10.0);
+        if widgets::quick_button(
             ui,
             "Memory Cleaner",
-            Some(Icon::Memory),
+            Icon::Memory,
             BtnKind::Secondary,
             p,
             true,
@@ -693,11 +706,11 @@ impl DeryxenApp {
         {
             self.screen = Screen::Memory;
         }
-        ui.add_space(8.0);
-        if widgets::button_wide(
+        ui.add_space(10.0);
+        if widgets::quick_button(
             ui,
             "Drive Cleaner",
-            Some(Icon::Folder),
+            Icon::Drive,
             BtnKind::Secondary,
             p,
             true,
@@ -706,16 +719,9 @@ impl DeryxenApp {
         {
             self.screen = Screen::DriveCleaner;
         }
-        ui.add_space(8.0);
-        if widgets::button_wide(
-            ui,
-            "Settings",
-            Some(Icon::Settings),
-            BtnKind::Secondary,
-            p,
-            true,
-        )
-        .clicked()
+        ui.add_space(10.0);
+        if widgets::quick_button(ui, "Settings", Icon::Settings, BtnKind::Secondary, p, true)
+            .clicked()
         {
             self.screen = Screen::Settings;
         }
@@ -750,18 +756,32 @@ impl DeryxenApp {
             None,
         );
         ui.add_space(12.0);
-        let group_w = ui.available_width();
-        widgets::group_frame(p).show(ui, |ui| {
-            ui.set_min_width((group_w - 24.0).max(0.0));
+        inset_frame(p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    widgets::label(ui, "Auto optimize", font_semibold(12.5), p.text);
-                    widgets::label(ui, detail, font_regular(11.0), p.text_muted);
-                });
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let text_w = (ui.available_width() - 74.0).max(90.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(text_w);
+                        widgets::label(ui, "Auto optimize", font_semibold(14.0), p.text);
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(detail)
+                                    .font(font_regular(12.0))
+                                    .color(p.text_muted),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::status_pill(
+                    widgets::icon_pill(
                         ui,
+                        Icon::Pulse,
                         if auto { "On" } else { "Off" },
                         if auto { Tone::Success } else { Tone::Neutral },
                         p,
@@ -769,7 +789,7 @@ impl DeryxenApp {
                 });
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if widgets::button_wide(
             ui,
             "Open Memory Cleaner",
@@ -786,58 +806,68 @@ impl DeryxenApp {
 
     fn block_drive_cleaner(&mut self, ui: &mut Ui, p: &Palette) {
         let scan = self.drive_scan.clone();
+        let scan_at = self.drive_scan_at;
         card_header(
             ui,
             p,
-            Icon::Folder,
+            Icon::Drive,
             "Drive Cleaner",
             "Temporary files and caches",
             None,
         );
         ui.add_space(12.0);
-        let group_w = ui.available_width();
-        widgets::group_frame(p).show(ui, |ui| {
-            ui.set_min_width((group_w - 24.0).max(0.0));
+        let (title, sub) = if let Some(scan) = &scan {
+            (
+                format!("{} can be cleaned", format::bytes(scan.total_size)),
+                drive_scan_time_label(scan_at),
+            )
+        } else {
+            (
+                "Not scanned yet".to_string(),
+                "Run a scan to see cleanable files".to_string(),
+            )
+        };
+        inset_frame(p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    if let Some(scan) = &scan {
-                        widgets::label(
-                            ui,
-                            format!("{} can be cleaned", format::bytes(scan.total_size)),
-                            font_semibold(12.5),
-                            p.text,
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let text_w = (ui.available_width() - 90.0).max(90.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(text_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title).font(font_semibold(14.0)).color(p.text),
+                            )
+                            .wrap(),
                         );
-                        widgets::label(
-                            ui,
-                            format!("{} items found", scan.total_count),
-                            font_regular(11.0),
-                            p.text_muted,
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(sub)
+                                    .font(font_regular(12.0))
+                                    .color(p.text_muted),
+                            )
+                            .wrap(),
                         );
-                    } else {
-                        widgets::label(ui, "Not scanned yet", font_semibold(12.5), p.text);
-                        widgets::label(
-                            ui,
-                            "Run a scan to see cleanable files",
-                            font_regular(11.0),
-                            p.text_muted,
-                        );
-                    }
-                });
+                    },
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if scan.is_some() {
-                        widgets::status_pill(ui, "Ready", Tone::Success, p);
+                        widgets::icon_pill(ui, Icon::Drive, "Ready", Tone::Neutral, p);
                     } else {
-                        widgets::status_pill(ui, "Not scanned", Tone::Neutral, p);
+                        widgets::icon_pill(ui, Icon::Drive, "Not scanned", Tone::Neutral, p);
                     }
                 });
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if widgets::button_wide(
             ui,
             "Open Drive Cleaner",
-            Some(Icon::Folder),
+            Some(Icon::Drive),
             BtnKind::Secondary,
             p,
             true,
@@ -852,8 +882,8 @@ impl DeryxenApp {
         card_header(
             ui,
             p,
-            Icon::Info,
-            "System Information",
+            Icon::Shield,
+            "System information",
             "Runtime and app details",
             None,
         );
@@ -863,13 +893,14 @@ impl DeryxenApp {
         } else {
             ("Standard user", p.warning)
         };
-        info_row(ui, "Elevation", elevation, elevation_color, p);
+        info_row(ui, "Elevation", elevation, elevation_color, p, false);
         info_row(
             ui,
             "Active processes",
             &self.processes.len().to_string(),
             p.text,
             p,
+            true,
         );
         if self.memory.total_bytes > 0 {
             info_row(
@@ -878,9 +909,10 @@ impl DeryxenApp {
                 &self.memory.process_count.to_string(),
                 p.text,
                 p,
+                true,
             );
         }
-        info_row(ui, "App version", deryxen_core::VERSION, p.text, p);
+        info_row(ui, "App version", deryxen_core::VERSION, p.text, p, true);
     }
 }
 
@@ -888,63 +920,124 @@ impl DeryxenApp {
 // Layout helpers
 // ----------------------------------------------------------------------
 
+/// Overview card surface: flat fill, hairline border, 10 px corners, roomy padding.
+fn dash_card(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(CARD_RADIUS))
+        .inner_margin(egui::Margin::same(CARD_PAD as i8))
+}
+
+/// Darker inset box used inside the Memory Cleaner and Drive Cleaner cards.
+fn inset_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.bg)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(14, 12))
+}
+
+fn hairline(ui: &mut Ui, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, p.divider);
+}
+
 fn block_min_height(id: &str) -> f32 {
     match id {
-        "system_overview" => 0.0,
-        "memory" | "cpu" | "battery" => 184.0,
-        "storage" | "quick_actions" => 224.0,
-        "memory_cleaner" | "drive_cleaner" | "system_info" => 172.0,
+        "system_overview" => 122.0,
+        "memory" | "cpu" | "battery" => 242.0,
+        "storage" | "quick_actions" => 290.0,
+        "memory_cleaner" | "drive_cleaner" | "system_info" => 244.0,
         _ => 0.0,
     }
 }
 
-/// Card header: small icon tile, title and subtitle, optional right-aligned pill.
+/// Card header: line icon, title, optional subtitle and optional right pill.
 fn card_header(
     ui: &mut Ui,
     p: &Palette,
     icon: Icon,
     title: &str,
     subtitle: &str,
-    badge: Option<(&str, Tone)>,
+    badge: Option<(&str, Tone, Icon)>,
 ) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 9.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(RADIUS_SM), p.surface_alt);
-        widgets::paint_icon(ui, rect.shrink(6.5), icon, p.text_muted);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+        widgets::paint_icon(ui, icon_rect, icon, p.text_muted);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            widgets::label(ui, title, font_semibold(13.5), p.text);
+            widgets::label(ui, title, font_semibold(15.0), p.text);
             if !subtitle.is_empty() {
-                widgets::label(ui, subtitle, font_regular(11.5), p.text_muted);
+                widgets::label(ui, subtitle, font_regular(12.5), p.text_muted);
             }
         });
-        if let Some((text, tone)) = badge {
+        if let Some((text, tone, badge_icon)) = badge {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                widgets::status_pill(ui, text, tone, p);
+                widgets::icon_pill(ui, badge_icon, text, tone, p);
             });
         }
+    });
+}
+
+/// Large headline value on the left and a muted detail line on the right.
+fn big_stat_row(ui: &mut Ui, big: &str, right: &str, p: &Palette) {
+    ui.horizontal(|ui| {
+        widgets::label(ui, big, font_bold(38.0), p.text);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !right.is_empty() {
+                widgets::label(ui, right, font_regular(14.0), p.text_muted);
+            }
+        });
     });
 }
 
 fn mini_stat(ui: &mut Ui, p: &Palette, key: &str, value: &str, width: f32) {
     ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(width);
-        widgets::label(ui, key, font_regular(11.0), p.text_muted);
-        ui.add_space(1.0);
-        widgets::label(ui, value, font_semibold(12.5), p.text);
+        widgets::label(ui, key, font_regular(12.0), p.text_muted);
+        ui.add_space(3.0);
+        ui.add(
+            egui::Label::new(RichText::new(value).font(font_semibold(15.0)).color(p.text))
+                .selectable(false)
+                .wrap(),
+        );
     });
 }
 
-fn info_row(ui: &mut Ui, key: &str, value: &str, value_color: egui::Color32, p: &Palette) {
-    ui.horizontal(|ui| {
-        widgets::label(ui, key, font_regular(12.0), p.text_muted);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            widgets::label(ui, value, font_medium(12.5), value_color);
+fn power_source_stat(ui: &mut Ui, p: &Palette, value: &str, width: f32) {
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        widgets::label(ui, "Power source", font_regular(12.0), p.text_muted);
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+            widgets::paint_icon(ui, icon_rect, Icon::Plug, p.text_muted);
+            widgets::label(ui, value, font_semibold(15.0), p.text);
         });
     });
-    ui.add_space(5.0);
+}
+
+fn info_row(
+    ui: &mut Ui,
+    key: &str,
+    value: &str,
+    value_color: egui::Color32,
+    p: &Palette,
+    divider_above: bool,
+) {
+    if divider_above {
+        ui.add_space(9.0);
+        hairline(ui, p);
+        ui.add_space(9.0);
+    }
+    ui.horizontal(|ui| {
+        widgets::label(ui, key, font_regular(13.5), p.text_muted);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            widgets::label(ui, value, font_semibold(14.0), value_color);
+        });
+    });
 }
 
 fn battery_eta_label(bat: &deryxen_core::battery::BatterySnapshot) -> String {
@@ -964,6 +1057,25 @@ fn battery_eta_label(bat: &deryxen_core::battery::BatterySnapshot) -> String {
         };
     }
     bat.status_label().to_string()
+}
+
+/// Last Drive Cleaner scan time, for example `Last scan today at 09:14`.
+fn drive_scan_time_label(at: Option<i64>) -> String {
+    let Some(ts) = at else {
+        return "No scan yet".to_string();
+    };
+    let Some(when) = Local.timestamp_opt(ts, 0).single() else {
+        return "Last scan time unavailable".to_string();
+    };
+    let now = Local::now();
+    let time = when.format("%H:%M");
+    if when.date_naive() == now.date_naive() {
+        format!("Last scan today at {time}")
+    } else if when.date_naive() + chrono::Duration::days(1) == now.date_naive() {
+        format!("Last scan yesterday at {time}")
+    } else {
+        format!("Last scan {} at {time}", when.format("%d %b"))
+    }
 }
 
 fn drive_display_name(drive: &DriveInfo) -> String {

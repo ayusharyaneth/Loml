@@ -88,7 +88,7 @@ fn main() -> eframe::Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title("Deryxen")
         .with_app_id("Deryxen")
-        .with_inner_size([1220.0, 800.0])
+        .with_inner_size([1240.0, 1040.0])
         .with_min_inner_size([1080.0, 680.0])
         .with_icon(Arc::new(platform::window_icon()));
 

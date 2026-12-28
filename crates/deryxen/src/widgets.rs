@@ -26,6 +26,13 @@ pub enum Icon {
     Info,
     Wellbeing,
     ChevronLeft,
+    Monitor,
+    Drive,
+    Shield,
+    Pulse,
+    Power,
+    Pencil,
+    Plug,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +154,33 @@ pub fn status_pill(ui: &mut Ui, text: &str, tone: Tone, p: &Palette) -> Response
         Tone::Neutral => (p.surface_alt, p.text_muted),
     };
     pill(ui, text, fill, color)
+}
+
+/// Rounded status pill with a leading icon, as used in the top bar and cards.
+pub fn icon_pill(ui: &mut Ui, icon: Icon, text: &str, tone: Tone, p: &Palette) -> Response {
+    let (fill, color) = tone_colors(tone, p);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font_medium(12.0), color);
+    let height = 27.0_f32;
+    let icon_w = 14.0_f32;
+    let gap = 6.0_f32;
+    let pad = 11.0_f32;
+    let size = Vec2::new(galley.size().x + icon_w + gap + pad * 2.0, height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(14), fill);
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + pad + icon_w / 2.0, rect.center().y),
+        Vec2::splat(icon_w),
+    );
+    paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, color);
+    let pos = Pos2::new(
+        rect.left() + pad + icon_w + gap,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    painter.galley(pos, galley, color);
+    response
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,7 +348,8 @@ fn button_impl(
             .max(min_width)
             .max(40.0)
     };
-    let height = 32.0;
+    let height = if fill_width { 38.0 } else { 32.0 };
+    let radius = if fill_width { RADIUS_MD } else { RADIUS_SM };
     let sense = if enabled {
         Sense::click()
     } else {
@@ -328,15 +363,10 @@ fn button_impl(
     let press_nudge = if pressed { 0.5 } else { 0.0 };
     let body = rect.translate(Vec2::new(0.0, press_nudge));
     if fill != Color32::TRANSPARENT {
-        painter.rect_filled(body, CornerRadius::same(RADIUS_SM), fill);
+        painter.rect_filled(body, CornerRadius::same(radius), fill);
     }
     if let Some(stroke) = border {
-        painter.rect_stroke(
-            body,
-            CornerRadius::same(RADIUS_SM),
-            stroke,
-            StrokeKind::Inside,
-        );
+        painter.rect_stroke(body, CornerRadius::same(radius), stroke, StrokeKind::Inside);
     }
     let content_w = galley.size().x + icon_w + gap;
     let start_x = rect.center().x - content_w / 2.0;
@@ -358,6 +388,74 @@ fn button_impl(
             CornerRadius::same(RADIUS_MD),
             Stroke::new(1.5_f32, p.accent),
             StrokeKind::Outside,
+        );
+    }
+    if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+/// Tall full-width action button for the Overview Quick actions card.
+/// The primary style centres icon and label; lighter styles keep the icon at
+/// the left edge and centre the label, like the design reference.
+pub fn quick_button(
+    ui: &mut Ui,
+    text: &str,
+    icon: Icon,
+    kind: BtnKind,
+    p: &Palette,
+    enabled: bool,
+) -> Response {
+    let font = font_medium(14.0);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
+    let width = ui.available_width().max(40.0);
+    let height = 40.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (fill, text_color, border) = button_colors(kind, p, hovered, pressed, enabled);
+    let painter = ui.painter();
+    let radius = CornerRadius::same(RADIUS_MD);
+    if fill != Color32::TRANSPARENT {
+        painter.rect_filled(rect, radius, fill);
+    }
+    if let Some(stroke) = border {
+        painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+    }
+    if kind == BtnKind::Primary {
+        let content_w = galley.size().x + 16.0 + 8.0;
+        let start_x = rect.center().x - content_w / 2.0;
+        let icon_rect =
+            Rect::from_center_size(Pos2::new(start_x + 8.0, rect.center().y), Vec2::splat(16.0));
+        paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, text_color);
+        painter.galley(
+            Pos2::new(
+                start_x + 16.0 + 8.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            text_color,
+        );
+    } else {
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 25.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, text_color);
+        painter.galley(
+            Pos2::new(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            text_color,
         );
     }
     if enabled {
@@ -1290,9 +1388,17 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             boxed(0.16, 0.39, 0.52, 0.63, 0.14, true);
         }
         Icon::Settings => {
-            for (y, x) in [(0.26f32, 0.36f32), (0.50, 0.66), (0.74, 0.44)] {
-                line((0.10, y), (0.90, y));
-                painter.circle_filled(pt(x, y), w * 0.095, color);
+            let center = pt(0.5, 0.5);
+            painter.circle_stroke(center, w * 0.21, stroke);
+            painter.circle_filled(center, w * 0.07, color);
+            for i in 0..8 {
+                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                let inner = 0.31 * w;
+                let outer = 0.43 * w;
+                line(
+                    (0.5 + inner / w * angle.cos(), 0.5 + inner / w * angle.sin()),
+                    (0.5 + outer / w * angle.cos(), 0.5 + outer / w * angle.sin()),
+                );
             }
         }
         Icon::Close => {
@@ -1359,18 +1465,93 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             line((0.5, 0.45), (0.5, 0.72));
         }
         Icon::Wellbeing => {
-            boxed(0.07, 0.07, 0.93, 0.93, 0.22, false);
+            line((0.24, 0.10), (0.76, 0.10));
+            line((0.24, 0.90), (0.76, 0.90));
             polyline(&[
-                (0.20, 0.52),
-                (0.36, 0.52),
-                (0.44, 0.34),
-                (0.56, 0.68),
-                (0.64, 0.52),
-                (0.80, 0.52),
+                (0.30, 0.10),
+                (0.30, 0.30),
+                (0.50, 0.50),
+                (0.70, 0.30),
+                (0.70, 0.10),
+            ]);
+            polyline(&[
+                (0.30, 0.90),
+                (0.30, 0.70),
+                (0.50, 0.50),
+                (0.70, 0.70),
+                (0.70, 0.90),
             ]);
         }
         Icon::ChevronLeft => {
             polyline(&[(0.64, 0.18), (0.34, 0.5), (0.64, 0.82)]);
+        }
+        Icon::Monitor => {
+            boxed(0.08, 0.14, 0.92, 0.72, 0.12, false);
+            line((0.50, 0.72), (0.50, 0.88));
+            line((0.30, 0.90), (0.70, 0.90));
+        }
+        Icon::Drive => {
+            boxed(0.08, 0.18, 0.92, 0.82, 0.18, false);
+            line((0.20, 0.36), (0.80, 0.36));
+            painter.circle_filled(pt(0.74, 0.60), w * 0.05, color);
+            line((0.22, 0.60), (0.50, 0.60));
+        }
+        Icon::Shield => {
+            polyline(&[
+                (0.50, 0.09),
+                (0.85, 0.22),
+                (0.85, 0.52),
+                (0.50, 0.91),
+                (0.15, 0.52),
+                (0.15, 0.22),
+                (0.50, 0.09),
+            ]);
+            polyline(&[(0.34, 0.50), (0.46, 0.62), (0.68, 0.37)]);
+        }
+        Icon::Pulse => {
+            polyline(&[
+                (0.08, 0.55),
+                (0.30, 0.55),
+                (0.42, 0.22),
+                (0.58, 0.80),
+                (0.70, 0.55),
+                (0.92, 0.55),
+            ]);
+        }
+        Icon::Power => {
+            let center = pt(0.5, 0.54);
+            let r = w * 0.34;
+            let pts: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let deg = -60.0 + 300.0 * i as f32 / 24.0;
+                    let rad = deg.to_radians();
+                    Pos2::new(center.x + r * rad.cos(), center.y + r * rad.sin())
+                })
+                .collect();
+            painter.add(Shape::line(pts, stroke));
+            line((0.50, 0.10), (0.50, 0.52));
+        }
+        Icon::Pencil => {
+            polyline(&[
+                (0.16, 0.84),
+                (0.21, 0.64),
+                (0.66, 0.19),
+                (0.81, 0.34),
+                (0.36, 0.79),
+                (0.16, 0.84),
+            ]);
+            line((0.58, 0.27), (0.73, 0.42));
+        }
+        Icon::Plug => {
+            polyline(&[
+                (0.32, 0.16),
+                (0.32, 0.44),
+                (0.40, 0.58),
+                (0.60, 0.58),
+                (0.68, 0.44),
+                (0.68, 0.16),
+            ]);
+            line((0.50, 0.58), (0.50, 0.90));
         }
     }
 }

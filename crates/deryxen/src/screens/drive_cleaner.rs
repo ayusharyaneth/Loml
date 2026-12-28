@@ -35,6 +35,7 @@ impl DeryxenApp {
                 match rx.try_recv() {
                     Ok(res) => {
                         self.drive_scan = Some(res);
+                        self.drive_scan_at = Some(crate::app::now_ts());
                         self.drive_scanning = false;
                         self.drive_scan_rx = None;
                         self.drive_scan_progress_rx = None;
@@ -127,6 +128,7 @@ impl DeryxenApp {
                     self.drive_scan_progress.clear();
                     self.drive_scanning = true;
                     self.drive_scan = None;
+                    self.drive_scan_at = None;
                     std::thread::spawn(move || {
                         let res = deryxen_core::drive_cleaner::scan_categories_with_progress(
                             Some(cancel),
