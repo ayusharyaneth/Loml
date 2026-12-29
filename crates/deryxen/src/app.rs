@@ -44,16 +44,16 @@ fn sidebar_badge(
     fill: egui::Color32,
     width: f32,
 ) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 48.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 50.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
     let icon_rect = egui::Rect::from_center_size(
-        egui::Pos2::new(rect.center().x, rect.top() + 16.0),
+        egui::Pos2::new(rect.center().x, rect.top() + 17.0),
         egui::Vec2::splat(15.0),
     );
     widgets::paint_icon(ui, icon_rect, icon, color);
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), theme::font_medium(12.0), color);
+        .layout_no_wrap(text.to_string(), theme::font_semibold(12.5), color);
     ui.painter().galley(
         egui::Pos2::new(
             rect.center().x - galley.size().x / 2.0,
@@ -1239,7 +1239,7 @@ impl DeryxenApp {
             .frame(
                 Frame::new()
                     .fill(p.sidebar)
-                    .inner_margin(Margin::symmetric(16, 16)),
+                    .inner_margin(Margin::symmetric(14, 16)),
             )
             .show(ctx, |ui| self.sidebar_ui(ui));
 
@@ -1247,11 +1247,11 @@ impl DeryxenApp {
             .frame(
                 Frame::new()
                     .fill(p.bg)
-                    .inner_margin(Margin::symmetric(26, 14)),
+                    .inner_margin(Margin::symmetric(32, 14)),
             )
             .show(ctx, |ui| {
                 self.topbar_ui(ui);
-                ui.add_space(8.0);
+                ui.add_space(20.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .id_salt("deryxen_page_scroll")
@@ -1288,19 +1288,19 @@ impl DeryxenApp {
         // Brand mark.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(36.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(10), p.accent);
+                .rect_filled(rect, CornerRadius::same(9), p.accent);
             ui.painter().text(
                 rect.center() + egui::vec2(0.0, -1.0),
                 Align2::CENTER_CENTER,
                 "D",
-                theme::font_bold(22.0),
+                theme::font_bold(21.0),
                 p.on_accent,
             );
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                widgets::label(ui, "Deryxen", theme::font_semibold(19.0), p.text);
+                widgets::label(ui, "Deryxen", theme::font_semibold(17.0), p.text);
                 let sub_w = ui.available_width().min(152.0);
                 ui.allocate_ui_with_layout(
                     egui::vec2(sub_w, 0.0),
@@ -1380,11 +1380,7 @@ impl DeryxenApp {
                     p.surface_alt,
                 );
             }
-            let power_color = if exit_resp.hovered() {
-                p.text
-            } else {
-                p.text_muted
-            };
+            let power_color = p.text;
             let power_rect = egui::Rect::from_center_size(
                 egui::Pos2::new(exit_rect.left() + 14.0, exit_rect.center().y),
                 egui::Vec2::splat(16.0),
@@ -1392,7 +1388,7 @@ impl DeryxenApp {
             widgets::paint_icon(ui, power_rect, Icon::Power, power_color);
             let exit_galley = ui.painter().layout_no_wrap(
                 "Exit Deryxen".to_string(),
-                theme::font_medium(14.0),
+                theme::font_semibold(14.0),
                 p.text,
             );
             ui.painter().galley(
@@ -1549,10 +1545,8 @@ impl DeryxenApp {
         let mem_pct = self.memory.used_percent;
         let mem_tone = if mem_pct >= 90.0 {
             Tone::Danger
-        } else if mem_pct >= 60.0 {
-            Tone::Warning
         } else {
-            Tone::Info
+            Tone::Warning
         };
         let (_, ram_color) = widgets::tone_colors(mem_tone, &p);
         let ram_text = if self.memory.total_bytes > 0 {

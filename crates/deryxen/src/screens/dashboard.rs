@@ -517,7 +517,7 @@ impl DeryxenApp {
         card_header(
             ui,
             p,
-            Icon::Memory,
+            Icon::Cpu,
             "CPU usage",
             "",
             Some(("Live", Tone::Accent, Icon::Pulse)),
@@ -590,7 +590,7 @@ impl DeryxenApp {
                 p.accent
             };
             ui.horizontal(|ui| {
-                widgets::label(ui, drive_display_name(drive), font_semibold(14.5), p.text);
+                widgets::label(ui, drive_display_name(drive), font_semibold(15.0), p.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     widgets::label(
                         ui,
@@ -599,7 +599,7 @@ impl DeryxenApp {
                             format::bytes(drive.used_bytes),
                             format::bytes(drive.total_bytes)
                         ),
-                        font_regular(13.0),
+                        font_regular(13.5),
                         p.text_muted,
                     );
                 });
@@ -756,39 +756,15 @@ impl DeryxenApp {
             None,
         );
         ui.add_space(12.0);
-        inset_frame(p).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let text_w = (ui.available_width() - 74.0).max(90.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(text_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(text_w);
-                        widgets::label(ui, "Auto optimize", font_semibold(14.0), p.text);
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(detail)
-                                    .font(font_regular(12.0))
-                                    .color(p.text_muted),
-                            )
-                            .wrap(),
-                        );
-                    },
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::icon_pill(
-                        ui,
-                        Icon::Pulse,
-                        if auto { "On" } else { "Off" },
-                        if auto { Tone::Success } else { Tone::Neutral },
-                        p,
-                    );
-                });
-            });
-        });
+        cleaner_inset(
+            ui,
+            p,
+            "Auto optimize",
+            &detail,
+            Icon::Pulse,
+            if auto { "On" } else { "Off" },
+            if auto { Tone::Success } else { Tone::Neutral },
+        );
         ui.add_space(12.0);
         if widgets::button_wide(
             ui,
@@ -827,42 +803,12 @@ impl DeryxenApp {
                 "Run a scan to see cleanable files".to_string(),
             )
         };
-        inset_frame(p).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let text_w = (ui.available_width() - 90.0).max(90.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(text_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(text_w);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(title).font(font_semibold(14.0)).color(p.text),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(sub)
-                                    .font(font_regular(12.0))
-                                    .color(p.text_muted),
-                            )
-                            .wrap(),
-                        );
-                    },
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if scan.is_some() {
-                        widgets::icon_pill(ui, Icon::Drive, "Ready", Tone::Neutral, p);
-                    } else {
-                        widgets::icon_pill(ui, Icon::Drive, "Not scanned", Tone::Neutral, p);
-                    }
-                });
-            });
-        });
+        let (pill_text, pill_tone) = if scan.is_some() {
+            ("Ready", Tone::Neutral)
+        } else {
+            ("Not scanned", Tone::Neutral)
+        };
+        cleaner_inset(ui, p, &title, &sub, Icon::Drive, pill_text, pill_tone);
         ui.add_space(12.0);
         if widgets::button_wide(
             ui,
@@ -932,9 +878,59 @@ fn dash_card(p: &Palette) -> egui::Frame {
 /// Darker inset box used inside the Memory Cleaner and Drive Cleaner cards.
 fn inset_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
-        .fill(p.bg)
-        .corner_radius(CornerRadius::same(8))
+        .fill(if p.is_dark { p.sidebar } else { p.surface_alt })
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(14, 12))
+}
+
+/// Status inset box shared by Memory Cleaner and Drive Cleaner. A fixed inner
+/// height keeps both cards and their Open buttons aligned, like the reference.
+#[allow(clippy::too_many_arguments)]
+fn cleaner_inset(
+    ui: &mut Ui,
+    p: &Palette,
+    title: &str,
+    detail: &str,
+    pill_icon: Icon,
+    pill_text: &str,
+    pill_tone: Tone,
+) {
+    inset_frame(p).show(ui, |ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 76.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let pill_w = pill_text.chars().count() as f32 * 7.2 + 44.0;
+                let text_w = (ui.available_width() - pill_w - 12.0).max(90.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(text_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title).font(font_semibold(15.0)).color(p.text),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(detail)
+                                    .font(font_regular(12.5))
+                                    .color(p.text_muted),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::icon_pill(ui, pill_icon, pill_text, pill_tone, p);
+                });
+            },
+        );
+    });
 }
 
 fn hairline(ui: &mut Ui, p: &Palette) {
@@ -967,7 +963,7 @@ fn card_header(
         widgets::paint_icon(ui, icon_rect, icon, p.text_muted);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            widgets::label(ui, title, font_semibold(15.0), p.text);
+            widgets::label(ui, title, font_semibold(15.5), p.text);
             if !subtitle.is_empty() {
                 widgets::label(ui, subtitle, font_regular(12.5), p.text_muted);
             }
@@ -983,10 +979,10 @@ fn card_header(
 /// Large headline value on the left and a muted detail line on the right.
 fn big_stat_row(ui: &mut Ui, big: &str, right: &str, p: &Palette) {
     ui.horizontal(|ui| {
-        widgets::label(ui, big, font_bold(38.0), p.text);
+        widgets::label(ui, big, font_bold(44.0), p.text);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if !right.is_empty() {
-                widgets::label(ui, right, font_regular(14.0), p.text_muted);
+                widgets::label(ui, right, font_regular(15.5), p.text_muted);
             }
         });
     });
@@ -1028,14 +1024,14 @@ fn info_row(
     divider_above: bool,
 ) {
     if divider_above {
-        ui.add_space(9.0);
+        ui.add_space(10.0);
         hairline(ui, p);
-        ui.add_space(9.0);
+        ui.add_space(10.0);
     }
     ui.horizontal(|ui| {
-        widgets::label(ui, key, font_regular(13.5), p.text_muted);
+        widgets::label(ui, key, font_regular(14.0), p.text_muted);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            widgets::label(ui, value, font_semibold(14.0), value_color);
+            widgets::label(ui, value, font_semibold(14.5), value_color);
         });
     });
 }

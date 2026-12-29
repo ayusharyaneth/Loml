@@ -33,6 +33,7 @@ pub enum Icon {
     Power,
     Pencil,
     Plug,
+    Cpu,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,8 +162,8 @@ pub fn icon_pill(ui: &mut Ui, icon: Icon, text: &str, tone: Tone, p: &Palette) -
     let (fill, color) = tone_colors(tone, p);
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font_medium(12.0), color);
-    let height = 27.0_f32;
+        .layout_no_wrap(text.to_string(), font_semibold(12.0), color);
+    let height = 28.0_f32;
     let icon_w = 14.0_f32;
     let gap = 6.0_f32;
     let pad = 11.0_f32;
@@ -336,7 +337,7 @@ fn button_impl(
     min_width: f32,
     fill_width: bool,
 ) -> Response {
-    let font = font_medium(13.5);
+    let font = font_semibold(13.5);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
     let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
     let gap = if icon.is_some() { 7.0 } else { 0.0 };
@@ -348,7 +349,7 @@ fn button_impl(
             .max(min_width)
             .max(40.0)
     };
-    let height = if fill_width { 38.0 } else { 32.0 };
+    let height = if fill_width { 38.0 } else { 34.0 };
     let radius = if fill_width { RADIUS_MD } else { RADIUS_SM };
     let sense = if enabled {
         Sense::click()
@@ -408,7 +409,7 @@ pub fn quick_button(
     p: &Palette,
     enabled: bool,
 ) -> Response {
-    let font = font_medium(14.0);
+    let font = font_semibold(14.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
     let width = ui.available_width().max(40.0);
     let height = 40.0;
@@ -1422,18 +1423,25 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             polyline(&[(0.36, 0.18), (0.66, 0.5), (0.36, 0.82)]);
         }
         Icon::Bolt => {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    pt(0.58, 0.06),
-                    pt(0.20, 0.56),
-                    pt(0.46, 0.56),
-                    pt(0.38, 0.94),
-                    pt(0.80, 0.42),
-                    pt(0.53, 0.42),
-                ],
-                color,
-                Stroke::NONE,
-            ));
+            polyline(&[
+                (0.58, 0.08),
+                (0.22, 0.55),
+                (0.47, 0.55),
+                (0.40, 0.92),
+                (0.79, 0.43),
+                (0.53, 0.43),
+                (0.58, 0.08),
+            ]);
+        }
+        Icon::Cpu => {
+            boxed(0.26, 0.26, 0.74, 0.74, 0.16, false);
+            boxed(0.41, 0.41, 0.59, 0.59, 0.14, true);
+            for t in [0.37f32, 0.50, 0.63] {
+                line((t, 0.08), (t, 0.26));
+                line((t, 0.74), (t, 0.92));
+                line((0.08, t), (0.26, t));
+                line((0.74, t), (0.92, t));
+            }
         }
         Icon::Folder => {
             polyline(&[

@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.24.1"
+  APP_VERSION: "2.25.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.24.1-x64.exe
+            installer: Deryxen-v2.25.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.24.1-arm64.exe
+            installer: Deryxen-v2.25.0-arm64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,15 +170,23 @@ jobs:
 
             ### Highlights
 
-            - **Reference-matched Overview:** every Overview card now follows the design reference. The sidebar has the brand subtitle, the version card with Admin, x64 and Win 11 badges, the live Windows build and Exit Deryxen. The top bar uses icon pills for RAM and battery. System overview shows separated columns; Memory usage, CPU usage and Battery use large values, detail text, 8 px bars and icon pills; Storage, Quick actions, Memory Cleaner, Drive Cleaner and System information use the same spacing, inset boxes, dividers and button styles as the reference.
-            - **Separate click actions for each watcher:** left-click the Live Memory Watcher to open the compact Memory Cleaner (Deryxen Optimizer) only, without opening the main window. Left-click the Live CPU Usage Watcher to bring the main Deryxen window to the front. Existing windows are reused, never duplicated.
-            - **Compact live-value tooltips:** the Memory Watcher tooltip shows `Physical Memory : X%` and the CPU Watcher tooltip shows `CPU : X%`. Each tooltip uses the same value as its icon digits and updates whenever that value changes.
-            - **Automatic Memory Optimization:** new Settings section with an enable toggle, preset intervals (5 minutes, 30 minutes, 1 hour, 2 hours) and a custom interval with a numeric field and a Minutes or Hours dropdown. Invalid, empty, negative and out-of-range values are rejected with a clear message; allowed intervals run from 5 minutes to 24 hours.
-            - **Scheduling that follows the app:** changes apply immediately, save automatically, survive restarts and reschedule the next run without a restart. The scheduler runs inside the existing background worker, keeps working while the main window is minimized or closed, stops when Deryxen exits and skips overlapping runs.
-            - **Grey refreshing indicator:** the Live Memory Watcher digits turn grey whenever memory optimization is running, whether started manually, from the global hotkey or by the scheduler. The icon returns to bright green only after the operation completes and the memory reading is refreshed, including after errors.
-            - **Expanded Drive Cleaner:** the Drive Cleaner now discovers Recycle Bin contents, browser and application caches, shader caches, crash reports, Windows Update leftovers, old installers, large downloads, Windows.old, uninstalled application leftovers, hibernation file and unused Steam games. Results use Safe, Review and Needs Admin classifications, with a redesigned Scan Now screen and category-based cleanup.
-            - **Customizable Overview dashboard:** the Overview tab is now a block-based dashboard (System Overview, Memory Usage, CPU Usage, Storage Overview, Battery Status, Quick Actions and more). Users can enter Edit Dashboard mode to reorder blocks by drag and drop, remove blocks, add available blocks, restore the default layout, and keep their choices across restarts. Layout changes apply immediately without restarting Deryxen.
-            - **Efficient updates:** each watcher still owns one persistent tray icon, icons and tooltips update only when their displayed value or state changes, CPU and memory monitoring continue during optimization, and close-to-hide and Exit Deryxen behavior stay the same.
+            - **Overview redesign matched to the reference:** the Overview page now follows the reference image in type, spacing and color. Headline values use the large display size, card titles and buttons use the reference weights, main content margins and header spacing match the reference, and the sidebar brand block, version card badges and Exit Deryxen match its proportions.
+            - **Memory Cleaner and Drive Cleaner cards:** both cards use a darker inset status box with a fixed height, so the Open buttons align across the row. Pills, hairlines and info rows follow the reference.
+            - **CPU and Quick actions icons:** the CPU card uses a chip icon and Quick actions uses an outline lightning icon, as in the reference. The top bar RAM pill is amber and the battery pill is green when charging.
+            - **Live data and actions preserved:** memory, CPU, battery, storage, drives, Windows build, cleaner status, Quick actions, Edit dashboard, loading, empty and error states all use the existing real data sources.
+
+            | Asset | Architecture | Notes |
+            | --- | --- | --- |
+            | `Deryxen-v${{ env.APP_VERSION }}-x64.exe` | x64 | Installer with wizard, shortcuts and uninstaller |
+            | `Deryxen-v${{ env.APP_VERSION }}-arm64.exe` | ARM64 | Native ARM64 installer with the same wizard, shortcuts and uninstaller |
+            | `SHA256SUMS-x64.txt` | x64 | SHA-256 checksum of the x64 installer |
+            | `SHA256SUMS-arm64.txt` | ARM64 | SHA-256 checksum of the ARM64 installer |
+
+            Both installers use the same Inno Setup script and offer the same features,
+            including Start Menu and desktop shortcuts and a full uninstaller.
+            The uninstaller keeps user data in `%APPDATA%\Deryxen` and `%LOCALAPPDATA%\Deryxen` by default.
+
+            The installers are not code-signed, so Windows SmartScreen may show a warning on first run.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |
