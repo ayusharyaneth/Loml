@@ -12,8 +12,10 @@ use deryxen_core::system_facts;
 use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
 use std::time::{Duration, Instant};
 
-/// Space between cards in the Overview grid.
-const GRID_GAP: f32 = 14.0;
+/// Horizontal space between cards in the Overview grid.
+const GRID_GAP: f32 = 16.0;
+/// Vertical space between card rows in the Overview grid.
+const GRID_GAP_Y: f32 = 18.0;
 /// Inner padding of every Overview card.
 const CARD_PAD: f32 = 20.0;
 /// Corner radius of every Overview card.
@@ -36,71 +38,80 @@ impl DeryxenApp {
                     p.text_muted,
                 );
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.dashboard_edit {
-                    if widgets::button_ex(
-                        ui,
-                        "Done",
-                        Some(Icon::Check),
-                        BtnKind::Primary,
-                        &p,
-                        true,
-                        0.0,
-                    )
-                    .clicked()
-                    {
-                        self.settings.dashboard.blocks = self.dashboard_draft.clone();
-                        self.dashboard_edit = false;
-                        self.dashboard_add_open = false;
-                        self.save_settings();
-                    }
-                    if widgets::button_ex(
-                        ui,
-                        "Cancel",
-                        Some(Icon::Close),
-                        BtnKind::Secondary,
-                        &p,
-                        true,
-                        0.0,
-                    )
-                    .clicked()
-                    {
-                        self.dashboard_edit = false;
-                        self.dashboard_draft.clear();
-                        self.dashboard_add_open = false;
-                    }
-                    if widgets::button_ex(
-                        ui,
-                        "Restore default",
-                        Some(Icon::Restart),
-                        BtnKind::Ghost,
-                        &p,
-                        true,
-                        0.0,
-                    )
-                    .clicked()
-                    {
-                        self.dashboard_draft = settings::default_dashboard_blocks();
-                    }
-                } else if widgets::button_ex(
-                    ui,
-                    "Edit dashboard",
-                    Some(Icon::Pencil),
-                    BtnKind::Secondary,
-                    &p,
-                    true,
-                    0.0,
-                )
-                .clicked()
-                {
-                    self.dashboard_edit = true;
-                    self.dashboard_draft = self.settings.dashboard.blocks.clone();
-                    self.dashboard_add_open = false;
-                }
+            // The action buttons sit lower than the title, level with the
+            // subtitle, like the design reference.
+            ui.vertical(|ui| {
+                ui.add_space(27.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 36.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if self.dashboard_edit {
+                            if widgets::button_ex(
+                                ui,
+                                "Done",
+                                Some(Icon::Check),
+                                BtnKind::Primary,
+                                &p,
+                                true,
+                                0.0,
+                            )
+                            .clicked()
+                            {
+                                self.settings.dashboard.blocks = self.dashboard_draft.clone();
+                                self.dashboard_edit = false;
+                                self.dashboard_add_open = false;
+                                self.save_settings();
+                            }
+                            if widgets::button_ex(
+                                ui,
+                                "Cancel",
+                                Some(Icon::Close),
+                                BtnKind::Secondary,
+                                &p,
+                                true,
+                                0.0,
+                            )
+                            .clicked()
+                            {
+                                self.dashboard_edit = false;
+                                self.dashboard_draft.clear();
+                                self.dashboard_add_open = false;
+                            }
+                            if widgets::button_ex(
+                                ui,
+                                "Restore default",
+                                Some(Icon::Restart),
+                                BtnKind::Ghost,
+                                &p,
+                                true,
+                                0.0,
+                            )
+                            .clicked()
+                            {
+                                self.dashboard_draft = settings::default_dashboard_blocks();
+                            }
+                        } else if widgets::button_ex(
+                            ui,
+                            "Edit dashboard",
+                            Some(Icon::Pencil),
+                            BtnKind::Secondary,
+                            &p,
+                            true,
+                            0.0,
+                        )
+                        .clicked()
+                        {
+                            self.dashboard_edit = true;
+                            self.dashboard_draft = self.settings.dashboard.blocks.clone();
+                            self.dashboard_add_open = false;
+                        }
+                    },
+                );
             });
         });
 
-        ui.add_space(18.0);
+        ui.add_space(26.0);
 
         if !self.elevated {
             if super::admin_banner(ui, &p) {
@@ -208,7 +219,7 @@ impl DeryxenApp {
                     );
                 }
             });
-            ui.add_space(GRID_GAP);
+            ui.add_space(GRID_GAP_Y);
             i = next;
         }
     }
@@ -569,7 +580,7 @@ impl DeryxenApp {
             &format!("{} drives detected", drives.len()),
             None,
         );
-        ui.add_space(14.0);
+        ui.add_space(20.0);
         if drives.is_empty() {
             widgets::empty_state(ui, "No drives", "No storage devices were reported.", p);
             return;
@@ -693,7 +704,7 @@ impl DeryxenApp {
         {
             self.request_clean("Overview");
         }
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if widgets::quick_button(
             ui,
             "Memory Cleaner",
@@ -706,7 +717,7 @@ impl DeryxenApp {
         {
             self.screen = Screen::Memory;
         }
-        ui.add_space(10.0);
+        ui.add_space(9.0);
         if widgets::quick_button(
             ui,
             "Drive Cleaner",
@@ -719,7 +730,7 @@ impl DeryxenApp {
         {
             self.screen = Screen::DriveCleaner;
         }
-        ui.add_space(10.0);
+        ui.add_space(9.0);
         if widgets::quick_button(ui, "Settings", Icon::Settings, BtnKind::Secondary, p, true)
             .clicked()
         {
@@ -755,7 +766,7 @@ impl DeryxenApp {
             "Shortcut and status",
             None,
         );
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         cleaner_inset(
             ui,
             p,
@@ -765,7 +776,7 @@ impl DeryxenApp {
             if auto { "On" } else { "Off" },
             if auto { Tone::Success } else { Tone::Neutral },
         );
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         if widgets::button_wide(
             ui,
             "Open Memory Cleaner",
@@ -791,7 +802,7 @@ impl DeryxenApp {
             "Temporary files and caches",
             None,
         );
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         let (title, sub) = if let Some(scan) = &scan {
             (
                 format!("{} can be cleaned", format::bytes(scan.total_size)),
@@ -809,7 +820,7 @@ impl DeryxenApp {
             ("Not scanned", Tone::Neutral)
         };
         cleaner_inset(ui, p, &title, &sub, Icon::Drive, pill_text, pill_tone);
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         if widgets::button_wide(
             ui,
             "Open Drive Cleaner",
@@ -833,7 +844,7 @@ impl DeryxenApp {
             "Runtime and app details",
             None,
         );
-        ui.add_space(12.0);
+        ui.add_space(30.0);
         let (elevation, elevation_color) = if self.elevated {
             ("Administrator", p.success)
         } else {
@@ -878,7 +889,7 @@ fn dash_card(p: &Palette) -> egui::Frame {
 /// Darker inset box used inside the Memory Cleaner and Drive Cleaner cards.
 fn inset_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
-        .fill(if p.is_dark { p.sidebar } else { p.surface_alt })
+        .fill(if p.is_dark { p.bg } else { p.surface_alt })
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(14, 12))
 }
@@ -940,9 +951,9 @@ fn hairline(ui: &mut Ui, p: &Palette) {
 
 fn block_min_height(id: &str) -> f32 {
     match id {
-        "system_overview" => 122.0,
-        "memory" | "cpu" | "battery" => 242.0,
-        "storage" | "quick_actions" => 290.0,
+        "system_overview" => 120.0,
+        "memory" | "cpu" | "battery" => 240.0,
+        "storage" | "quick_actions" => 287.0,
         "memory_cleaner" | "drive_cleaner" | "system_info" => 244.0,
         _ => 0.0,
     }
@@ -1024,9 +1035,9 @@ fn info_row(
     divider_above: bool,
 ) {
     if divider_above {
-        ui.add_space(10.0);
+        ui.add_space(11.0);
         hairline(ui, p);
-        ui.add_space(10.0);
+        ui.add_space(11.0);
     }
     ui.horizontal(|ui| {
         widgets::label(ui, key, font_regular(14.0), p.text_muted);
