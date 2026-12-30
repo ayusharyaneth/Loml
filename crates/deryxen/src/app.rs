@@ -1236,22 +1236,24 @@ impl DeryxenApp {
         egui::SidePanel::left("deryxen_sidebar")
             .exact_width(260.0)
             .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(p.sidebar)
-                    .inner_margin(Margin::symmetric(14, 16)),
-            )
+            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin {
+                left: 12,
+                right: 12,
+                top: 26,
+                bottom: 16,
+            }))
             .show(ctx, |ui| self.sidebar_ui(ui));
 
         egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(p.bg)
-                    .inner_margin(Margin::symmetric(32, 14)),
-            )
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin {
+                left: 39,
+                right: 36,
+                top: 15,
+                bottom: 0,
+            }))
             .show(ctx, |ui| {
                 self.topbar_ui(ui);
-                ui.add_space(20.0);
+                ui.add_space(40.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .id_salt("deryxen_page_scroll")
@@ -1287,8 +1289,9 @@ impl DeryxenApp {
         let p = self.palette.clone();
         // Brand mark.
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
+            ui.spacing_mut().item_spacing.x = 15.0;
+            ui.add_space(10.0);
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(35.0), egui::Sense::hover());
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(9), p.accent);
             ui.painter().text(
@@ -1319,7 +1322,7 @@ impl DeryxenApp {
                 );
             });
         });
-        ui.add_space(24.0);
+        ui.add_space(35.0);
 
         let mut navigate_to: Option<Screen> = None;
         let groups: [(&str, &[Screen]); 3] = [
@@ -1337,8 +1340,11 @@ impl DeryxenApp {
             ("System", &[Screen::Settings]),
         ];
         for (label, screens) in groups {
-            widgets::label(ui, label, theme::font_regular(11.5), p.text_faint);
-            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(15.0);
+                widgets::label(ui, label, theme::font_regular(12.0), p.text_faint);
+            });
+            ui.add_space(10.0);
             for screen in screens {
                 if widgets::nav_item(
                     ui,
@@ -1351,9 +1357,9 @@ impl DeryxenApp {
                 {
                     navigate_to = Some(*screen);
                 }
-                ui.add_space(2.0);
+                ui.add_space(6.0);
             }
-            ui.add_space(8.0);
+            ui.add_space(20.0);
         }
         if let Some(target) = navigate_to {
             if self.screen != target {
@@ -1405,7 +1411,7 @@ impl DeryxenApp {
             {
                 self.request_full_exit(ui.ctx());
             }
-            ui.add_space(14.0);
+            ui.add_space(16.0);
 
             let card_w = ui.available_width();
             egui::Frame::new()
@@ -1455,7 +1461,7 @@ impl DeryxenApp {
                             });
                         });
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
                     let tile_w = ((ui.available_width() - 16.0) / 3.0).floor();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -1487,13 +1493,13 @@ impl DeryxenApp {
                             tile_w,
                         );
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(14.0);
                     let (line, _) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 1.0),
                         egui::Sense::hover(),
                     );
                     ui.painter().rect_filled(line, 0.0, p.divider);
-                    ui.add_space(8.0);
+                    ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         widgets::label(
                             ui,
@@ -1595,10 +1601,6 @@ impl DeryxenApp {
                 let _ = ram_color;
             });
         });
-        ui.add_space(8.0);
-        let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 0.0, p.divider);
     }
 
     fn show_toasts(&mut self, ctx: &egui::Context) {

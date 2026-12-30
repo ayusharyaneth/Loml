@@ -163,14 +163,14 @@ pub fn icon_pill(ui: &mut Ui, icon: Icon, text: &str, tone: Tone, p: &Palette) -
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), font_semibold(12.0), color);
-    let height = 28.0_f32;
-    let icon_w = 14.0_f32;
+    let height = 32.0_f32;
+    let icon_w = 15.0_f32;
     let gap = 6.0_f32;
-    let pad = 11.0_f32;
+    let pad = 12.0_f32;
     let size = Vec2::new(galley.size().x + icon_w + gap + pad * 2.0, height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(14), fill);
+    painter.rect_filled(rect, CornerRadius::same(16), fill);
     let icon_rect = Rect::from_center_size(
         Pos2::new(rect.left() + pad + icon_w / 2.0, rect.center().y),
         Vec2::splat(icon_w),
@@ -337,7 +337,7 @@ fn button_impl(
     min_width: f32,
     fill_width: bool,
 ) -> Response {
-    let font = font_semibold(13.5);
+    let font = font_semibold(14.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
     let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
     let gap = if icon.is_some() { 7.0 } else { 0.0 };
@@ -349,8 +349,8 @@ fn button_impl(
             .max(min_width)
             .max(40.0)
     };
-    let height = if fill_width { 38.0 } else { 34.0 };
-    let radius = if fill_width { RADIUS_MD } else { RADIUS_SM };
+    let height = 36.0;
+    let radius = RADIUS_MD;
     let sense = if enabled {
         Sense::click()
     } else {
@@ -412,7 +412,7 @@ pub fn quick_button(
     let font = font_semibold(14.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
     let width = ui.available_width().max(40.0);
-    let height = 40.0;
+    let height = if kind == BtnKind::Primary { 46.0 } else { 40.0 };
     let sense = if enabled {
         Sense::click()
     } else {
@@ -446,7 +446,7 @@ pub fn quick_button(
         );
     } else {
         let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.left() + 25.0, rect.center().y),
+            Pos2::new(rect.left() + 28.0, rect.center().y),
             Vec2::splat(16.0),
         );
         paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, text_color);
@@ -1275,25 +1275,27 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
     if t_hover > 0.0 && !selected {
         painter.rect_filled(
             rect,
-            CornerRadius::same(RADIUS_SM),
+            CornerRadius::same(RADIUS_MD),
             alpha(p.surface_hover, (t_hover * 255.0) as u8),
         );
     }
     if t_sel > 0.0 {
         painter.rect_filled(
             rect,
-            CornerRadius::same(RADIUS_SM),
+            CornerRadius::same(RADIUS_MD),
             alpha(p.surface_alt, (t_sel * 255.0) as u8),
         );
         if t_hover > 0.0 {
             painter.rect_filled(
                 rect,
-                CornerRadius::same(RADIUS_SM),
+                CornerRadius::same(RADIUS_MD),
                 alpha(p.surface_hover, (t_sel * t_hover * 255.0) as u8),
             );
         }
-        let pill =
-            Rect::from_min_size(rect.left_top() + Vec2::new(4.0, 11.0), Vec2::new(3.0, 16.0));
+        let pill = Rect::from_min_size(
+            rect.left_top() + Vec2::new(14.0, (rect.height() - 18.0) / 2.0),
+            Vec2::new(4.0, 18.0),
+        );
         painter.rect_filled(
             pill,
             CornerRadius::same(2),
@@ -1305,10 +1307,14 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
     } else {
         p.text_muted
     };
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 27.0, rect.center().y),
-        Vec2::splat(17.0),
-    );
+    // The selected row carries the accent bar, so its icon and label sit
+    // further right, like the design reference.
+    let (icon_x, text_x) = if selected {
+        (rect.left() + 40.0, rect.left() + 62.0)
+    } else {
+        (rect.left() + 23.0, rect.left() + 46.0)
+    };
+    let icon_rect = Rect::from_center_size(Pos2::new(icon_x, rect.center().y), Vec2::splat(17.0));
     paint_icon_painter(
         painter.with_clip_rect(rect),
         icon_rect,
@@ -1316,7 +1322,7 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
         if selected { p.accent } else { color },
     );
     painter.text(
-        Pos2::new(rect.left() + 46.0, rect.center().y),
+        Pos2::new(text_x, rect.center().y),
         Align2::LEFT_CENTER,
         text,
         if selected {
