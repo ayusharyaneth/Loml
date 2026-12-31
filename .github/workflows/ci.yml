@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.28.0"
+  APP_VERSION: "2.28.1"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.28.0-x64.exe
+            installer: Deryxen-v2.28.1-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.28.0-arm64.exe
+            installer: Deryxen-v2.28.1-arm64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,6 +170,7 @@ jobs:
 
             ### Highlights
 
+            - **Overview cards sized consistently:** every card in a row now has the same width and the same fixed design height with aligned edges; internal spacing follows the design's explicit gaps instead of egui's automatic item spacing, headers with status pills are 28 px tall, and drive rows, sparkline captions, cleaner insets and stat lines use the exact design line heights.
             - **Sidebar matched to the design:** the version card chips (Admin, x64, Win 11) are now stacked icon-over-label as in the reference, the brand logo and version-card logo use the Deryxen "D" mark, navigation icons use the correct glyphs (memory stick, charging battery, hard drive, folder search and Windows grid), and group-label spacing is corrected.
             - **Fits small displays:** at startup the window now fits the desktop work area and scales the interface down once so the whole sidebar — brand block, navigation, version card with gradient and badges, build row and Exit Deryxen — is visible on a 1280x720 desktop. Larger screens still open at the full 1240x1040 layout.
 

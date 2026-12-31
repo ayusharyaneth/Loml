@@ -9,7 +9,7 @@ use deryxen_core::disk_lookup::{self, DriveInfo};
 use deryxen_core::format;
 use deryxen_core::settings;
 use deryxen_core::system_facts;
-use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Ui, Vec2};
+use eframe::egui::{self, Align, CornerRadius, Layout, Pos2, Rect, Sense, Ui, Vec2};
 use std::time::{Duration, Instant};
 
 /// Horizontal space between cards in the Overview grid.
@@ -21,10 +21,15 @@ const CARD_PAD_X: f32 = 20.0;
 const CARD_PAD_Y: f32 = 16.0;
 /// Corner radius of every Overview card.
 const CARD_RADIUS: u8 = 8;
+/// Border width of every Overview card.
+const CARD_BORDER: f32 = 1.0;
 
 impl DeryxenApp {
     pub(crate) fn dashboard_ui(&mut self, ui: &mut Ui) {
         let p = self.palette.clone();
+        // The Overview uses explicit design gaps everywhere; never let egui's
+        // global item spacing inflate the page or the cards.
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         self.sample_cpu_history();
 
         // Page header (design: 56 px tall): 24/32 semibold title, 14/20 muted
@@ -209,6 +214,10 @@ impl DeryxenApp {
             }
         };
 
+        // Three equal design columns: a block spanning s columns takes
+        // s * col + (s - 1) * gap, so 3 columns + 2 gaps fill the page width.
+        let col_w = ((avail - GRID_GAP * 2.0) / 3.0).max(0.0);
+
         let mut i = 0;
         while i < blocks.len() {
             let units = if stacked { 1 } else { span(&blocks[i]) };
@@ -225,39 +234,58 @@ impl DeryxenApp {
                 next += 1;
             }
 
-            let min_h = row
+            // Every card in a row gets the same fixed outer height. The row
+            // takes the tallest design height of its members.
+            let row_h = row
                 .iter()
-                .map(|(id, _)| block_min_height(id))
+                .map(|(id, _)| overview_block_height(id))
                 .fold(0.0_f32, f32::max);
-            let gaps = GRID_GAP * (row.len() as f32 - 1.0);
-
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = GRID_GAP;
-                for (id, s) in &row {
-                    let w = ((avail - gaps) * (*s as f32 / total as f32)).floor();
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(w, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(w);
-                            self.render_grid_block(ui, p, id, w, min_h);
-                        },
-                    );
-                }
-            });
-            ui.add_space(GRID_GAP_Y);
+            let (_, row_rect) = ui.allocate_space(Vec2::new(avail, row_h));
+            let mut x = row_rect.left();
+            for (id, s) in &row {
+                let w = if stacked {
+                    avail
+                } else {
+                    col_w * *s as f32 + GRID_GAP * (*s as f32 - 1.0)
+                };
+                let rect = Rect::from_min_size(Pos2::new(x, row_rect.top()), Vec2::new(w, row_h));
+                self.render_grid_card(ui, p, id, rect);
+                x += w + GRID_GAP;
+            }
+            if next < blocks.len() {
+                ui.add_space(GRID_GAP_Y);
+            }
             i = next;
         }
     }
 
-    fn render_grid_block(&mut self, ui: &mut Ui, p: &Palette, id: &str, w: f32, min_h: f32) {
-        dash_card(p).show(ui, |ui| {
-            ui.set_min_width((w - CARD_PAD_X * 2.0).max(0.0));
-            if min_h > 0.0 {
-                ui.set_min_height((min_h - CARD_PAD_Y * 2.0).max(0.0));
-            }
-            self.render_dashboard_block(ui, p, id);
-        });
+    /// Draw one fixed-size Overview card and run its block inside the exact
+    /// content box (1 px border + 20/16 padding). The card rect decides the
+    /// outer size; content flows top-down and never changes it.
+    fn render_grid_card(&mut self, ui: &mut Ui, p: &Palette, id: &str, rect: Rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(CARD_RADIUS), p.surface);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(CARD_RADIUS),
+            egui::Stroke::new(CARD_BORDER, p.border),
+            egui::StrokeKind::Inside,
+        );
+        let inner = rect.shrink(CARD_BORDER);
+        let content_rect = Rect::from_min_max(
+            Pos2::new(inner.left() + CARD_PAD_X, inner.top() + CARD_PAD_Y),
+            Pos2::new(inner.right() - CARD_PAD_X, inner.bottom()),
+        );
+        let mut content = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("dash_card", id))
+                .max_rect(content_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        content.set_clip_rect(inner.intersect(ui.clip_rect()));
+        content.set_width(content_rect.width());
+        content.spacing_mut().item_spacing = Vec2::ZERO;
+        self.render_dashboard_block(&mut content, p, id);
     }
 
     // ------------------------------------------------------------------
@@ -468,13 +496,13 @@ impl DeryxenApp {
                 Vec2::new(col_w, 40.0),
             );
             let cp = painter.with_clip_rect(col);
-            let k = widgets::layout_tracked(&cp, key, font_regular(12.0), p.text_faint, 0.0);
+            let k = layout_text_line(&cp, key, font_regular(12.0), p.text_faint, 0.0, 16.0);
             cp.galley(
                 Pos2::new(col.left(), col.top() + 8.0 - k.size().y / 2.0),
                 k,
                 p.text_faint,
             );
-            let v = widgets::layout_tracked(&cp, &value, font_medium(14.0), p.text, 0.0);
+            let v = layout_text_line(&cp, &value, font_medium(14.0), p.text, 0.0, 20.0);
             cp.galley(
                 Pos2::new(col.left(), col.top() + 30.0 - v.size().y / 2.0),
                 v,
@@ -526,8 +554,8 @@ impl DeryxenApp {
         hairline(ui, p);
         ui.add_space(12.0);
         let col_w = ((ui.available_width() - 24.0) / 2.0).max(60.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(24.0, 0.0);
             mini_stat(
                 ui,
                 p,
@@ -584,18 +612,8 @@ impl DeryxenApp {
                 ui.add_space(12.0);
                 cpu_sparkline(ui, &self.cpu_history, p, 32.0);
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    widgets::label(ui, "Last 60 seconds", font_regular(12.0), p.text_faint);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let peak = self.cpu_history.iter().cloned().fold(0.0_f32, f32::max);
-                        widgets::label(
-                            ui,
-                            format!("Peak {peak:.0}%"),
-                            font_regular(12.0),
-                            p.text_faint,
-                        );
-                    });
-                });
+                let peak = self.cpu_history.iter().cloned().fold(0.0_f32, f32::max);
+                cpu_caption_row(ui, p, peak);
             }
             None => {
                 widgets::label(ui, "Measuring…", font_semibold(20.0), p.text);
@@ -640,21 +658,16 @@ impl DeryxenApp {
             } else {
                 p.accent_dim
             };
-            ui.horizontal(|ui| {
-                widgets::label(ui, drive_display_name(drive), font_medium(14.0), p.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::label(
-                        ui,
-                        format!(
-                            "{} of {} used",
-                            format::bytes(drive.used_bytes),
-                            format::bytes(drive.total_bytes)
-                        ),
-                        font_regular(14.0),
-                        p.text_muted,
-                    );
-                });
-            });
+            drive_row(
+                ui,
+                p,
+                &drive_display_name(drive),
+                &format!(
+                    "{} of {} used",
+                    format::bytes(drive.used_bytes),
+                    format::bytes(drive.total_bytes)
+                ),
+            );
             ui.add_space(6.0);
             widgets::progress_bar(ui, pct, color, p, 6.0, 0.0);
             if idx + 1 < count {
@@ -716,7 +729,7 @@ impl DeryxenApp {
             None => "Unavailable".to_string(),
         };
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 24.0;
+            ui.spacing_mut().item_spacing = Vec2::new(24.0, 0.0);
             power_source_stat(ui, p, bat.power_source.label(), col_w);
             mini_stat(ui, p, "Battery health", &health, col_w);
         });
@@ -931,16 +944,43 @@ fn dash_card(p: &Palette) -> egui::Frame {
         })
 }
 
-/// Darker inset box used inside the Memory Cleaner and Drive Cleaner cards.
-fn inset_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(if p.is_dark { p.bg } else { p.surface_alt })
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(12, 10))
+/// One line of text with explicit design tracking and line height so the
+/// vertical rhythm matches the CSS line boxes exactly.
+fn layout_text_line(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    tracking: f32,
+    line_height: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    for section in &mut job.sections {
+        section.format.extra_letter_spacing = tracking;
+        section.format.line_height = Some(line_height);
+    }
+    painter.layout_job(job)
 }
 
-/// Status inset box shared by Memory Cleaner and Drive Cleaner. A fixed inner
-/// height keeps both cards and their Open buttons aligned, like the reference.
+/// Wrapping text with an explicit design line height.
+fn layout_block_text(
+    painter: &egui::Painter,
+    text: String,
+    font: egui::FontId,
+    color: egui::Color32,
+    wrap_width: f32,
+    line_height: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text, font, color, wrap_width);
+    for section in &mut job.sections {
+        section.format.line_height = Some(line_height);
+    }
+    painter.layout_job(job)
+}
+
+/// Status inset box shared by Memory Cleaner and Drive Cleaner: 94 px outer
+/// height, 6 px corners, 12/10 padding, 14/20 title + 2 gap + 12/16 detail,
+/// and a 28 px pill right-aligned and vertically centred.
 #[allow(clippy::too_many_arguments)]
 fn cleaner_inset(
     ui: &mut Ui,
@@ -951,43 +991,113 @@ fn cleaner_inset(
     pill_text: &str,
     pill_tone: Tone,
 ) {
-    // Design: 94 px outer box, 12/10 padding, so the inner row is a fixed 74 px.
-    inset_frame(p).show(ui, |ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 74.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                let pill_w = pill_text.chars().count() as f32 * 7.0 + 38.0;
-                let text_w = (ui.available_width() - pill_w - 12.0).max(90.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(text_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(text_w);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(title).font(font_medium(14.0)).color(p.text),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(detail)
-                                    .font(font_regular(12.0))
-                                    .color(p.text_faint),
-                            )
-                            .wrap(),
-                        );
-                    },
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::icon_pill(ui, pill_icon, pill_text, pill_tone, p);
-                });
-            },
-        );
-    });
+    let outer_w = ui.available_width();
+    let (outer_rect, _) = ui.allocate_exact_size(Vec2::new(outer_w, 94.0), Sense::hover());
+    ui.painter().rect_filled(
+        outer_rect,
+        CornerRadius::same(6),
+        if p.is_dark { p.bg } else { p.surface_alt },
+    );
+    let inner = outer_rect.shrink2(Vec2::new(12.0, 10.0));
+    let mut pill_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    pill_ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let pill_resp = widgets::icon_pill(&mut pill_ui, pill_icon, pill_text, pill_tone, p);
+    let pill_w = pill_resp.rect.width();
+    let text_w = (inner.width() - pill_w - 16.0).max(40.0);
+    let painter = ui.painter().with_clip_rect(inner);
+    let title_g = layout_block_text(
+        &painter,
+        title.to_owned(),
+        font_medium(14.0),
+        p.text,
+        text_w,
+        20.0,
+    );
+    let detail_g = layout_block_text(
+        &painter,
+        detail.to_owned(),
+        font_regular(12.0),
+        p.text_faint,
+        text_w,
+        16.0,
+    );
+    let title_h = title_g.size().y;
+    let block_h = title_h + 2.0 + detail_g.size().y;
+    let top = inner.center().y - block_h / 2.0;
+    painter.galley(Pos2::new(inner.left(), top), title_g, p.text);
+    painter.galley(
+        Pos2::new(inner.left(), top + title_h + 2.0),
+        detail_g,
+        p.text_faint,
+    );
+}
+
+/// Drive block row: 20 px tall, 14/20 medium name on the left and 14/20 muted
+/// "used of total" right-aligned.
+fn drive_row(ui: &mut Ui, p: &Palette, name: &str, detail: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    let name_g = layout_text_line(&painter, name, font_medium(14.0), p.text, 0.0, 20.0);
+    painter.galley(
+        Pos2::new(rect.left(), rect.center().y - name_g.size().y / 2.0),
+        name_g,
+        p.text,
+    );
+    let detail_g = layout_text_line(
+        &painter,
+        detail,
+        font_regular(14.0),
+        p.text_muted,
+        0.0,
+        20.0,
+    );
+    painter.galley(
+        Pos2::new(
+            rect.right() - detail_g.size().x,
+            rect.center().y - detail_g.size().y / 2.0,
+        ),
+        detail_g,
+        p.text_muted,
+    );
+}
+
+/// CPU sparkline caption: 16 px tall, 12/16 faint labels on both edges.
+fn cpu_caption_row(ui: &mut Ui, p: &Palette, peak: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    let left = layout_text_line(
+        &painter,
+        "Last 60 seconds",
+        font_regular(12.0),
+        p.text_faint,
+        0.0,
+        16.0,
+    );
+    let right = layout_text_line(
+        &painter,
+        &format!("Peak {peak:.0}%"),
+        font_regular(12.0),
+        p.text_faint,
+        0.0,
+        16.0,
+    );
+    painter.galley(
+        Pos2::new(rect.left(), rect.center().y - left.size().y / 2.0),
+        left,
+        p.text_faint,
+    );
+    painter.galley(
+        Pos2::new(
+            rect.right() - right.size().x,
+            rect.center().y - right.size().y / 2.0,
+        ),
+        right,
+        p.text_faint,
+    );
 }
 
 fn hairline(ui: &mut Ui, p: &Palette) {
@@ -1006,9 +1116,21 @@ fn block_min_height(id: &str) -> f32 {
     }
 }
 
+/// Row height needed by a block. Storage shows up to six drives; the design
+/// height (261 px) fits three, and each extra drive block adds 57 px.
+fn overview_block_height(id: &str) -> f32 {
+    match id {
+        "storage" => {
+            let drives = disk_lookup::list_drives().len().min(6) as f32;
+            block_min_height(id) + (drives - 3.0).max(0.0) * 57.0
+        }
+        _ => block_min_height(id),
+    }
+}
+
 /// Card header: 16 px icon 12 px before a 15/20 semibold title (tracking -0.075)
-/// and an optional 12/16 muted caption directly below (36 px tall with caption,
-/// 20 px without), plus an optional right-aligned 28 px pill centred on the header.
+/// and an optional 12/16 muted caption directly below. Height is 36 px with a
+/// caption, 28 px when a 28 px pill is present, otherwise 20 px.
 fn card_header(
     ui: &mut Ui,
     p: &Palette,
@@ -1018,7 +1140,13 @@ fn card_header(
     badge: Option<(&str, Tone, Icon)>,
 ) {
     let has_sub = !subtitle.is_empty();
-    let h = if has_sub { 36.0 } else { 20.0 };
+    let h = if has_sub {
+        36.0
+    } else if badge.is_some() {
+        28.0
+    } else {
+        20.0
+    };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
     {
         let painter = ui.painter().with_clip_rect(rect);
@@ -1028,15 +1156,22 @@ fn card_header(
         );
         widgets::paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, p.text_faint);
         let tx = rect.left() + 28.0;
-        let tg = widgets::layout_tracked(&painter, title, font_semibold(15.0), p.text, -0.075);
+        let title_cy = if has_sub { 10.0 } else { h / 2.0 };
+        let tg = layout_text_line(&painter, title, font_semibold(15.0), p.text, -0.075, 20.0);
         painter.galley(
-            Pos2::new(tx, rect.top() + 10.0 - tg.size().y / 2.0),
+            Pos2::new(tx, rect.top() + title_cy - tg.size().y / 2.0),
             tg,
             p.text,
         );
         if has_sub {
-            let sg =
-                widgets::layout_tracked(&painter, subtitle, font_regular(12.0), p.text_muted, 0.0);
+            let sg = layout_text_line(
+                &painter,
+                subtitle,
+                font_regular(12.0),
+                p.text_muted,
+                0.0,
+                16.0,
+            );
             painter.galley(
                 Pos2::new(tx, rect.top() + 28.0 - sg.size().y / 2.0),
                 sg,
@@ -1060,14 +1195,14 @@ fn card_header(
 fn big_stat_row(ui: &mut Ui, big: &str, right: &str, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
     let painter = ui.painter();
-    let g = widgets::layout_tracked(painter, big, font_semibold(34.0), p.text, -1.02);
+    let g = layout_text_line(painter, big, font_semibold(34.0), p.text, -1.02, 40.0);
     painter.galley(
         Pos2::new(rect.left(), rect.center().y - g.size().y / 2.0),
         g,
         p.text,
     );
     if !right.is_empty() {
-        let r = widgets::layout_tracked(painter, right, font_regular(14.0), p.text_muted, 0.0);
+        let r = layout_text_line(painter, right, font_regular(14.0), p.text_muted, 0.0, 20.0);
         painter.galley(
             Pos2::new(rect.right() - r.size().x, rect.bottom() - 4.0 - r.size().y),
             r,
@@ -1078,10 +1213,22 @@ fn big_stat_row(ui: &mut Ui, big: &str, right: &str, p: &Palette) {
 
 /// Stat column: 12/16 faint label, 2 px gap, 14/20 medium value (wraps).
 fn mini_stat(ui: &mut Ui, p: &Palette, key: &str, value: &str, width: f32) {
-    let key_g = widgets::layout_tracked(ui.painter(), key, font_regular(12.0), p.text_faint, 0.0);
-    let val_g = ui
-        .painter()
-        .layout(value.to_owned(), font_medium(14.0), p.text, width);
+    let key_g = layout_text_line(
+        ui.painter(),
+        key,
+        font_regular(12.0),
+        p.text_faint,
+        0.0,
+        16.0,
+    );
+    let val_g = layout_block_text(
+        ui.painter(),
+        value.to_owned(),
+        font_medium(14.0),
+        p.text,
+        width,
+        20.0,
+    );
     let key_h = key_g.size().y;
     let h = key_h + 2.0 + val_g.size().y;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
@@ -1097,14 +1244,15 @@ fn mini_stat(ui: &mut Ui, p: &Palette, key: &str, value: &str, width: f32) {
 /// Power source column: 12/16 faint label, 2 px gap, then a 14 px plug icon
 /// 6 px before a 14/20 medium value on a 20 px line.
 fn power_source_stat(ui: &mut Ui, p: &Palette, value: &str, width: f32) {
-    let key_g = widgets::layout_tracked(
+    let key_g = layout_text_line(
         ui.painter(),
         "Power source",
         font_regular(12.0),
         p.text_faint,
         0.0,
+        16.0,
     );
-    let val_g = widgets::layout_tracked(ui.painter(), value, font_medium(14.0), p.text, 0.0);
+    let val_g = layout_text_line(ui.painter(), value, font_medium(14.0), p.text, 0.0, 20.0);
     let key_h = key_g.size().y;
     let line_h = 20.0_f32;
     let h = key_h + 2.0 + line_h;
@@ -1146,8 +1294,8 @@ fn info_row(
     let h = if divider_below { 37.0 } else { 28.0 };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
     let painter = ui.painter();
-    let kg = widgets::layout_tracked(painter, key, font_regular(14.0), p.text_muted, 0.0);
-    let vg = widgets::layout_tracked(painter, value, font_medium(14.0), value_color, 0.0);
+    let kg = layout_text_line(painter, key, font_regular(14.0), p.text_muted, 0.0, 20.0);
+    let vg = layout_text_line(painter, value, font_medium(14.0), value_color, 0.0, 20.0);
     let cy = rect.top() + 18.0;
     painter.galley(
         Pos2::new(rect.left(), cy - kg.size().y / 2.0),
