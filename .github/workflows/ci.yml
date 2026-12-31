@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.26.0"
+  APP_VERSION: "2.27.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.26.0-x64.exe
+            installer: Deryxen-v2.27.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.26.0-arm64.exe
+            installer: Deryxen-v2.27.0-arm64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,9 +170,10 @@ jobs:
 
             ### Highlights
 
-            - **Overview redesign matched to the reference:** the Overview page now follows the reference image in type, spacing and color. Headline values use the large display size, card titles and buttons use the reference weights, main content margins and header spacing match the reference, and the sidebar brand block, version card badges and Exit Deryxen match its proportions.
-            - **Memory Cleaner and Drive Cleaner cards:** both cards use a darker inset status box with a fixed height, so the Open buttons align across the row. Pills, hairlines and info rows follow the reference.
-            - **CPU and Quick actions icons:** the CPU card uses a chip icon and Quick actions uses an outline lightning icon, as in the reference. The top bar RAM pill is amber and the battery pill is green when charging.
+            - **Overview matched to the design specification:** every placement and measurement on the Overview screen now comes straight from the design's React/Tailwind source, rebuilt natively in Rust and egui rather than approximated.
+            - **Exact design tokens:** the dark theme uses the design palette (neutral, brand, success, warning and error shades) and the interface fonts are now Geist and IBM Plex Mono.
+            - **App shell rebuilt:** the sidebar (brand block, navigation items, version card with gradient, badges and build row, Exit Deryxen) and the top bar (breadcrumb and status pills) follow the design's widths, heights, padding, radii and type scale.
+            - **Overview cards rebuilt:** page header, System overview columns, memory/CPU/battery cards with 34 px metrics and 6 px bars, CPU history sparkline (30 bars), storage rows, quick actions, cleaner insets and system information rows now use the design's exact spacing and colors.
             - **Live data and actions preserved:** memory, CPU, battery, storage, drives, Windows build, cleaner status, Quick actions, Edit dashboard, loading, empty and error states all use the existing real data sources.
 
             | Asset | Architecture | Notes |

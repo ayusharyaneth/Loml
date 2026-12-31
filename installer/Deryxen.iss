@@ -3,8 +3,8 @@
 ;   ISCC.exe /DMyArch=x64   installer\Deryxen.iss
 ;   ISCC.exe /DMyArch=arm64 installer\Deryxen.iss
 ; Output:
-;   dist\Deryxen-v2.26.0-x64.exe
-;   dist\Deryxen-v2.26.0-arm64.exe
+;   dist\Deryxen-v2.27.0-x64.exe
+;   dist\Deryxen-v2.27.0-arm64.exe
 ;
 ; The script expects the release binary at:
 ;   dist\build\<arch>\Deryxen.exe  (see scripts\build-windows.ps1)
@@ -34,7 +34,7 @@
 #endif
 
 #define MyAppName "Deryxen"
-#define MyAppVersion "2.26.0"
+#define MyAppVersion "2.27.0"
 #define MyAppPublisher "Deryxen"
 #define MyAppExeName "Deryxen.exe"
 #define MyAppId "{{7E2B4A0F-2F4C-4C4E-9E57-2F0F1B8E5D21}"
@@ -93,8 +93,8 @@ Name: "launchapp"; Description: "Launch Deryxen when Setup finishes"; GroupDescr
 Source: "{#ExeSource}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; DestName: "README.md"; Flags: ignoreversion
-Source: "..\assets\fonts\OFL-Barlow.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
-Source: "..\assets\fonts\OFL-JetBrainsMono.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\assets\fonts\OFL-Geist.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\assets\fonts\OFL-IBMPlexMono.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Deryxen"; Filename: "{app}\{#MyAppExeName}"; Comment: "Deryxen memory cleaner and battery monitor"

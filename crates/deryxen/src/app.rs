@@ -34,35 +34,259 @@ pub fn now_ts() -> i64 {
     Utc::now().timestamp()
 }
 
-/// Small badge tile for the sidebar version card (Admin, x64, Win 11).
-fn sidebar_badge(
-    ui: &mut egui::Ui,
-    p: &Palette,
+/// Sidebar brand block (design: 60 px tall, 32 px mark, 14/12 type).
+fn sidebar_brand(ui: &mut egui::Ui, p: &Palette, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 60.0), egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    let logo = egui::Rect::from_min_size(
+        rect.left_top() + egui::vec2(8.0, 4.0),
+        egui::Vec2::splat(32.0),
+    );
+    painter.rect_filled(logo, CornerRadius::same(theme::RADIUS_MD), p.accent);
+    let mark = widgets::layout_tracked(&painter, "D", theme::font_semibold(18.0), p.on_accent, 0.0);
+    painter.galley(logo.center() - mark.size() / 2.0, mark, p.on_accent);
+
+    let tx = logo.right() + 12.0;
+    let title = widgets::layout_tracked(&painter, "Deryxen", theme::font_medium(14.0), p.text, 0.0);
+    painter.galley(
+        egui::Pos2::new(tx, rect.top() + 14.0 - title.size().y / 2.0),
+        title,
+        p.text,
+    );
+    let sub = painter.layout(
+        "Crafted for Seamless Efficiency.".to_owned(),
+        theme::font_regular(12.0),
+        p.text_faint,
+        158.0,
+    );
+    painter.galley(egui::Pos2::new(tx, rect.top() + 24.0), sub, p.text_faint);
+}
+
+/// Small stat chip inside the sidebar version card (design: 48 px tall, 6 px radius,
+/// 14 px icon, 4 px gap, 12 px medium/mono label).
+#[allow(clippy::too_many_arguments)]
+fn sidebar_chip(
+    painter: &egui::Painter,
+    rect: egui::Rect,
     icon: Icon,
     text: &str,
-    color: egui::Color32,
     fill: egui::Color32,
-    width: f32,
+    border: egui::Color32,
+    icon_color: egui::Color32,
+    text_color: egui::Color32,
+    mono: bool,
 ) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 50.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    let radius = CornerRadius::same(theme::RADIUS_SM);
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
+    let font = if mono {
+        theme::font_mono_medium(12.0)
+    } else {
+        theme::font_medium(12.0)
+    };
+    let galley = widgets::layout_tracked(painter, text, font, text_color, 0.0);
+    let total = 14.0 + 4.0 + galley.size().x;
+    let start_x = rect.center().x - total / 2.0;
     let icon_rect = egui::Rect::from_center_size(
-        egui::Pos2::new(rect.center().x, rect.top() + 17.0),
-        egui::Vec2::splat(15.0),
+        egui::Pos2::new(start_x + 7.0, rect.center().y),
+        egui::Vec2::splat(14.0),
     );
-    widgets::paint_icon(ui, icon_rect, icon, color);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), theme::font_semibold(12.5), color);
-    ui.painter().galley(
-        egui::Pos2::new(
-            rect.center().x - galley.size().x / 2.0,
-            rect.bottom() - 9.0 - galley.size().y,
-        ),
+    widgets::paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, icon_color);
+    painter.galley(
+        egui::Pos2::new(start_x + 18.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        color,
+        text_color,
     );
-    let _ = p;
+}
+
+/// Sidebar version card: 168 px tall, 8 px corners, brand-tinted diagonal gradient,
+/// 44 px logo with verification badge, version, three chips and the Windows build.
+fn sidebar_version_card(ui: &mut egui::Ui, p: &Palette, width: f32, build: &str) {
+    const H: f32 = 168.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, H), egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    let radius = CornerRadius::same(theme::RADIUS_MD);
+    painter.rect_filled(rect, radius, p.bg);
+
+    // Diagonal gradient: brand-100 at the top-left corner fading into the base.
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), p.accent_soft);
+    mesh.colored_vertex(rect.right_top(), p.bg);
+    mesh.colored_vertex(rect.left_bottom(), p.bg);
+    mesh.colored_vertex(rect.right_bottom(), p.bg);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(egui::Shape::mesh(mesh));
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, p.brand_border),
+        egui::StrokeKind::Inside,
+    );
+
+    let soft_icon = if p.is_dark {
+        widgets::blend(p.text_muted, p.text, 0.5)
+    } else {
+        p.text_muted
+    };
+    let content = rect.shrink(12.0);
+
+    // Logo tile with verification badge.
+    let logo = egui::Rect::from_min_size(content.left_top(), egui::Vec2::splat(44.0));
+    painter.rect_filled(logo, CornerRadius::same(theme::RADIUS_MD), p.accent);
+    let d = widgets::layout_tracked(&painter, "D", theme::font_semibold(24.0), p.on_accent, 0.0);
+    painter.galley(logo.center() - d.size() / 2.0, d, p.on_accent);
+    let badge = egui::Pos2::new(logo.right() - 4.0, logo.bottom() - 4.0);
+    painter.circle_filled(badge, 11.0, p.bg);
+    painter.circle_filled(badge, 9.0, p.success);
+    let check_rect = egui::Rect::from_center_size(badge, egui::Vec2::splat(11.0));
+    widgets::paint_icon_painter(
+        painter.with_clip_rect(check_rect),
+        check_rect,
+        Icon::Check,
+        p.on_accent,
+    );
+
+    // Name and version, aligned to the logo.
+    let tx = logo.right() + 12.0;
+    let name = widgets::layout_tracked(
+        &painter,
+        "Deryxen",
+        theme::font_regular(12.0),
+        p.text_muted,
+        0.0,
+    );
+    painter.galley(egui::Pos2::new(tx, content.top() + 1.0), name, p.text_muted);
+    let v_prefix = widgets::layout_tracked(
+        &painter,
+        "v",
+        theme::font_mono_medium(11.0),
+        p.text_faint,
+        0.0,
+    );
+    let version = widgets::layout_tracked(
+        &painter,
+        deryxen_core::VERSION,
+        theme::font_mono_medium(22.0),
+        p.text,
+        -0.55,
+    );
+    let row_bottom = content.top() + 44.0;
+    let version_x = tx + v_prefix.size().x + 1.0;
+    painter.galley(
+        egui::Pos2::new(tx, row_bottom - v_prefix.size().y),
+        v_prefix,
+        p.text_faint,
+    );
+    painter.galley(
+        egui::Pos2::new(version_x, row_bottom - version.size().y),
+        version,
+        p.text,
+    );
+
+    // Admin / x64 / Win 11 chips: three equal columns with 6 px gaps.
+    let gap = 6.0_f32;
+    let chip_w = (content.width() - gap * 2.0) / 3.0;
+    let chip_y = content.top() + 44.0 + 12.0;
+    let (success_fill, success_text) = widgets::tone_colors(Tone::Success, p);
+    let chips: [(
+        Icon,
+        &str,
+        egui::Color32,
+        egui::Color32,
+        egui::Color32,
+        egui::Color32,
+        bool,
+    ); 3] = [
+        (
+            Icon::Shield,
+            "Admin",
+            success_fill,
+            widgets::tone_border(Tone::Success, p),
+            p.success,
+            success_text,
+            false,
+        ),
+        (
+            Icon::Memory,
+            "x64",
+            p.accent_soft,
+            p.brand_border_strong,
+            p.accent_text,
+            p.accent_text,
+            true,
+        ),
+        (
+            Icon::Dashboard,
+            "Win 11",
+            p.surface,
+            p.border,
+            soft_icon,
+            p.text,
+            false,
+        ),
+    ];
+    for (i, (icon, text, fill, border, icon_color, text_color, mono)) in chips.iter().enumerate() {
+        let chip = egui::Rect::from_min_size(
+            egui::Pos2::new(content.left() + i as f32 * (chip_w + gap), chip_y),
+            egui::vec2(chip_w, 48.0),
+        );
+        sidebar_chip(
+            &painter,
+            chip,
+            *icon,
+            text,
+            *fill,
+            *border,
+            *icon_color,
+            *text_color,
+            *mono,
+        );
+    }
+
+    // Build row: hairline, 10 px, then label and mono value.
+    let line_y = chip_y + 48.0 + 12.0;
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::Pos2::new(content.left(), line_y),
+            egui::vec2(content.width(), 1.0),
+        ),
+        0.0,
+        p.border,
+    );
+    let row_cy = line_y + 1.0 + 10.0 + 8.0;
+    let label = widgets::layout_tracked(
+        &painter,
+        "Windows build",
+        theme::font_regular(12.0),
+        p.text_faint,
+        0.0,
+    );
+    painter.galley(
+        egui::Pos2::new(content.left(), row_cy - label.size().y / 2.0),
+        label,
+        p.text_faint,
+    );
+    let value = widgets::layout_tracked(
+        &painter,
+        build,
+        theme::font_mono_medium(11.0),
+        soft_icon,
+        0.0,
+    );
+    painter.galley(
+        egui::Pos2::new(
+            content.right() - value.size().x,
+            row_cy - value.size().y / 2.0,
+        ),
+        value,
+        soft_icon,
+    );
 }
 
 /// Monday of the week that contains `day`.
@@ -1233,96 +1457,76 @@ impl DeryxenApp {
 
     fn main_ui(&mut self, ctx: &egui::Context) {
         let p = self.palette.clone();
+        // Design shell: 240 px sidebar (12/16 inner padding) with a 1 px right edge,
+        // then a 56 px top bar above a scrolling page with 32/24 padding.
         egui::SidePanel::left("deryxen_sidebar")
-            .exact_width(260.0)
+            .exact_width(240.0)
             .resizable(false)
-            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin {
-                left: 12,
-                right: 12,
-                top: 26,
-                bottom: 16,
-            }))
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar)
+                    .stroke(Stroke::new(1.0_f32, p.surface))
+                    .inner_margin(Margin {
+                        left: 12,
+                        right: 12,
+                        top: 16,
+                        bottom: 16,
+                    }),
+            )
             .show(ctx, |ui| self.sidebar_ui(ui));
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(Margin {
-                left: 39,
-                right: 36,
-                top: 15,
-                bottom: 0,
-            }))
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin::same(0)))
             .show(ctx, |ui| {
                 self.topbar_ui(ui);
-                ui.add_space(40.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .id_salt("deryxen_page_scroll")
                     .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        // Calm fade-in for section changes, instant when motion is disabled.
-                        let fade = if platform::animations_enabled() {
-                            (self.screen_started.elapsed().as_secs_f32() / theme::MOTION_PAGE)
-                                .clamp(0.0, 1.0)
-                        } else {
-                            1.0
-                        };
-                        let fade = 1.0 - (1.0 - fade).powi(2);
-                        if fade < 1.0 {
-                            ctx.request_repaint();
-                        }
-                        ui.multiply_opacity(fade);
-                        match self.screen {
-                            Screen::Dashboard => self.dashboard_ui(ui),
-                            Screen::Memory => self.memory_screen_ui(ui),
-                            Screen::Battery => self.battery_screen_ui(ui),
-                            Screen::DriveCleaner => self.drive_cleaner_screen_ui(ui),
-                            Screen::DiskLookup => self.disk_lookup_screen_ui(ui),
-                            Screen::Wellbeing => self.wellbeing_screen_ui(ui),
-                            Screen::Settings => self.settings_screen_ui(ui),
-                        }
-                        ui.add_space(18.0);
+                        Frame::new()
+                            .inner_margin(Margin {
+                                left: 32,
+                                right: 32,
+                                top: 24,
+                                bottom: 24,
+                            })
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                // Calm fade-in for section changes, instant when motion is disabled.
+                                let fade = if platform::animations_enabled() {
+                                    (self.screen_started.elapsed().as_secs_f32()
+                                        / theme::MOTION_PAGE)
+                                        .clamp(0.0, 1.0)
+                                } else {
+                                    1.0
+                                };
+                                let fade = 1.0 - (1.0 - fade).powi(2);
+                                if fade < 1.0 {
+                                    ctx.request_repaint();
+                                }
+                                ui.multiply_opacity(fade);
+                                match self.screen {
+                                    Screen::Dashboard => self.dashboard_ui(ui),
+                                    Screen::Memory => self.memory_screen_ui(ui),
+                                    Screen::Battery => self.battery_screen_ui(ui),
+                                    Screen::DriveCleaner => self.drive_cleaner_screen_ui(ui),
+                                    Screen::DiskLookup => self.disk_lookup_screen_ui(ui),
+                                    Screen::Wellbeing => self.wellbeing_screen_ui(ui),
+                                    Screen::Settings => self.settings_screen_ui(ui),
+                                }
+                                ui.add_space(18.0);
+                            });
                     });
             });
     }
 
     fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
         let p = self.palette.clone();
-        // Brand mark.
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 15.0;
-            ui.add_space(10.0);
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(35.0), egui::Sense::hover());
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(9), p.accent);
-            ui.painter().text(
-                rect.center() + egui::vec2(0.0, -1.0),
-                Align2::CENTER_CENTER,
-                "D",
-                theme::font_bold(21.0),
-                p.on_accent,
-            );
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                widgets::label(ui, "Deryxen", theme::font_semibold(17.0), p.text);
-                let sub_w = ui.available_width().min(152.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(sub_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(sub_w);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new("Crafted for Seamless Efficiency.")
-                                    .font(theme::font_regular(11.5))
-                                    .color(p.text_faint),
-                            )
-                            .wrap(),
-                        );
-                    },
-                );
-            });
-        });
-        ui.add_space(35.0);
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        let width = ui.available_width();
+
+        sidebar_brand(ui, &p, width);
+        ui.add_space(24.0);
 
         let mut navigate_to: Option<Screen> = None;
         let groups: [(&str, &[Screen]); 3] = [
@@ -1340,11 +1544,21 @@ impl DeryxenApp {
             ("System", &[Screen::Settings]),
         ];
         for (label, screens) in groups {
-            ui.horizontal(|ui| {
-                ui.add_space(15.0);
-                widgets::label(ui, label, theme::font_regular(12.0), p.text_faint);
-            });
-            ui.add_space(10.0);
+            // Group label: 12 px medium, 12 px left inset, 16 px line, 4 px below.
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::hover());
+            let galley = widgets::layout_tracked(
+                ui.painter(),
+                label,
+                theme::font_medium(12.0),
+                p.text_faint,
+                0.0,
+            );
+            ui.painter().galley(
+                egui::Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
+                galley,
+                p.text_faint,
+            );
+            ui.add_space(4.0);
             for screen in screens {
                 if widgets::nav_item(
                     ui,
@@ -1357,7 +1571,7 @@ impl DeryxenApp {
                 {
                     navigate_to = Some(*screen);
                 }
-                ui.add_space(6.0);
+                ui.add_space(4.0);
             }
             ui.add_space(20.0);
         }
@@ -1374,28 +1588,47 @@ impl DeryxenApp {
             }
         }
 
-        // Bottom block: version card, build number and exit, like the reference.
+        // Bottom block: exit row, version card and optional update hint.
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-            let exit_w = ui.available_width();
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let w = ui.available_width();
+            let soft_icon = if p.is_dark {
+                widgets::blend(p.text_muted, p.text, 0.5)
+            } else {
+                p.text_muted
+            };
+
+            // Exit row: 32 px tall, 6 px corners, 14 px icon at 19 px, label at 34 px.
             let (exit_rect, exit_resp) =
-                ui.allocate_exact_size(egui::vec2(exit_w, 34.0), egui::Sense::click());
-            if exit_resp.hovered() {
+                ui.allocate_exact_size(egui::vec2(w, 32.0), egui::Sense::click());
+            let exit_hover = ui.ctx().animate_bool_with_time(
+                exit_resp.id.with("exit_hover"),
+                exit_resp.hovered(),
+                theme::MOTION_FAST,
+            );
+            if exit_hover > 0.0 {
                 ui.painter().rect_filled(
                     exit_rect,
                     CornerRadius::same(theme::RADIUS_SM),
-                    p.surface_alt,
+                    theme::alpha(p.surface_alt, (exit_hover * 255.0) as u8),
                 );
             }
-            let power_color = p.text;
             let power_rect = egui::Rect::from_center_size(
-                egui::Pos2::new(exit_rect.left() + 14.0, exit_rect.center().y),
-                egui::Vec2::splat(16.0),
+                egui::Pos2::new(exit_rect.left() + 19.0, exit_rect.center().y),
+                egui::Vec2::splat(14.0),
             );
-            widgets::paint_icon(ui, power_rect, Icon::Power, power_color);
-            let exit_galley = ui.painter().layout_no_wrap(
-                "Exit Deryxen".to_string(),
-                theme::font_semibold(14.0),
+            widgets::paint_icon_painter(
+                ui.painter().with_clip_rect(exit_rect),
+                power_rect,
+                Icon::Power,
+                soft_icon,
+            );
+            let exit_galley = widgets::layout_tracked(
+                ui.painter(),
+                "Exit Deryxen",
+                theme::font_medium(14.0),
                 p.text,
+                0.0,
             );
             ui.painter().galley(
                 egui::Pos2::new(
@@ -1411,109 +1644,11 @@ impl DeryxenApp {
             {
                 self.request_full_exit(ui.ctx());
             }
-            ui.add_space(16.0);
+            ui.add_space(12.0);
 
-            let card_w = ui.available_width();
-            egui::Frame::new()
-                .fill(p.bg)
-                .stroke(Stroke::new(1.0_f32, p.border))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(14))
-                .show(ui, |ui| {
-                    ui.set_width((card_w - 30.0).max(0.0));
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        let (logo, _) =
-                            ui.allocate_exact_size(egui::Vec2::splat(42.0), egui::Sense::hover());
-                        let painter = ui.painter().clone();
-                        painter.rect_filled(logo, CornerRadius::same(11), p.accent);
-                        painter.text(
-                            logo.center(),
-                            Align2::CENTER_CENTER,
-                            "D",
-                            theme::font_bold(25.0),
-                            p.on_accent,
-                        );
-                        let badge_c = egui::Pos2::new(logo.right() - 3.0, logo.bottom() - 3.0);
-                        painter.circle_filled(badge_c, 10.5, p.bg);
-                        painter.circle_filled(badge_c, 8.5, p.success);
-                        widgets::paint_icon_painter(
-                            painter.with_clip_rect(egui::Rect::from_center_size(
-                                badge_c,
-                                egui::Vec2::splat(11.0),
-                            )),
-                            egui::Rect::from_center_size(badge_c, egui::Vec2::splat(10.0)),
-                            Icon::Check,
-                            p.on_accent,
-                        );
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            widgets::label(ui, "Deryxen", theme::font_regular(12.5), p.text_muted);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                widgets::label(ui, "v", theme::font_regular(13.0), p.text_muted);
-                                widgets::label(
-                                    ui,
-                                    deryxen_core::VERSION,
-                                    theme::font_bold(25.0),
-                                    p.text,
-                                );
-                            });
-                        });
-                    });
-                    ui.add_space(14.0);
-                    let tile_w = ((ui.available_width() - 16.0) / 3.0).floor();
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        sidebar_badge(
-                            ui,
-                            &p,
-                            Icon::Shield,
-                            "Admin",
-                            p.success,
-                            p.success_soft,
-                            tile_w,
-                        );
-                        sidebar_badge(
-                            ui,
-                            &p,
-                            Icon::Memory,
-                            "x64",
-                            p.accent_text,
-                            p.accent_soft,
-                            tile_w,
-                        );
-                        sidebar_badge(
-                            ui,
-                            &p,
-                            Icon::Dashboard,
-                            "Win 11",
-                            p.text,
-                            p.surface_alt,
-                            tile_w,
-                        );
-                    });
-                    ui.add_space(14.0);
-                    let (line, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), 1.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(line, 0.0, p.divider);
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        widgets::label(
-                            ui,
-                            "Windows build",
-                            theme::font_regular(12.5),
-                            p.text_muted,
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let build = deryxen_core::system_facts::windows_build()
-                                .unwrap_or_else(|| "Unavailable".to_string());
-                            widgets::label(ui, build, theme::font_semibold(12.5), p.text);
-                        });
-                    });
-                });
+            let build = deryxen_core::system_facts::windows_build()
+                .unwrap_or_else(|| "Unavailable".to_string());
+            sidebar_version_card(ui, &p, w, &build);
 
             // Unobtrusive update hint. A click opens Settings -> About.
             if self.update_available() {
@@ -1584,22 +1719,53 @@ impl DeryxenApp {
             (tone, text)
         };
 
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            widgets::label(ui, "Deryxen", theme::font_regular(13.5), p.text_muted);
-            let (chev, _) = ui.allocate_exact_size(egui::Vec2::splat(11.0), egui::Sense::hover());
-            widgets::paint_icon(ui, chev, Icon::ChevronRight, p.text_muted);
-            widgets::label(ui, self.screen.label(), theme::font_medium(13.5), p.text);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                widgets::icon_pill(ui, Icon::Battery, &bat_text, bat_tone, &p);
-                widgets::icon_pill(ui, Icon::Memory, &ram_text, mem_tone, &p);
-                if self.cleaning {
-                    ui.spinner();
-                    widgets::label(ui, "Optimizing", theme::font_medium(12.0), p.accent_text);
-                }
-                let _ = ram_color;
-            });
+        // 56 px bar with a 1 px bottom rule; content inset 32 px like the page.
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::hover());
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.bottom() - 1.0),
+                rect.right_bottom(),
+            ),
+            0.0,
+            p.surface,
+        );
+        let inner = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 32.0, rect.top()),
+            egui::pos2(rect.right() - 32.0, rect.bottom() - 1.0),
+        );
+        let mut bar = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        bar.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+        widgets::label_tracked(
+            &mut bar,
+            "Deryxen",
+            theme::font_regular(14.0),
+            p.text_faint,
+            0.0,
+        );
+        let chevron_color = widgets::blend(p.text_faint, p.bg, 0.35);
+        let (chev, _) = bar.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+        widgets::paint_icon(&bar, chev, Icon::ChevronRight, chevron_color);
+        widgets::label_tracked(
+            &mut bar,
+            self.screen.label(),
+            theme::font_medium(14.0),
+            p.text,
+            0.0,
+        );
+        bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            widgets::icon_pill(ui, Icon::Battery, &bat_text, bat_tone, &p);
+            widgets::icon_pill(ui, Icon::Memory, &ram_text, mem_tone, &p);
+            if self.cleaning {
+                ui.spinner();
+                widgets::label(ui, "Optimizing", theme::font_medium(12.0), p.accent_text);
+            }
+            let _ = ram_color;
         });
     }
 

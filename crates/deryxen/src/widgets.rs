@@ -53,6 +53,47 @@ pub fn label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32)
     ui.add(egui::Label::new(RichText::new(text.into()).font(font).color(color)).selectable(false))
 }
 
+/// Lay out one line of text with design tracking (letter spacing in px).
+pub fn layout_tracked(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    tracking: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    if tracking != 0.0 {
+        for section in &mut job.sections {
+            section.format.extra_letter_spacing = tracking;
+        }
+    }
+    painter.layout_job(job)
+}
+
+/// Single-line label with design tracking (letter spacing in px).
+pub fn label_tracked(
+    ui: &mut Ui,
+    text: impl Into<String>,
+    font: FontId,
+    color: Color32,
+    tracking: f32,
+) -> Response {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
+    if tracking != 0.0 {
+        for section in &mut job.sections {
+            section.format.extra_letter_spacing = tracking;
+        }
+    }
+    ui.add(egui::Label::new(job).selectable(false))
+}
+
+/// Linear blend between two colors (t = 0 gives `a`, t = 1 gives `b`).
+pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
 pub fn heading(ui: &mut Ui, text: &str, p: &Palette) {
     label(ui, text, font_semibold(26.0), p.text);
 }
@@ -158,24 +199,33 @@ pub fn status_pill(ui: &mut Ui, text: &str, tone: Tone, p: &Palette) -> Response
 }
 
 /// Rounded status pill with a leading icon, as used in the top bar and cards.
+/// Design: 28 px tall, 10 px side padding, 6 px gap, 12 px icon, 1 px outline.
 pub fn icon_pill(ui: &mut Ui, icon: Icon, text: &str, tone: Tone, p: &Palette) -> Response {
     let (fill, color) = tone_colors(tone, p);
+    let icon_color = tone_solid(tone, p);
+    let border = tone_border(tone, p);
     let galley = ui
         .painter()
-        .layout_no_wrap(text.to_string(), font_semibold(12.0), color);
-    let height = 32.0_f32;
-    let icon_w = 15.0_f32;
+        .layout_no_wrap(text.to_string(), font_medium(12.0), color);
+    let height = 28.0_f32;
+    let icon_w = 12.0_f32;
     let gap = 6.0_f32;
-    let pad = 12.0_f32;
+    let pad = 10.0_f32;
     let size = Vec2::new(galley.size().x + icon_w + gap + pad * 2.0, height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(16), fill);
+    painter.rect_filled(rect, CornerRadius::same(14), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(14),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
     let icon_rect = Rect::from_center_size(
         Pos2::new(rect.left() + pad + icon_w / 2.0, rect.center().y),
         Vec2::splat(icon_w),
     );
-    paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, color);
+    paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, icon_color);
     let pos = Pos2::new(
         rect.left() + pad + icon_w + gap,
         rect.center().y - galley.size().y / 2.0,
@@ -195,13 +245,53 @@ pub enum Tone {
 }
 
 pub fn tone_colors(tone: Tone, p: &Palette) -> (Color32, Color32) {
-    match tone {
-        Tone::Accent => (p.accent_soft, p.accent_text),
+    // Design pills pair a deep tinted fill with a lighter text tone and a
+    // solid-tone icon (warning-700 text on warning-600 icon, and so on).
+    let (fill, solid) = match tone {
+        Tone::Accent => (p.accent_soft, p.accent),
         Tone::Info => (p.info_soft, p.info),
         Tone::Success => (p.success_soft, p.success),
         Tone::Warning => (p.warning_soft, p.warning),
         Tone::Danger => (p.danger_soft, p.danger),
-        Tone::Neutral => (p.surface_alt, p.text_muted),
+        Tone::Neutral => (p.surface, p.text_muted),
+    };
+    let text = if tone == Tone::Neutral {
+        if p.is_dark {
+            blend(p.text_muted, p.text, 0.55)
+        } else {
+            p.text_muted
+        }
+    } else if p.is_dark {
+        blend(solid, Color32::WHITE, 0.30)
+    } else if tone == Tone::Accent || tone == Tone::Info {
+        p.accent_text
+    } else {
+        solid
+    };
+    (fill, text)
+}
+
+/// Solid tone color used for pill icons and progress fills.
+pub fn tone_solid(tone: Tone, p: &Palette) -> Color32 {
+    match tone {
+        Tone::Accent => p.accent,
+        Tone::Info => p.accent,
+        Tone::Success => p.success,
+        Tone::Warning => p.warning,
+        Tone::Danger => p.danger,
+        Tone::Neutral => p.text_muted,
+    }
+}
+
+/// 1 px outline that belongs to a tone (design-y200 borders, neutral-300 for neutral).
+pub fn tone_border(tone: Tone, p: &Palette) -> Color32 {
+    match tone {
+        Tone::Accent => p.brand_border_strong,
+        Tone::Info => p.brand_border,
+        Tone::Success => blend(p.success_soft, p.success, 0.12),
+        Tone::Warning => blend(p.warning_soft, p.warning, 0.12),
+        Tone::Danger => blend(p.danger_soft, p.danger, 0.14),
+        Tone::Neutral => p.border_strong,
     }
 }
 
@@ -337,11 +427,11 @@ fn button_impl(
     min_width: f32,
     fill_width: bool,
 ) -> Response {
-    let font = font_semibold(14.0);
+    let font = font_medium(14.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
-    let icon_w = if icon.is_some() { 16.0 } else { 0.0 };
-    let gap = if icon.is_some() { 7.0 } else { 0.0 };
-    let pad = 14.0;
+    let icon_w = if icon.is_some() { 14.0 } else { 0.0 };
+    let gap = if icon.is_some() { 8.0 } else { 0.0 };
+    let pad = 12.0;
     let width = if fill_width {
         ui.available_width().max(40.0)
     } else {
@@ -349,8 +439,8 @@ fn button_impl(
             .max(min_width)
             .max(40.0)
     };
-    let height = 36.0;
-    let radius = RADIUS_MD;
+    let height = 32.0;
+    let radius = RADIUS_SM;
     let sense = if enabled {
         Sense::click()
     } else {
@@ -374,7 +464,7 @@ fn button_impl(
     if let Some(icon) = icon {
         let icon_rect = Rect::from_center_size(
             Pos2::new(start_x + icon_w / 2.0, rect.center().y),
-            Vec2::splat(15.0),
+            Vec2::splat(14.0),
         );
         paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, text_color);
     }
@@ -398,9 +488,9 @@ fn button_impl(
     }
 }
 
-/// Tall full-width action button for the Overview Quick actions card.
-/// The primary style centres icon and label; lighter styles keep the icon at
-/// the left edge and centre the label, like the design reference.
+/// Full-width action button for the Overview Quick actions card.
+/// Design: the primary style is 40 px tall with centred icon and label; the
+/// secondary rows are 36 px tall with a left-aligned 14 px icon and label.
 pub fn quick_button(
     ui: &mut Ui,
     text: &str,
@@ -409,10 +499,10 @@ pub fn quick_button(
     p: &Palette,
     enabled: bool,
 ) -> Response {
-    let font = font_semibold(14.0);
+    let font = font_medium(14.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
     let width = ui.available_width().max(40.0);
-    let height = if kind == BtnKind::Primary { 46.0 } else { 40.0 };
+    let height = if kind == BtnKind::Primary { 40.0 } else { 36.0 };
     let sense = if enabled {
         Sense::click()
     } else {
@@ -423,7 +513,7 @@ pub fn quick_button(
     let pressed = enabled && response.is_pointer_button_down_on();
     let (fill, text_color, border) = button_colors(kind, p, hovered, pressed, enabled);
     let painter = ui.painter();
-    let radius = CornerRadius::same(RADIUS_MD);
+    let radius = CornerRadius::same(RADIUS_SM);
     if fill != Color32::TRANSPARENT {
         painter.rect_filled(rect, radius, fill);
     }
@@ -431,30 +521,32 @@ pub fn quick_button(
         painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
     }
     if kind == BtnKind::Primary {
-        let content_w = galley.size().x + 16.0 + 8.0;
+        let content_w = galley.size().x + 14.0 + 8.0;
         let start_x = rect.center().x - content_w / 2.0;
         let icon_rect =
-            Rect::from_center_size(Pos2::new(start_x + 8.0, rect.center().y), Vec2::splat(16.0));
+            Rect::from_center_size(Pos2::new(start_x + 7.0, rect.center().y), Vec2::splat(14.0));
         paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, text_color);
         painter.galley(
             Pos2::new(
-                start_x + 16.0 + 8.0,
+                start_x + 14.0 + 8.0,
                 rect.center().y - galley.size().y / 2.0,
             ),
             galley,
             text_color,
         );
     } else {
+        let icon_color = if p.is_dark {
+            blend(p.text_muted, p.text, 0.5)
+        } else {
+            text_color
+        };
         let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.left() + 28.0, rect.center().y),
-            Vec2::splat(16.0),
+            Pos2::new(rect.left() + 19.0, rect.center().y),
+            Vec2::splat(14.0),
         );
-        paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, text_color);
+        paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, icon_color);
         painter.galley(
-            Pos2::new(
-                rect.center().x - galley.size().x / 2.0,
-                rect.center().y - galley.size().y / 2.0,
-            ),
+            Pos2::new(rect.left() + 34.0, rect.center().y - galley.size().y / 2.0),
             galley,
             text_color,
         );
@@ -1263,7 +1355,7 @@ pub fn stacked_bar(
 /// Sidebar navigation item. Returns the click response.
 pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette) -> Response {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 38.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
     let hovered = response.hovered();
     let t_hover = ui
         .ctx()
@@ -1272,29 +1364,24 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
         .ctx()
         .animate_bool_with_time(response.id.with("sel"), selected, MOTION_STANDARD);
     let painter = ui.painter();
+    // Design rows: 36 px tall, 6 px corners, neutral-100 hover and neutral-200
+    // selected fill with a 3 x 16 px accent bar.
     if t_hover > 0.0 && !selected {
         painter.rect_filled(
             rect,
-            CornerRadius::same(RADIUS_MD),
-            alpha(p.surface_hover, (t_hover * 255.0) as u8),
+            CornerRadius::same(RADIUS_SM),
+            alpha(p.surface, (t_hover * 255.0) as u8),
         );
     }
     if t_sel > 0.0 {
         painter.rect_filled(
             rect,
-            CornerRadius::same(RADIUS_MD),
+            CornerRadius::same(RADIUS_SM),
             alpha(p.surface_alt, (t_sel * 255.0) as u8),
         );
-        if t_hover > 0.0 {
-            painter.rect_filled(
-                rect,
-                CornerRadius::same(RADIUS_MD),
-                alpha(p.surface_hover, (t_sel * t_hover * 255.0) as u8),
-            );
-        }
         let pill = Rect::from_min_size(
-            rect.left_top() + Vec2::new(14.0, (rect.height() - 18.0) / 2.0),
-            Vec2::new(4.0, 18.0),
+            rect.left_top() + Vec2::new(12.0, (rect.height() - 16.0) / 2.0),
+            Vec2::new(3.0, 16.0),
         );
         painter.rect_filled(
             pill,
@@ -1310,26 +1397,32 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
     // The selected row carries the accent bar, so its icon and label sit
     // further right, like the design reference.
     let (icon_x, text_x) = if selected {
-        (rect.left() + 40.0, rect.left() + 62.0)
+        (rect.left() + 35.0, rect.left() + 55.0)
     } else {
-        (rect.left() + 23.0, rect.left() + 46.0)
+        (rect.left() + 20.0, rect.left() + 40.0)
     };
-    let icon_rect = Rect::from_center_size(Pos2::new(icon_x, rect.center().y), Vec2::splat(17.0));
-    paint_icon_painter(
-        painter.with_clip_rect(rect),
-        icon_rect,
-        icon,
-        if selected { p.accent } else { color },
-    );
-    painter.text(
-        Pos2::new(text_x, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        if selected {
-            font_medium(13.5)
-        } else {
-            font_regular(13.5)
-        },
+    let icon_color = if selected {
+        p.accent
+    } else if hovered {
+        p.text_muted
+    } else {
+        p.text_faint
+    };
+    let icon_rect = Rect::from_center_size(Pos2::new(icon_x, rect.center().y), Vec2::splat(16.0));
+    paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, icon_color);
+    painter.galley(
+        Pos2::new(text_x, rect.center().y - 10.0),
+        layout_tracked(
+            painter,
+            text,
+            if selected {
+                font_medium(14.0)
+            } else {
+                font_regular(14.0)
+            },
+            color,
+            0.0,
+        ),
         color,
     );
     if response.has_focus() {

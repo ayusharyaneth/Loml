@@ -15,103 +15,129 @@ use std::time::{Duration, Instant};
 /// Horizontal space between cards in the Overview grid.
 const GRID_GAP: f32 = 16.0;
 /// Vertical space between card rows in the Overview grid.
-const GRID_GAP_Y: f32 = 18.0;
-/// Inner padding of every Overview card.
-const CARD_PAD: f32 = 20.0;
+const GRID_GAP_Y: f32 = 16.0;
+/// Inner padding of every Overview card (20 px sides, 16 px top and bottom).
+const CARD_PAD_X: f32 = 20.0;
+const CARD_PAD_Y: f32 = 16.0;
 /// Corner radius of every Overview card.
-const CARD_RADIUS: u8 = 10;
+const CARD_RADIUS: u8 = 8;
 
 impl DeryxenApp {
     pub(crate) fn dashboard_ui(&mut self, ui: &mut Ui) {
         let p = self.palette.clone();
         self.sample_cpu_history();
 
-        // Page header: title, subtitle and action buttons, like the reference.
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                widgets::label(ui, "Overview", font_bold(32.0), p.text);
-                widgets::label(
+        // Page header (design: 56 px tall): 24/32 semibold title, 14/20 muted
+        // subtitle 4 px below, and 32 px action buttons aligned to the bottom edge.
+        let (head_rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 56.0), Sense::hover());
+        {
+            let painter = ui.painter().with_clip_rect(head_rect);
+            let title =
+                widgets::layout_tracked(&painter, "Overview", font_semibold(24.0), p.text, -0.48);
+            painter.galley(
+                Pos2::new(
+                    head_rect.left(),
+                    head_rect.top() + 16.0 - title.size().y / 2.0,
+                ),
+                title,
+                p.text,
+            );
+            let sub = widgets::layout_tracked(
+                &painter,
+                Screen::Dashboard.subtitle(),
+                font_regular(14.0),
+                p.text_muted,
+                0.0,
+            );
+            painter.galley(
+                Pos2::new(
+                    head_rect.left(),
+                    head_rect.top() + 46.0 - sub.size().y / 2.0,
+                ),
+                sub,
+                p.text_muted,
+            );
+        }
+        let mut actions = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("dashboard_actions")
+                .max_rect(Rect::from_min_max(
+                    Pos2::new(
+                        head_rect.left() + head_rect.width() * 0.5,
+                        head_rect.top() + 24.0,
+                    ),
+                    head_rect.right_bottom(),
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        actions.spacing_mut().item_spacing.x = 8.0;
+        {
+            let ui = &mut actions;
+            if self.dashboard_edit {
+                if widgets::button_ex(
                     ui,
-                    Screen::Dashboard.subtitle(),
-                    font_regular(14.5),
-                    p.text_muted,
-                );
-            });
-            // The action buttons sit lower than the title, level with the
-            // subtitle, like the design reference.
-            ui.vertical(|ui| {
-                ui.add_space(27.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 36.0),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        if self.dashboard_edit {
-                            if widgets::button_ex(
-                                ui,
-                                "Done",
-                                Some(Icon::Check),
-                                BtnKind::Primary,
-                                &p,
-                                true,
-                                0.0,
-                            )
-                            .clicked()
-                            {
-                                self.settings.dashboard.blocks = self.dashboard_draft.clone();
-                                self.dashboard_edit = false;
-                                self.dashboard_add_open = false;
-                                self.save_settings();
-                            }
-                            if widgets::button_ex(
-                                ui,
-                                "Cancel",
-                                Some(Icon::Close),
-                                BtnKind::Secondary,
-                                &p,
-                                true,
-                                0.0,
-                            )
-                            .clicked()
-                            {
-                                self.dashboard_edit = false;
-                                self.dashboard_draft.clear();
-                                self.dashboard_add_open = false;
-                            }
-                            if widgets::button_ex(
-                                ui,
-                                "Restore default",
-                                Some(Icon::Restart),
-                                BtnKind::Ghost,
-                                &p,
-                                true,
-                                0.0,
-                            )
-                            .clicked()
-                            {
-                                self.dashboard_draft = settings::default_dashboard_blocks();
-                            }
-                        } else if widgets::button_ex(
-                            ui,
-                            "Edit dashboard",
-                            Some(Icon::Pencil),
-                            BtnKind::Secondary,
-                            &p,
-                            true,
-                            0.0,
-                        )
-                        .clicked()
-                        {
-                            self.dashboard_edit = true;
-                            self.dashboard_draft = self.settings.dashboard.blocks.clone();
-                            self.dashboard_add_open = false;
-                        }
-                    },
-                );
-            });
-        });
+                    "Done",
+                    Some(Icon::Check),
+                    BtnKind::Primary,
+                    &p,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.settings.dashboard.blocks = self.dashboard_draft.clone();
+                    self.dashboard_edit = false;
+                    self.dashboard_add_open = false;
+                    self.save_settings();
+                }
+                if widgets::button_ex(
+                    ui,
+                    "Cancel",
+                    Some(Icon::Close),
+                    BtnKind::Secondary,
+                    &p,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.dashboard_edit = false;
+                    self.dashboard_draft.clear();
+                    self.dashboard_add_open = false;
+                }
+                if widgets::button_ex(
+                    ui,
+                    "Restore default",
+                    Some(Icon::Restart),
+                    BtnKind::Ghost,
+                    &p,
+                    true,
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.dashboard_draft = settings::default_dashboard_blocks();
+                }
+            } else if widgets::button_ex(
+                ui,
+                "Edit dashboard",
+                Some(Icon::Pencil),
+                BtnKind::Secondary,
+                &p,
+                true,
+                0.0,
+            )
+            .clicked()
+            {
+                self.dashboard_edit = true;
+                self.dashboard_draft = self.settings.dashboard.blocks.clone();
+                self.dashboard_add_open = false;
+            }
+        }
 
-        ui.add_space(26.0);
+        // 8 px header bottom padding + 16 px gap to the grid.
+        ui.add_space(24.0);
 
         if !self.elevated {
             if super::admin_banner(ui, &p) {
@@ -226,9 +252,9 @@ impl DeryxenApp {
 
     fn render_grid_block(&mut self, ui: &mut Ui, p: &Palette, id: &str, w: f32, min_h: f32) {
         dash_card(p).show(ui, |ui| {
-            ui.set_min_width((w - CARD_PAD * 2.0).max(0.0));
+            ui.set_min_width((w - CARD_PAD_X * 2.0).max(0.0));
             if min_h > 0.0 {
-                ui.set_min_height((min_h - CARD_PAD * 2.0).max(0.0));
+                ui.set_min_height((min_h - CARD_PAD_Y * 2.0).max(0.0));
             }
             self.render_dashboard_block(ui, p, id);
         });
@@ -406,7 +432,7 @@ impl DeryxenApp {
 
     fn block_system_overview(&mut self, ui: &mut Ui, p: &Palette) {
         card_header(ui, p, Icon::Monitor, "System overview", "", None);
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         let device = std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "This PC".to_string());
@@ -429,30 +455,42 @@ impl DeryxenApp {
             ("Installed RAM", ram),
             ("Drives", format!("{} available", drives.len())),
         ];
+        // Five equal columns, 24 px apart, a 1 px rule on the right of columns
+        // 1-4, 12/16 labels 4 px above 14/20 medium values (design row: 40 px).
         let inner = ui.available_width();
-        let sep = 33.0_f32;
-        let col_w = ((inner - sep * 4.0) / 5.0).max(60.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for (i, (key, value)) in items.into_iter().enumerate() {
-                if i > 0 {
-                    ui.add_space(16.0);
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 38.0), Sense::hover());
-                    ui.painter().rect_filled(r, 0.0, p.divider);
-                    ui.add_space(16.0);
-                }
-                ui.allocate_ui_with_layout(
-                    Vec2::new(col_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(col_w);
-                        widgets::label(ui, key, font_regular(12.0), p.text_muted);
-                        ui.add_space(3.0);
-                        widgets::label(ui, value, font_semibold(15.0), p.text);
-                    },
+        let gap = 24.0_f32;
+        let col_w = ((inner - gap * 4.0) / 5.0).max(40.0);
+        let (row_rect, _) = ui.allocate_exact_size(Vec2::new(inner, 40.0), Sense::hover());
+        let painter = ui.painter();
+        for (i, (key, value)) in items.into_iter().enumerate() {
+            let col = Rect::from_min_size(
+                Pos2::new(row_rect.left() + i as f32 * (col_w + gap), row_rect.top()),
+                Vec2::new(col_w, 40.0),
+            );
+            let cp = painter.with_clip_rect(col);
+            let k = widgets::layout_tracked(&cp, key, font_regular(12.0), p.text_faint, 0.0);
+            cp.galley(
+                Pos2::new(col.left(), col.top() + 8.0 - k.size().y / 2.0),
+                k,
+                p.text_faint,
+            );
+            let v = widgets::layout_tracked(&cp, &value, font_medium(14.0), p.text, 0.0);
+            cp.galley(
+                Pos2::new(col.left(), col.top() + 30.0 - v.size().y / 2.0),
+                v,
+                p.text,
+            );
+            if i < 4 {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(col.right(), col.top()),
+                        Vec2::new(1.0, col.height()),
+                    ),
+                    0.0,
+                    p.border,
                 );
             }
-        });
+        }
     }
 
     fn block_memory(&mut self, ui: &mut Ui, p: &Palette) {
@@ -463,7 +501,7 @@ impl DeryxenApp {
             None
         };
         card_header(ui, p, Icon::Memory, "Memory usage", "", badge);
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         if mem.total_bytes == 0 {
             widgets::label(ui, "Unavailable", font_semibold(22.0), p.text);
             widgets::label(
@@ -481,15 +519,15 @@ impl DeryxenApp {
             format::bytes(mem.total_bytes)
         );
         big_stat_row(ui, &format!("{pct:.0}%"), &detail, p);
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         let color = if pct >= 90.0 { p.danger } else { p.warning };
-        widgets::progress_bar(ui, pct / 100.0, color, p, 8.0, 0.0);
-        ui.add_space(14.0);
+        widgets::progress_bar(ui, pct / 100.0, color, p, 6.0, 0.0);
+        ui.add_space(12.0);
         hairline(ui, p);
         ui.add_space(12.0);
-        let col_w = ((ui.available_width() - GRID_GAP) / 2.0).max(60.0);
+        let col_w = ((ui.available_width() - 24.0) / 2.0).max(60.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GRID_GAP;
+            ui.spacing_mut().item_spacing.x = 24.0;
             mini_stat(
                 ui,
                 p,
@@ -533,26 +571,28 @@ impl DeryxenApp {
             "",
             Some(("Live", Tone::Accent, Icon::Pulse)),
         );
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         let cpu = crate::watcher::latest_cpu().unwrap_or_default();
         match cpu.cpu_rounded() {
             Some(pct) => {
                 big_stat_row(ui, &format!("{pct}%"), &detail, p);
-                ui.add_space(10.0);
-                let color = if pct >= 90 { p.danger } else { p.accent };
-                widgets::progress_bar(ui, pct as f32 / 100.0, color, p, 8.0, 0.0);
                 ui.add_space(12.0);
-                cpu_sparkline(ui, &self.cpu_history, p, 36.0);
-                ui.add_space(5.0);
+                let color = if pct >= 90 { p.danger } else { p.accent };
+                widgets::progress_bar(ui, pct as f32 / 100.0, color, p, 6.0, 0.0);
+                ui.add_space(12.0);
+                hairline(ui, p);
+                ui.add_space(12.0);
+                cpu_sparkline(ui, &self.cpu_history, p, 32.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    widgets::label(ui, "Last 60 seconds", font_regular(11.5), p.text_muted);
+                    widgets::label(ui, "Last 60 seconds", font_regular(12.0), p.text_faint);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let peak = self.cpu_history.iter().cloned().fold(0.0_f32, f32::max);
                         widgets::label(
                             ui,
                             format!("Peak {peak:.0}%"),
-                            font_regular(11.5),
-                            p.text_muted,
+                            font_regular(12.0),
+                            p.text_faint,
                         );
                     });
                 });
@@ -580,7 +620,7 @@ impl DeryxenApp {
             &format!("{} drives detected", drives.len()),
             None,
         );
-        ui.add_space(20.0);
+        ui.add_space(16.0);
         if drives.is_empty() {
             widgets::empty_state(ui, "No drives", "No storage devices were reported.", p);
             return;
@@ -598,10 +638,10 @@ impl DeryxenApp {
             } else if pct >= 0.75 {
                 p.warning
             } else {
-                p.accent
+                p.accent_dim
             };
             ui.horizontal(|ui| {
-                widgets::label(ui, drive_display_name(drive), font_semibold(15.0), p.text);
+                widgets::label(ui, drive_display_name(drive), font_medium(14.0), p.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     widgets::label(
                         ui,
@@ -610,17 +650,17 @@ impl DeryxenApp {
                             format::bytes(drive.used_bytes),
                             format::bytes(drive.total_bytes)
                         ),
-                        font_regular(13.5),
+                        font_regular(14.0),
                         p.text_muted,
                     );
                 });
             });
-            ui.add_space(8.0);
-            widgets::progress_bar(ui, pct, color, p, 8.0, 0.0);
+            ui.add_space(6.0);
+            widgets::progress_bar(ui, pct, color, p, 6.0, 0.0);
             if idx + 1 < count {
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 hairline(ui, p);
-                ui.add_space(14.0);
+                ui.add_space(12.0);
             }
         }
     }
@@ -649,14 +689,14 @@ impl DeryxenApp {
             None
         };
         card_header(ui, p, Icon::Battery, "Battery", "", badge);
-        ui.add_space(12.0);
+        ui.add_space(16.0);
         let pct_text = match bat.percent {
             Some(v) => format!("{v}%"),
             None => "Unavailable".to_string(),
         };
         let eta = battery_eta_label(&bat);
         big_stat_row(ui, &pct_text, &eta, p);
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if let Some(v) = bat.percent {
             let color = if bat.charging || bat.full {
                 p.success
@@ -665,18 +705,18 @@ impl DeryxenApp {
             } else {
                 p.info
             };
-            widgets::progress_bar(ui, v as f32 / 100.0, color, p, 8.0, 0.0);
+            widgets::progress_bar(ui, v as f32 / 100.0, color, p, 6.0, 0.0);
         }
-        ui.add_space(14.0);
+        ui.add_space(12.0);
         hairline(ui, p);
         ui.add_space(12.0);
-        let col_w = ((ui.available_width() - GRID_GAP) / 2.0).max(60.0);
+        let col_w = ((ui.available_width() - 24.0) / 2.0).max(60.0);
         let health = match bat.health_percent {
             Some(h) => format!("{h:.0}% of design capacity"),
             None => "Unavailable".to_string(),
         };
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = GRID_GAP;
+            ui.spacing_mut().item_spacing.x = 24.0;
             power_source_stat(ui, p, bat.power_source.label(), col_w);
             mini_stat(ui, p, "Battery health", &health, col_w);
         });
@@ -691,7 +731,7 @@ impl DeryxenApp {
             "Frequently used tools",
             None,
         );
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         if widgets::quick_button(
             ui,
             "Optimize memory",
@@ -717,7 +757,7 @@ impl DeryxenApp {
         {
             self.screen = Screen::Memory;
         }
-        ui.add_space(9.0);
+        ui.add_space(8.0);
         if widgets::quick_button(
             ui,
             "Drive Cleaner",
@@ -730,7 +770,7 @@ impl DeryxenApp {
         {
             self.screen = Screen::DriveCleaner;
         }
-        ui.add_space(9.0);
+        ui.add_space(8.0);
         if widgets::quick_button(ui, "Settings", Icon::Settings, BtnKind::Secondary, p, true)
             .clicked()
         {
@@ -776,7 +816,7 @@ impl DeryxenApp {
             if auto { "On" } else { "Off" },
             if auto { Tone::Success } else { Tone::Neutral },
         );
-        ui.add_space(16.0);
+        ui.add_space(12.0);
         if widgets::button_wide(
             ui,
             "Open Memory Cleaner",
@@ -820,7 +860,7 @@ impl DeryxenApp {
             ("Not scanned", Tone::Neutral)
         };
         cleaner_inset(ui, p, &title, &sub, Icon::Drive, pill_text, pill_tone);
-        ui.add_space(16.0);
+        ui.add_space(12.0);
         if widgets::button_wide(
             ui,
             "Open Drive Cleaner",
@@ -844,13 +884,13 @@ impl DeryxenApp {
             "Runtime and app details",
             None,
         );
-        ui.add_space(30.0);
+        ui.add_space(16.0);
         let (elevation, elevation_color) = if self.elevated {
-            ("Administrator", p.success)
+            ("Administrator", widgets::tone_colors(Tone::Success, p).1)
         } else {
-            ("Standard user", p.warning)
+            ("Standard user", widgets::tone_colors(Tone::Warning, p).1)
         };
-        info_row(ui, "Elevation", elevation, elevation_color, p, false);
+        info_row(ui, "Elevation", elevation, elevation_color, p, true);
         info_row(
             ui,
             "Active processes",
@@ -869,7 +909,7 @@ impl DeryxenApp {
                 true,
             );
         }
-        info_row(ui, "App version", deryxen_core::VERSION, p.text, p, true);
+        info_row(ui, "App version", deryxen_core::VERSION, p.text, p, false);
     }
 }
 
@@ -877,21 +917,26 @@ impl DeryxenApp {
 // Layout helpers
 // ----------------------------------------------------------------------
 
-/// Overview card surface: flat fill, hairline border, 10 px corners, roomy padding.
+/// Overview card surface: flat fill, hairline border, 8 px corners, 20/16 padding.
 fn dash_card(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.surface)
         .stroke(egui::Stroke::new(1.0_f32, p.border))
         .corner_radius(CornerRadius::same(CARD_RADIUS))
-        .inner_margin(egui::Margin::same(CARD_PAD as i8))
+        .inner_margin(egui::Margin {
+            left: CARD_PAD_X as i8,
+            right: CARD_PAD_X as i8,
+            top: CARD_PAD_Y as i8,
+            bottom: CARD_PAD_Y as i8,
+        })
 }
 
 /// Darker inset box used inside the Memory Cleaner and Drive Cleaner cards.
 fn inset_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(if p.is_dark { p.bg } else { p.surface_alt })
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(14, 12))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(12, 10))
 }
 
 /// Status inset box shared by Memory Cleaner and Drive Cleaner. A fixed inner
@@ -906,13 +951,14 @@ fn cleaner_inset(
     pill_text: &str,
     pill_tone: Tone,
 ) {
+    // Design: 94 px outer box, 12/10 padding, so the inner row is a fixed 74 px.
     inset_frame(p).show(ui, |ui| {
         ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 76.0),
+            Vec2::new(ui.available_width(), 74.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                let pill_w = pill_text.chars().count() as f32 * 7.2 + 44.0;
+                let pill_w = pill_text.chars().count() as f32 * 7.0 + 38.0;
                 let text_w = (ui.available_width() - pill_w - 12.0).max(90.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(text_w, 0.0),
@@ -921,7 +967,7 @@ fn cleaner_inset(
                         ui.set_width(text_w);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(title).font(font_semibold(15.0)).color(p.text),
+                                RichText::new(title).font(font_medium(14.0)).color(p.text),
                             )
                             .wrap(),
                         );
@@ -929,8 +975,8 @@ fn cleaner_inset(
                         ui.add(
                             egui::Label::new(
                                 RichText::new(detail)
-                                    .font(font_regular(12.5))
-                                    .color(p.text_muted),
+                                    .font(font_regular(12.0))
+                                    .color(p.text_faint),
                             )
                             .wrap(),
                         );
@@ -949,17 +995,20 @@ fn hairline(ui: &mut Ui, p: &Palette) {
     ui.painter().rect_filled(rect, 0.0, p.divider);
 }
 
+/// Outer card heights from the design grid (border box, 1 px border included).
 fn block_min_height(id: &str) -> f32 {
     match id {
-        "system_overview" => 120.0,
-        "memory" | "cpu" | "battery" => 240.0,
-        "storage" | "quick_actions" => 287.0,
-        "memory_cleaner" | "drive_cleaner" | "system_info" => 244.0,
+        "system_overview" => 109.0,
+        "memory" | "cpu" | "battery" => 218.0,
+        "storage" | "quick_actions" => 261.0,
+        "memory_cleaner" | "drive_cleaner" | "system_info" => 223.0,
         _ => 0.0,
     }
 }
 
-/// Card header: line icon, title, optional subtitle and optional right pill.
+/// Card header: 16 px icon 12 px before a 15/20 semibold title (tracking -0.075)
+/// and an optional 12/16 muted caption directly below (36 px tall with caption,
+/// 20 px without), plus an optional right-aligned 28 px pill centred on the header.
 fn card_header(
     ui: &mut Ui,
     p: &Palette,
@@ -968,83 +1017,158 @@ fn card_header(
     subtitle: &str,
     badge: Option<(&str, Tone, Icon)>,
 ) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-        widgets::paint_icon(ui, icon_rect, icon, p.text_muted);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            widgets::label(ui, title, font_semibold(15.5), p.text);
-            if !subtitle.is_empty() {
-                widgets::label(ui, subtitle, font_regular(12.5), p.text_muted);
-            }
-        });
-        if let Some((text, tone, badge_icon)) = badge {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                widgets::icon_pill(ui, badge_icon, text, tone, p);
-            });
-        }
-    });
-}
-
-/// Large headline value on the left and a muted detail line on the right.
-fn big_stat_row(ui: &mut Ui, big: &str, right: &str, p: &Palette) {
-    ui.horizontal(|ui| {
-        widgets::label(ui, big, font_bold(44.0), p.text);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if !right.is_empty() {
-                widgets::label(ui, right, font_regular(15.5), p.text_muted);
-            }
-        });
-    });
-}
-
-fn mini_stat(ui: &mut Ui, p: &Palette, key: &str, value: &str, width: f32) {
-    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
-        ui.set_width(width);
-        widgets::label(ui, key, font_regular(12.0), p.text_muted);
-        ui.add_space(3.0);
-        ui.add(
-            egui::Label::new(RichText::new(value).font(font_semibold(15.0)).color(p.text))
-                .selectable(false)
-                .wrap(),
+    let has_sub = !subtitle.is_empty();
+    let h = if has_sub { 36.0 } else { 20.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+    {
+        let painter = ui.painter().with_clip_rect(rect);
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + 8.0, rect.center().y),
+            Vec2::splat(16.0),
         );
-    });
+        widgets::paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, p.text_faint);
+        let tx = rect.left() + 28.0;
+        let tg = widgets::layout_tracked(&painter, title, font_semibold(15.0), p.text, -0.075);
+        painter.galley(
+            Pos2::new(tx, rect.top() + 10.0 - tg.size().y / 2.0),
+            tg,
+            p.text,
+        );
+        if has_sub {
+            let sg =
+                widgets::layout_tracked(&painter, subtitle, font_regular(12.0), p.text_muted, 0.0);
+            painter.galley(
+                Pos2::new(tx, rect.top() + 28.0 - sg.size().y / 2.0),
+                sg,
+                p.text_muted,
+            );
+        }
+    }
+    if let Some((text, tone, badge_icon)) = badge {
+        let mut right = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("card_header_pill")
+                .max_rect(rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        widgets::icon_pill(&mut right, badge_icon, text, tone, p);
+    }
 }
 
+/// Large 34/40 semibold metric (tracking -1.02) on the left and a 14/20 muted
+/// detail line on the right, sitting 4 px above the row's bottom edge.
+fn big_stat_row(ui: &mut Ui, big: &str, right: &str, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
+    let painter = ui.painter();
+    let g = widgets::layout_tracked(painter, big, font_semibold(34.0), p.text, -1.02);
+    painter.galley(
+        Pos2::new(rect.left(), rect.center().y - g.size().y / 2.0),
+        g,
+        p.text,
+    );
+    if !right.is_empty() {
+        let r = widgets::layout_tracked(painter, right, font_regular(14.0), p.text_muted, 0.0);
+        painter.galley(
+            Pos2::new(rect.right() - r.size().x, rect.bottom() - 4.0 - r.size().y),
+            r,
+            p.text_muted,
+        );
+    }
+}
+
+/// Stat column: 12/16 faint label, 2 px gap, 14/20 medium value (wraps).
+fn mini_stat(ui: &mut Ui, p: &Palette, key: &str, value: &str, width: f32) {
+    let key_g = widgets::layout_tracked(ui.painter(), key, font_regular(12.0), p.text_faint, 0.0);
+    let val_g = ui
+        .painter()
+        .layout(value.to_owned(), font_medium(14.0), p.text, width);
+    let key_h = key_g.size().y;
+    let h = key_h + 2.0 + val_g.size().y;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    let painter = ui.painter();
+    painter.galley(rect.left_top(), key_g, p.text_faint);
+    painter.galley(
+        Pos2::new(rect.left(), rect.top() + key_h + 2.0),
+        val_g,
+        p.text,
+    );
+}
+
+/// Power source column: 12/16 faint label, 2 px gap, then a 14 px plug icon
+/// 6 px before a 14/20 medium value on a 20 px line.
 fn power_source_stat(ui: &mut Ui, p: &Palette, value: &str, width: f32) {
-    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
-        ui.set_width(width);
-        widgets::label(ui, "Power source", font_regular(12.0), p.text_muted);
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-            widgets::paint_icon(ui, icon_rect, Icon::Plug, p.text_muted);
-            widgets::label(ui, value, font_semibold(15.0), p.text);
-        });
-    });
+    let key_g = widgets::layout_tracked(
+        ui.painter(),
+        "Power source",
+        font_regular(12.0),
+        p.text_faint,
+        0.0,
+    );
+    let val_g = widgets::layout_tracked(ui.painter(), value, font_medium(14.0), p.text, 0.0);
+    let key_h = key_g.size().y;
+    let line_h = 20.0_f32;
+    let h = key_h + 2.0 + line_h;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    let painter = ui.painter();
+    painter.galley(rect.left_top(), key_g, p.text_faint);
+    let line_top = rect.top() + key_h + 2.0;
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 7.0, line_top + line_h / 2.0),
+        Vec2::splat(14.0),
+    );
+    widgets::paint_icon_painter(
+        painter.with_clip_rect(rect),
+        icon_rect,
+        Icon::Plug,
+        p.text_muted,
+    );
+    painter.galley(
+        Pos2::new(
+            rect.left() + 20.0,
+            line_top + (line_h - val_g.size().y) / 2.0,
+        ),
+        val_g,
+        p.text,
+    );
 }
 
+/// System information row: 14/20 muted key on the left, 14/20 medium value on
+/// the right, 8 px vertical padding and a 1 px bottom rule (37 px row) unless
+/// this is the last row (28 px).
 fn info_row(
     ui: &mut Ui,
     key: &str,
     value: &str,
     value_color: egui::Color32,
     p: &Palette,
-    divider_above: bool,
+    divider_below: bool,
 ) {
-    if divider_above {
-        ui.add_space(11.0);
-        hairline(ui, p);
-        ui.add_space(11.0);
+    let h = if divider_below { 37.0 } else { 28.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+    let painter = ui.painter();
+    let kg = widgets::layout_tracked(painter, key, font_regular(14.0), p.text_muted, 0.0);
+    let vg = widgets::layout_tracked(painter, value, font_medium(14.0), value_color, 0.0);
+    let cy = rect.top() + 18.0;
+    painter.galley(
+        Pos2::new(rect.left(), cy - kg.size().y / 2.0),
+        kg,
+        p.text_muted,
+    );
+    painter.galley(
+        Pos2::new(rect.right() - vg.size().x, cy - vg.size().y / 2.0),
+        vg,
+        value_color,
+    );
+    if divider_below {
+        painter.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(rect.left(), rect.bottom() - 1.0),
+                Vec2::new(rect.width(), 1.0),
+            ),
+            0.0,
+            p.border,
+        );
     }
-    ui.horizontal(|ui| {
-        widgets::label(ui, key, font_regular(14.0), p.text_muted);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            widgets::label(ui, value, font_semibold(14.5), value_color);
-        });
-    });
 }
 
 fn battery_eta_label(bat: &deryxen_core::battery::BatterySnapshot) -> String {
@@ -1104,38 +1228,36 @@ fn drive_display_name(drive: &DriveInfo) -> String {
     }
 }
 
-/// Bar sparkline of the last 60 CPU readings.
+/// Bar sparkline of the last 60 CPU readings, drawn like the design: 30 bars
+/// (every second sample) 6 px wide, spread across the full width with their
+/// starts at i * (w - 6) / 29 and bottom-aligned inside the given height.
 fn cpu_sparkline(ui: &mut Ui, samples: &[f32], p: &Palette, height: f32) {
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    if rect.width() <= 2.0 || rect.height() <= 2.0 {
+    if rect.width() <= 6.0 || rect.height() <= 2.0 {
         return;
     }
-    const SLOTS: usize = 60;
-    let slot = rect.width() / SLOTS as f32;
-    let bar_w = (slot * 0.62).max(1.0);
-    for i in 0..SLOTS {
+    const BARS: usize = 30;
+    const BAR_W: f32 = 6.0;
+    let step = (rect.width() - BAR_W) / (BARS - 1) as f32;
+    let painter = ui.painter();
+    for i in 0..BARS {
         let value = samples
             .len()
-            .checked_sub(SLOTS - i)
+            .checked_sub((BARS - i) * 2)
             .and_then(|idx| samples.get(idx).copied());
-        let x = rect.left() + i as f32 * slot + (slot - bar_w) / 2.0;
-        if let Some(v) = value {
-            let h = (v / 100.0).clamp(0.0, 1.0) * rect.height();
-            let h = h.max(2.0);
-            let bar = Rect::from_min_max(
-                Pos2::new(x, rect.bottom() - h),
-                Pos2::new(x + bar_w, rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(bar, CornerRadius::same(1), p.accent);
-        } else {
-            let base = Rect::from_min_max(
-                Pos2::new(x, rect.bottom() - 1.5),
-                Pos2::new(x + bar_w, rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(base, CornerRadius::same(1), p.gauge_track);
-        }
+        let x = rect.left() + i as f32 * step;
+        let (h, color) = match value {
+            Some(v) => (
+                ((v / 100.0).clamp(0.0, 1.0) * rect.height()).max(2.0),
+                p.accent_dim,
+            ),
+            None => (2.0, p.gauge_track),
+        };
+        let bar = Rect::from_min_max(
+            Pos2::new(x, rect.bottom() - h),
+            Pos2::new(x + BAR_W, rect.bottom()),
+        );
+        painter.rect_filled(bar, CornerRadius::same(1), color);
     }
 }

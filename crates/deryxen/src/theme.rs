@@ -1,26 +1,26 @@
 //! Design tokens, fonts and egui style for Deryxen.
 //!
-//! Design direction: Windows 11 Fluent. Neutral layered surfaces (base, card, control),
-//! one system-blue accent, hairline strokes instead of drop shadows, 6-8 px corners,
-//! small calm type and motion that answers the user's action. Barlow carries the UI
-//! text, JetBrains Mono is reserved for aligned numeric values. The light theme keeps
-//! the same structure on a quiet warm-white base.
+//! Design direction: the Subframe "Deryxen" design system (dark by default).
+//! Neutral layered surfaces (#0b0d0f sidebar, #111315 base, #171a1d cards), one cyan
+//! accent (#38c2e8), hairline strokes instead of drop shadows, 6-8 px corners and
+//! calm type: Geist carries the UI text, IBM Plex Mono is reserved for aligned
+//! numeric values. The light theme keeps the same structure on a quiet warm-white base.
 
 use eframe::egui::{self, Color32};
 
-pub const FONT_REGULAR: &str = "barlow_regular";
-pub const FONT_MEDIUM: &str = "barlow_medium";
-pub const FONT_SEMIBOLD: &str = "barlow_semibold";
-pub const FONT_BOLD: &str = "barlow_bold";
-pub const FONT_MONO: &str = "jbmono_regular";
-pub const FONT_MONO_MEDIUM: &str = "jbmono_medium";
+pub const FONT_REGULAR: &str = "geist_regular";
+pub const FONT_MEDIUM: &str = "geist_medium";
+pub const FONT_SEMIBOLD: &str = "geist_semibold";
+pub const FONT_BOLD: &str = "geist_bold";
+pub const FONT_MONO: &str = "plexmono_regular";
+pub const FONT_MONO_MEDIUM: &str = "plexmono_medium";
 
-pub const FAMILY_REGULAR: &str = "barlow";
-pub const FAMILY_MEDIUM: &str = "barlow-medium";
-pub const FAMILY_SEMIBOLD: &str = "barlow-semibold";
-pub const FAMILY_BOLD: &str = "barlow-bold";
-pub const FAMILY_MONO: &str = "jbmono";
-pub const FAMILY_MONO_MEDIUM: &str = "jbmono-medium";
+pub const FAMILY_REGULAR: &str = "geist";
+pub const FAMILY_MEDIUM: &str = "geist-medium";
+pub const FAMILY_SEMIBOLD: &str = "geist-semibold";
+pub const FAMILY_BOLD: &str = "geist-bold";
+pub const FAMILY_MONO: &str = "plexmono";
+pub const FAMILY_MONO_MEDIUM: &str = "plexmono-medium";
 
 /// Shared corner radii (px): controls, surfaces, dialogs.
 pub const RADIUS_SM: u8 = 6;
@@ -51,6 +51,11 @@ pub struct Palette {
     pub accent_hover: Color32,
     pub accent_text: Color32,
     pub accent_soft: Color32,
+    /// Mid accent used for storage bars and the CPU sparkline (brand-500).
+    pub accent_dim: Color32,
+    /// Accent outline (brand-200) and stronger accent outline (brand-300).
+    pub brand_border: Color32,
+    pub brand_border_strong: Color32,
     pub on_accent: Color32,
     pub info: Color32,
     pub info_soft: Color32,
@@ -68,32 +73,36 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            bg: Color32::from_rgb(16, 19, 22),
-            sidebar: Color32::from_rgb(10, 13, 16),
+            // Subframe dark tokens: neutral-50 #111315, sidebar #0b0d0f, card #171a1d.
+            bg: Color32::from_rgb(17, 19, 21),
+            sidebar: Color32::from_rgb(11, 13, 15),
             surface: Color32::from_rgb(23, 26, 29),
-            surface_alt: Color32::from_rgb(34, 37, 42),
-            surface_hover: Color32::from_rgb(43, 47, 53),
-            surface_strong: Color32::from_rgb(52, 57, 64),
-            border: Color32::from_rgb(31, 35, 39),
-            border_strong: Color32::from_rgb(58, 64, 72),
-            divider: Color32::from_rgb(31, 34, 38),
-            text: Color32::from_rgb(244, 246, 248),
-            text_muted: Color32::from_rgb(154, 163, 171),
-            text_faint: Color32::from_rgb(108, 117, 125),
-            accent: Color32::from_rgb(56, 198, 238),
-            accent_hover: Color32::from_rgb(100, 216, 250),
-            accent_text: Color32::from_rgb(92, 215, 247),
-            accent_soft: Color32::from_rgb(16, 46, 58),
-            on_accent: Color32::from_rgb(9, 32, 42),
-            info: Color32::from_rgb(100, 190, 255),
-            info_soft: Color32::from_rgb(18, 44, 58),
-            success: Color32::from_rgb(93, 210, 142),
-            success_soft: Color32::from_rgb(15, 42, 32),
-            warning: Color32::from_rgb(232, 169, 55),
-            warning_soft: Color32::from_rgb(42, 33, 16),
-            danger: Color32::from_rgb(255, 120, 124),
-            danger_soft: Color32::from_rgb(66, 30, 34),
-            gauge_track: Color32::from_rgb(45, 50, 54),
+            surface_alt: Color32::from_rgb(34, 38, 42),
+            surface_hover: Color32::from_rgb(44, 49, 54),
+            surface_strong: Color32::from_rgb(58, 65, 72),
+            border: Color32::from_rgb(34, 38, 42),
+            border_strong: Color32::from_rgb(44, 49, 54),
+            divider: Color32::from_rgb(34, 38, 42),
+            text: Color32::from_rgb(241, 243, 244),
+            text_muted: Color32::from_rgb(163, 170, 177),
+            text_faint: Color32::from_rgb(133, 141, 149),
+            accent: Color32::from_rgb(56, 194, 232),
+            accent_hover: Color32::from_rgb(106, 211, 240),
+            accent_text: Color32::from_rgb(106, 211, 240),
+            accent_soft: Color32::from_rgb(10, 36, 44),
+            accent_dim: Color32::from_rgb(31, 155, 191),
+            brand_border: Color32::from_rgb(14, 53, 64),
+            brand_border_strong: Color32::from_rgb(18, 77, 93),
+            on_accent: Color32::from_rgb(6, 22, 27),
+            info: Color32::from_rgb(106, 211, 240),
+            info_soft: Color32::from_rgb(10, 36, 44),
+            success: Color32::from_rgb(95, 207, 140),
+            success_soft: Color32::from_rgb(14, 36, 25),
+            warning: Color32::from_rgb(229, 169, 58),
+            warning_soft: Color32::from_rgb(42, 32, 11),
+            danger: Color32::from_rgb(242, 112, 114),
+            danger_soft: Color32::from_rgb(46, 20, 22),
+            gauge_track: Color32::from_rgb(44, 49, 54),
             shadow: Color32::from_rgba_premultiplied(0, 0, 0, 90),
         }
     }
@@ -117,6 +126,9 @@ impl Palette {
             accent_hover: Color32::from_rgb(0, 120, 212),
             accent_text: Color32::from_rgb(0, 102, 184),
             accent_soft: Color32::from_rgb(222, 238, 252),
+            accent_dim: Color32::from_rgb(0, 120, 190),
+            brand_border: Color32::from_rgb(170, 215, 230),
+            brand_border_strong: Color32::from_rgb(120, 190, 215),
             on_accent: Color32::from_rgb(255, 255, 255),
             info: Color32::from_rgb(0, 102, 184),
             info_soft: Color32::from_rgb(222, 238, 252),
@@ -147,34 +159,34 @@ impl Palette {
 
 pub use deryxen_core::settings::ThemeMode;
 
-/// Install the bundled fonts. Barlow for UI text, JetBrains Mono for numbers.
+/// Install the bundled fonts. Geist for UI text, IBM Plex Mono for numbers.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
     let faces: [(&str, &[u8]); 6] = [
         (
             FONT_REGULAR,
-            include_bytes!("../../../assets/fonts/Barlow-Regular.ttf"),
+            include_bytes!("../../../assets/fonts/Geist-Regular.ttf"),
         ),
         (
             FONT_MEDIUM,
-            include_bytes!("../../../assets/fonts/Barlow-Medium.ttf"),
+            include_bytes!("../../../assets/fonts/Geist-Medium.ttf"),
         ),
         (
             FONT_SEMIBOLD,
-            include_bytes!("../../../assets/fonts/Barlow-SemiBold.ttf"),
+            include_bytes!("../../../assets/fonts/Geist-SemiBold.ttf"),
         ),
         (
             FONT_BOLD,
-            include_bytes!("../../../assets/fonts/Barlow-Bold.ttf"),
+            include_bytes!("../../../assets/fonts/Geist-Bold.ttf"),
         ),
         (
             FONT_MONO,
-            include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"),
+            include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf"),
         ),
         (
             FONT_MONO_MEDIUM,
-            include_bytes!("../../../assets/fonts/JetBrainsMono-Medium.ttf"),
+            include_bytes!("../../../assets/fonts/IBMPlexMono-Medium.ttf"),
         ),
     ];
     for (name, bytes) in faces {
