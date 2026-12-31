@@ -34,6 +34,12 @@ pub enum Icon {
     Pencil,
     Plug,
     Cpu,
+    MemoryStick,
+    BatteryCharging,
+    HardDrive,
+    FolderSearch,
+    Grid,
+    ShieldCheck,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1394,6 +1400,7 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
     } else {
         p.text_muted
     };
+    let soft_icon = blend(p.text_muted, p.text, 0.5);
     // The selected row carries the accent bar, so its icon and label sit
     // further right, like the design reference.
     let (icon_x, text_x) = if selected {
@@ -1404,7 +1411,7 @@ pub fn nav_item(ui: &mut Ui, text: &str, icon: Icon, selected: bool, p: &Palette
     let icon_color = if selected {
         p.accent
     } else if hovered {
-        p.text_muted
+        soft_icon
     } else {
         p.text_faint
     };
@@ -1463,6 +1470,16 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
         } else {
             painter.rect_stroke(r, cr, stroke, StrokeKind::Inside);
         }
+    };
+    // Lucide icons are authored on a 24 x 24 view box; these map that space
+    // into the target rect.
+    let v = |x: f32, y: f32| -> Pos2 { pt(x / 24.0, y / 24.0) };
+    let vline = |a: (f32, f32), b: (f32, f32)| {
+        painter.line_segment([v(a.0, a.1), v(b.0, b.1)], stroke);
+    };
+    let vpoly = |points: &[(f32, f32)]| {
+        let pts: Vec<Pos2> = points.iter().map(|(x, y)| v(*x, *y)).collect();
+        painter.add(Shape::line(pts, stroke));
     };
 
     match icon {
@@ -1541,6 +1558,127 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
                 line((0.08, t), (0.26, t));
                 line((0.74, t), (0.92, t));
             }
+        }
+        Icon::MemoryStick => {
+            // Lucide memory-stick: body 2..22 x 5..17, bus line at 15, pins.
+            vpoly(&[
+                (4.0, 5.0),
+                (20.0, 5.0),
+                (21.4, 5.6),
+                (22.0, 7.0),
+                (22.0, 15.0),
+                (21.4, 16.4),
+                (20.0, 17.0),
+                (4.0, 17.0),
+                (2.6, 16.4),
+                (2.0, 15.0),
+                (2.0, 7.0),
+                (2.6, 5.6),
+                (4.0, 5.0),
+            ]);
+            vline((2.0, 15.0), (22.0, 15.0));
+            for x in [6.0, 10.0, 14.0, 18.0] {
+                vline((x, 19.0), (x, 16.0));
+            }
+            for x in [8.0, 12.0, 16.0] {
+                vline((x, 11.0), (x, 9.0));
+            }
+        }
+        Icon::BatteryCharging => {
+            // Lucide battery-charging: shell split around the bolt.
+            vpoly(&[
+                (6.0, 7.0),
+                (4.0, 7.0),
+                (2.0, 9.0),
+                (2.0, 15.0),
+                (4.0, 17.0),
+                (5.0, 17.0),
+            ]);
+            vpoly(&[
+                (15.0, 7.0),
+                (16.0, 7.0),
+                (18.0, 9.0),
+                (18.0, 15.0),
+                (16.0, 17.0),
+                (14.0, 17.0),
+            ]);
+            vpoly(&[(11.0, 7.0), (8.0, 12.0), (12.0, 12.0), (9.0, 17.0)]);
+            vline((22.0, 11.0), (22.0, 13.0));
+        }
+        Icon::HardDrive => {
+            // Lucide hard-drive: top face, body, seam line and two LEDs.
+            vpoly(&[
+                (7.0, 4.0),
+                (17.0, 4.0),
+                (18.4, 4.6),
+                (19.2, 5.4),
+                (22.0, 12.0),
+                (22.0, 18.0),
+                (21.4, 19.4),
+                (20.0, 20.0),
+                (4.0, 20.0),
+                (2.6, 19.4),
+                (2.0, 18.0),
+                (2.0, 12.0),
+                (4.8, 5.4),
+                (5.6, 4.6),
+                (7.0, 4.0),
+            ]);
+            vline((2.0, 12.0), (22.0, 12.0));
+            for x in [6.0, 10.0] {
+                painter.circle_filled(v(x, 16.0), stroke.width * 0.5, color);
+            }
+        }
+        Icon::FolderSearch => {
+            // Lucide folder-search: open folder plus magnifier at bottom right.
+            vpoly(&[
+                (10.7, 20.0),
+                (4.0, 20.0),
+                (2.0, 18.0),
+                (2.0, 5.0),
+                (4.0, 3.0),
+                (7.9, 3.0),
+                (9.6, 3.6),
+                (10.4, 5.1),
+                (12.1, 6.0),
+                (20.0, 6.0),
+                (22.0, 8.0),
+                (22.0, 12.1),
+            ]);
+            painter.circle_stroke(v(16.5, 16.5), w * 3.0 / 24.0, stroke);
+            vline((18.7, 18.7), (21.0, 21.0));
+        }
+        Icon::Grid => {
+            // Design Win 11 chip icon: four 5.5 x 5.5 squares in a 12 view box.
+            let s = 5.5 / 12.0 * w;
+            let g = 6.5 / 12.0 * w;
+            for (dx, dy) in [(0.0, 0.0), (g, 0.0), (0.0, g), (g, g)] {
+                let r = Rect::from_min_size(
+                    Pos2::new(rect.left() + dx, rect.top() + dy),
+                    Vec2::splat(s),
+                );
+                painter.rect_filled(r, CornerRadius::same(1), color);
+            }
+        }
+        Icon::ShieldCheck => {
+            // Lucide shield-check: shield silhouette plus a check mark.
+            vpoly(&[
+                (12.0, 3.0),
+                (19.2, 5.3),
+                (20.0, 6.2),
+                (20.0, 13.0),
+                (18.6, 16.6),
+                (15.8, 19.2),
+                (12.8, 20.6),
+                (11.2, 20.6),
+                (8.2, 19.2),
+                (5.4, 16.6),
+                (4.0, 13.0),
+                (4.0, 6.2),
+                (4.8, 5.3),
+                (12.0, 3.0),
+            ]);
+            vpoly(&[(9.0, 12.0), (11.0, 14.0), (15.0, 10.0)]);
         }
         Icon::Folder => {
             polyline(&[
@@ -1661,6 +1799,32 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             line((0.50, 0.58), (0.50, 0.90));
         }
     }
+}
+
+/// Deryxen "D" mark from the design SVG (24 view box, 2.4 stroke): a D outline
+/// with a short inner dash, drawn inside `rect` in `color`.
+pub fn paint_deryxen_mark(painter: egui::Painter, rect: Rect, color: Color32) {
+    let w = rect.width();
+    let v = |x: f32, y: f32| -> Pos2 {
+        Pos2::new(rect.left() + x / 24.0 * w, rect.top() + y / 24.0 * w)
+    };
+    let stroke = Stroke::new(2.4 / 24.0 * w, color);
+    // Path: M6 4 h6.5 a7.5 7.5 0 0 1 0 15 H6 z
+    let mut pts = vec![v(6.0, 4.0), v(12.5, 4.0)];
+    for i in 1..=20 {
+        let t = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 20.0;
+        pts.push(v(12.5 + 7.5 * t.cos(), 11.5 + 7.5 * t.sin()));
+    }
+    pts.push(v(6.0, 19.0));
+    pts.push(v(6.0, 4.0));
+    painter.add(Shape::line(pts, stroke));
+    // Inner dash: M9.5 11.5 H13 with round caps.
+    let a = v(9.5, 11.5);
+    let b = v(13.0, 11.5);
+    painter.line_segment([a, b], stroke);
+    let cap = stroke.width * 0.5;
+    painter.circle_filled(a, cap, color);
+    painter.circle_filled(b, cap, color);
 }
 
 // ---------------------------------------------------------------------------

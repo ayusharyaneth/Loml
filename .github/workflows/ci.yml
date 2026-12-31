@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.27.0"
+  APP_VERSION: "2.28.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.27.0-x64.exe
+            installer: Deryxen-v2.28.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.27.0-arm64.exe
+            installer: Deryxen-v2.28.0-arm64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,11 +170,8 @@ jobs:
 
             ### Highlights
 
-            - **Overview matched to the design specification:** every placement and measurement on the Overview screen now comes straight from the design's React/Tailwind source, rebuilt natively in Rust and egui rather than approximated.
-            - **Exact design tokens:** the dark theme uses the design palette (neutral, brand, success, warning and error shades) and the interface fonts are now Geist and IBM Plex Mono.
-            - **App shell rebuilt:** the sidebar (brand block, navigation items, version card with gradient, badges and build row, Exit Deryxen) and the top bar (breadcrumb and status pills) follow the design's widths, heights, padding, radii and type scale.
-            - **Overview cards rebuilt:** page header, System overview columns, memory/CPU/battery cards with 34 px metrics and 6 px bars, CPU history sparkline (30 bars), storage rows, quick actions, cleaner insets and system information rows now use the design's exact spacing and colors.
-            - **Live data and actions preserved:** memory, CPU, battery, storage, drives, Windows build, cleaner status, Quick actions, Edit dashboard, loading, empty and error states all use the existing real data sources.
+            - **Sidebar matched to the design:** the version card chips (Admin, x64, Win 11) are now stacked icon-over-label as in the reference, the brand logo and version-card logo use the Deryxen "D" mark, navigation icons use the correct glyphs (memory stick, charging battery, hard drive, folder search and Windows grid), and group-label spacing is corrected.
+            - **Fits small displays:** at startup the window now fits the desktop work area and scales the interface down once so the whole sidebar — brand block, navigation, version card with gradient and badges, build row and Exit Deryxen — is visible on a 1280x720 desktop. Larger screens still open at the full 1240x1040 layout.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

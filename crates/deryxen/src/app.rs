@@ -43,8 +43,8 @@ fn sidebar_brand(ui: &mut egui::Ui, p: &Palette, width: f32) {
         egui::Vec2::splat(32.0),
     );
     painter.rect_filled(logo, CornerRadius::same(theme::RADIUS_MD), p.accent);
-    let mark = widgets::layout_tracked(&painter, "D", theme::font_semibold(18.0), p.on_accent, 0.0);
-    painter.galley(logo.center() - mark.size() / 2.0, mark, p.on_accent);
+    let mark_rect = egui::Rect::from_center_size(logo.center(), egui::Vec2::splat(20.0));
+    widgets::paint_deryxen_mark(painter.clone(), mark_rect, p.on_accent);
 
     let tx = logo.right() + 12.0;
     let title = widgets::layout_tracked(&painter, "Deryxen", theme::font_medium(14.0), p.text, 0.0);
@@ -57,13 +57,13 @@ fn sidebar_brand(ui: &mut egui::Ui, p: &Palette, width: f32) {
         "Crafted for Seamless Efficiency.".to_owned(),
         theme::font_regular(12.0),
         p.text_faint,
-        158.0,
+        (width - 52.0).max(80.0),
     );
     painter.galley(egui::Pos2::new(tx, rect.top() + 24.0), sub, p.text_faint);
 }
 
-/// Small stat chip inside the sidebar version card (design: 48 px tall, 6 px radius,
-/// 14 px icon, 4 px gap, 12 px medium/mono label).
+/// Small stat chip inside the sidebar version card (design: 48 px tall, 6 px
+/// radius, centred column of a 14 px icon, 4 px gap and 12 px medium/mono label).
 #[allow(clippy::too_many_arguments)]
 fn sidebar_chip(
     painter: &egui::Painter,
@@ -90,15 +90,18 @@ fn sidebar_chip(
         theme::font_medium(12.0)
     };
     let galley = widgets::layout_tracked(painter, text, font, text_color, 0.0);
-    let total = 14.0 + 4.0 + galley.size().x;
-    let start_x = rect.center().x - total / 2.0;
+    // Column: 14 + 4 + 16 = 34 px centred in the 48 px chip, so the icon centre
+    // sits at center - 10 and the label top at center + 1 (design y = 7 / 25).
     let icon_rect = egui::Rect::from_center_size(
-        egui::Pos2::new(start_x + 7.0, rect.center().y),
+        egui::Pos2::new(rect.center().x, rect.center().y - 10.0),
         egui::Vec2::splat(14.0),
     );
     widgets::paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, icon_color);
     painter.galley(
-        egui::Pos2::new(start_x + 18.0, rect.center().y - galley.size().y / 2.0),
+        egui::Pos2::new(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y + 1.0,
+        ),
         galley,
         text_color,
     );
@@ -113,14 +116,40 @@ fn sidebar_version_card(ui: &mut egui::Ui, p: &Palette, width: f32, build: &str)
     let radius = CornerRadius::same(theme::RADIUS_MD);
     painter.rect_filled(rect, radius, p.bg);
 
-    // Diagonal gradient: brand-100 at the top-left corner fading into the base.
+    // Diagonal gradient bg-gradient-to-br from-brand-100 via-neutral-50 to-neutral-50:
+    // brand at the top-left corner, reaching the base color halfway to the
+    // bottom-right corner. A small vertex grid keeps the diagonal band smooth.
+    const N: usize = 4;
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), p.accent_soft);
-    mesh.colored_vertex(rect.right_top(), p.bg);
-    mesh.colored_vertex(rect.left_bottom(), p.bg);
-    mesh.colored_vertex(rect.right_bottom(), p.bg);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(1, 3, 2);
+    for iy in 0..=N {
+        for ix in 0..=N {
+            let u = ix as f32 / N as f32;
+            let v = iy as f32 / N as f32;
+            let t = (u + v) * 0.5;
+            let col = if t < 0.5 {
+                widgets::blend(p.accent_soft, p.bg, t * 2.0)
+            } else {
+                p.bg
+            };
+            mesh.colored_vertex(
+                egui::Pos2::new(
+                    rect.left() + u * rect.width(),
+                    rect.top() + v * rect.height(),
+                ),
+                col,
+            );
+        }
+    }
+    for iy in 0..N {
+        for ix in 0..N {
+            let a = (iy * (N + 1) + ix) as u32;
+            let b = a + 1;
+            let c = a + (N + 1) as u32;
+            let d = c + 1;
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(b, d, c);
+        }
+    }
     painter.add(egui::Shape::mesh(mesh));
     painter.rect_stroke(
         rect,
@@ -139,8 +168,9 @@ fn sidebar_version_card(ui: &mut egui::Ui, p: &Palette, width: f32, build: &str)
     // Logo tile with verification badge.
     let logo = egui::Rect::from_min_size(content.left_top(), egui::Vec2::splat(44.0));
     painter.rect_filled(logo, CornerRadius::same(theme::RADIUS_MD), p.accent);
-    let d = widgets::layout_tracked(&painter, "D", theme::font_semibold(24.0), p.on_accent, 0.0);
-    painter.galley(logo.center() - d.size() / 2.0, d, p.on_accent);
+    let mark_rect = egui::Rect::from_center_size(logo.center(), egui::Vec2::splat(24.0));
+    widgets::paint_deryxen_mark(painter.clone(), mark_rect, p.on_accent);
+    // 18 px success badge with a 2 px ring in the card base, 4 px inside the corner.
     let badge = egui::Pos2::new(logo.right() - 4.0, logo.bottom() - 4.0);
     painter.circle_filled(badge, 11.0, p.bg);
     painter.circle_filled(badge, 9.0, p.success);
@@ -148,7 +178,7 @@ fn sidebar_version_card(ui: &mut egui::Ui, p: &Palette, width: f32, build: &str)
     widgets::paint_icon_painter(
         painter.with_clip_rect(check_rect),
         check_rect,
-        Icon::Check,
+        Icon::ShieldCheck,
         p.on_accent,
     );
 
@@ -177,7 +207,7 @@ fn sidebar_version_card(ui: &mut egui::Ui, p: &Palette, width: f32, build: &str)
         -0.55,
     );
     let row_bottom = content.top() + 44.0;
-    let version_x = tx + v_prefix.size().x + 1.0;
+    let version_x = tx + v_prefix.size().x + 3.0;
     painter.galley(
         egui::Pos2::new(tx, row_bottom - v_prefix.size().y),
         v_prefix,
@@ -204,7 +234,7 @@ fn sidebar_version_card(ui: &mut egui::Ui, p: &Palette, width: f32, build: &str)
         bool,
     ); 3] = [
         (
-            Icon::Shield,
+            Icon::ShieldCheck,
             "Admin",
             success_fill,
             widgets::tone_border(Tone::Success, p),
@@ -213,7 +243,7 @@ fn sidebar_version_card(ui: &mut egui::Ui, p: &Palette, width: f32, build: &str)
             false,
         ),
         (
-            Icon::Memory,
+            Icon::Cpu,
             "x64",
             p.accent_soft,
             p.brand_border_strong,
@@ -222,7 +252,7 @@ fn sidebar_version_card(ui: &mut egui::Ui, p: &Palette, width: f32, build: &str)
             true,
         ),
         (
-            Icon::Dashboard,
+            Icon::Grid,
             "Win 11",
             p.surface,
             p.border,
@@ -334,10 +364,10 @@ impl Screen {
     pub fn icon(self) -> Icon {
         match self {
             Screen::Dashboard => Icon::Dashboard,
-            Screen::Memory => Icon::Memory,
-            Screen::Battery => Icon::Battery,
-            Screen::DriveCleaner => Icon::Drive,
-            Screen::DiskLookup => Icon::Folder,
+            Screen::Memory => Icon::MemoryStick,
+            Screen::Battery => Icon::BatteryCharging,
+            Screen::DriveCleaner => Icon::HardDrive,
+            Screen::DiskLookup => Icon::FolderSearch,
             Screen::Wellbeing => Icon::Wellbeing,
             Screen::Settings => Icon::Settings,
         }
@@ -576,6 +606,8 @@ pub struct DeryxenApp {
     pub(crate) new_wellbeing_exclusion: String,
     pub(crate) icons: HashMap<String, Option<TextureHandle>>,
     pub(crate) started: Instant,
+    /// Startup frames counted for the one-time fit-to-screen zoom pass.
+    pub(crate) fit_frames: u8,
 
     #[cfg(windows)]
     pub(crate) hotkey_state: Option<platform::HotkeyState>,
@@ -732,6 +764,7 @@ impl DeryxenApp {
             drive_space_scanning: false,
             drive_space_rx: None,
             started: Instant::now(),
+            fit_frames: 0,
             #[cfg(windows)]
             hotkey_state: None,
             shared_status,
@@ -1544,8 +1577,9 @@ impl DeryxenApp {
             ("System", &[Screen::Settings]),
         ];
         for (label, screens) in groups {
-            // Group label: 12 px medium, 12 px left inset, 16 px line, 4 px below.
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 16.0), egui::Sense::hover());
+            // Group label: 12 px medium, 12 px left inset, 16 px line with 4 px
+            // bottom padding, then the list's 4 px gap (design: 20 px row + 4).
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 20.0), egui::Sense::hover());
             let galley = widgets::layout_tracked(
                 ui.painter(),
                 label,
@@ -1554,7 +1588,7 @@ impl DeryxenApp {
                 0.0,
             );
             ui.painter().galley(
-                egui::Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
+                egui::Pos2::new(rect.left() + 12.0, rect.top() + 8.0 - galley.size().y / 2.0),
                 galley,
                 p.text_faint,
             );
@@ -1930,6 +1964,99 @@ impl eframe::App for DeryxenApp {
             tray.refresh();
         }
         self.apply_theme(ctx);
+
+        // The layout is designed for a 1240 x 1040 window; the sidebar alone
+        // needs about 740 logical px of height. On small displays the created
+        // window can be larger than the work area (the window is sized in
+        // points and the minimum size is scaled by the display DPI), which
+        // cuts the bottom of the sidebar off the screen. Fit the window to the
+        // work area and scale the interface down once at startup so the whole
+        // sidebar is visible.
+        if self.fit_frames == 4 {
+            // The resize lands on the next frame; place the window in the work
+            // area then so the whole fitted layout is on screen.
+            let ppp = ctx.pixels_per_point().max(0.1);
+            let (x, y) = match platform::primary_work_area() {
+                Some(a) => (a.left as f32, a.top as f32),
+                None => (0.0, 0.0),
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                x / ppp,
+                y / ppp,
+            )));
+            self.fit_frames = 5;
+            ctx.request_repaint();
+        }
+        if self.fit_frames < 4 {
+            self.fit_frames += 1;
+            let zoom = ctx.zoom_factor();
+            let ppp = ctx.pixels_per_point();
+            let native = (ppp / zoom.max(0.01)).max(0.1);
+            let vp = ctx.input(|i| i.viewport().clone());
+            // Work area in physical pixels.
+            let work = platform::primary_work_area()
+                .map(|a| egui::vec2((a.right - a.left) as f32, (a.bottom - a.top) as f32))
+                .or_else(|| {
+                    vp.monitor_size
+                        .filter(|m| m.x > 1.0 && m.y > 1.0)
+                        .map(|m| m * ppp)
+                });
+            if let Some(work) = work {
+                if work.x > 1.0 && work.y > 1.0 {
+                    // Window chrome (title bar and borders), in physical pixels.
+                    let (chrome_w, chrome_h) = match (vp.outer_rect, vp.inner_rect) {
+                        (Some(o), Some(i)) => (
+                            ((o.width() - i.width()) * ppp).clamp(0.0, 80.0),
+                            ((o.height() - i.height()) * ppp).clamp(0.0, 120.0),
+                        ),
+                        _ => (16.0, 48.0),
+                    };
+                    let avail_w = (work.x - chrome_w - 8.0).max(320.0);
+                    let avail_h = (work.y - chrome_h - 8.0).max(240.0);
+                    const MIN_W: f32 = 1090.0;
+                    const MIN_H: f32 = 748.0;
+                    const DESIGN_W: f32 = 1240.0;
+                    const DESIGN_H: f32 = 1040.0;
+                    let target = (avail_h / (native * MIN_H))
+                        .min(avail_w / (native * MIN_W))
+                        .min(1.0);
+                    let cur_phys = ctx.screen_rect().size() * ppp;
+                    let wants = egui::vec2(DESIGN_W, DESIGN_H) * (zoom * native);
+                    let too_big = cur_phys.x > work.x - 1.0
+                        || cur_phys.y > work.y - 1.0
+                        || wants.x > work.x - 1.0
+                        || wants.y > work.y - 1.0;
+                    if target < 0.999 || too_big {
+                        let new_zoom = (zoom * target).max(0.4);
+                        let scale = new_zoom / zoom;
+                        // Fit the window to the work area, keeping the design's
+                        // width when there is room.
+                        let inner = egui::vec2(
+                            DESIGN_W.min(avail_w / (ppp * scale)),
+                            DESIGN_H.min(avail_h / (ppp * scale)),
+                        );
+                        // Viewport commands sent this frame are applied with the
+                        // current pixels-per-point (the new zoom takes effect on
+                        // the next pass), so convert through the current ppp.
+                        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+                            MIN_W * scale,
+                            MIN_H * scale,
+                        )));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                            inner.x * scale,
+                            inner.y * scale,
+                        )));
+                        if scale < 0.999 {
+                            ctx.set_zoom_factor(new_zoom);
+                        }
+                        ctx.request_repaint();
+                        self.fit_frames = 4;
+                    } else {
+                        self.fit_frames = 5;
+                    }
+                }
+            }
+        }
 
         // Leaving Settings cancels an unfinished shortcut recording.
         if self.hotkey_recording && self.screen != Screen::Settings {
