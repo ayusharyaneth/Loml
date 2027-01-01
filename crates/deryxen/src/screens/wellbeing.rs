@@ -1970,43 +1970,76 @@ fn paint_top_apps(ui: &Ui, view: &WbView, card: Rect) -> Option<WbAction> {
 // ---------------------------------------------------------------------------
 
 fn summary_card_height() -> f32 {
-    16.0 + 36.0 + 16.0 + 24.0 + 4.0 * 32.0 + 13.0 + 24.0 + 4.0 * 32.0 + 16.0
+    402.0
 }
 
-#[derive(Clone, Copy)]
-enum SummaryValue {
-    Mono,
-    Accent,
+/// Grey used for the Average bar and non-selected week bars.
+fn summary_grey(p: &Palette) -> Color32 {
+    if p.is_dark {
+        Color32::from_rgb(61, 67, 74)
+    } else {
+        widgets::blend(p.surface, p.text_muted, 0.30)
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_summary_row(
+fn summary_headline(selected: i64, average: Option<i64>) -> String {
+    match average {
+        Some(avg) => {
+            if selected < avg {
+                format!("{} below your average", format::screen_time(avg - selected))
+            } else if selected > avg {
+                format!("{} above your average", format::screen_time(selected - avg))
+            } else {
+                "Right at your average".to_string()
+            }
+        }
+        None => "No average yet this week".to_string(),
+    }
+}
+
+/// A comparison row: label on the left, proportional pill bar in the middle,
+/// and the value right-aligned.
+fn paint_summary_bar_row(
     painter: &Painter,
     p: &Palette,
-    left: f32,
-    right: f32,
+    inner_left: f32,
+    inner_right: f32,
+    inner_w: f32,
     y: f32,
     label: &str,
     value: &str,
-    kind: SummaryValue,
+    fraction: f32,
+    color: Color32,
 ) {
     let label_g = t_ellipsis(
         painter,
         label,
-        font_regular(14.0),
+        font_regular(13.0),
         p.text_muted,
-        (right - left) * 0.6,
+        inner_w * 0.4,
         20.0,
         0.0,
     );
-    painter.galley(Pos2::new(left, y), label_g.clone(), p.text_muted);
-    let (font, color) = match kind {
-        SummaryValue::Mono => (font_mono_medium(13.0), p.text),
-        SummaryValue::Accent => (font_medium(14.0), p.accent),
-    };
-    let max_w = (right - left - label_g.size().x - 8.0).max(40.0);
-    let value_g = t_ellipsis(painter, value, font, color, max_w, 20.0, 0.0);
-    painter.galley(Pos2::new(right - value_g.size().x, y), value_g, color);
+    painter.galley(Pos2::new(inner_left, y), label_g, p.text_muted);
+    paint_right(
+        painter,
+        inner_right,
+        y,
+        value,
+        font_mono_medium(13.0),
+        p.text,
+        20.0,
+        inner_w * 0.4,
+    );
+
+    let bar_x = inner_left + inner_w * 0.282;
+    let track_w = (inner_w * 0.467).clamp(40.0, 160.0);
+    let frac = fraction.clamp(0.0, 1.0);
+    if frac > 0.0 {
+        let w = (track_w * frac).max(8.0);
+        let bar = Rect::from_min_size(Pos2::new(bar_x, y + 6.0), Vec2::new(w.min(track_w), 8.0));
+        painter.rect_filled(bar, CornerRadius::same(4), color);
+    }
 }
 
 fn paint_summary(painter: &Painter, view: &WbView, card: Rect) {
@@ -2014,35 +2047,26 @@ fn paint_summary(painter: &Painter, view: &WbView, card: Rect) {
     paint_card_box(painter, p, card);
     let inner_left = card.left() + CARD_PAD_X;
     let inner_right = card.right() - CARD_PAD_X;
+    let inner_w = (inner_right - inner_left).max(80.0);
     let header_top = card.top() + CARD_PAD_Y;
     paint_section_header(
         painter,
         p,
-        Rect::from_min_size(
-            Pos2::new(inner_left, header_top),
-            Vec2::new(inner_right - inner_left, 36.0),
-        ),
+        Rect::from_min_size(Pos2::new(inner_left, header_top), Vec2::new(inner_w, 36.0)),
         Icon::Clock,
         "Summary",
-        Some("Selected day and this week"),
+        Some("How today compares with your week"),
         0.0,
     );
 
+    let top = card.top();
     let selected_total = view.selected_total();
-    let top_app = view.apps.first();
-    let top_name = top_app
-        .map(|a| a.app_name.clone())
-        .unwrap_or_else(|| "—".to_string());
-    let top_share = top_app
-        .map(|a| percent_text(a.duration_ms, selected_total))
-        .unwrap_or_else(|| "—".to_string());
-    let active = view.active_days();
     let avg = view.average();
-    let best = view.best_day();
 
-    let body_top = header_top + 36.0 + 16.0;
+    // Accent day label.
+    let label_y = top + 68.0;
     let today_label = day_label(view.selected, view.today);
-    let today_g = t_line(
+    let label_g = t_line(
         painter,
         &today_label,
         font_medium(12.0),
@@ -2050,121 +2074,308 @@ fn paint_summary(painter: &Painter, view: &WbView, card: Rect) {
         16.0,
         0.0,
     );
-    painter.galley(Pos2::new(inner_left, body_top), today_g, p.accent_text);
-    let rows_top = body_top + 24.0;
-    let row_pad = 6.0;
-    paint_summary_row(
+    painter.galley(Pos2::new(inner_left, label_y), label_g, p.accent_text);
+
+    // Comparison headline.
+    let headline_y = top + 88.0;
+    let headline = summary_headline(selected_total, avg);
+    let headline_g = t_ellipsis(
+        painter,
+        &headline,
+        font_semibold(18.0),
+        p.text,
+        inner_w,
+        24.0,
+        -0.2,
+    );
+    painter.galley(Pos2::new(inner_left, headline_y), headline_g, p.text);
+
+    // Today and Average bars.
+    let rows_top = top + 123.0;
+    let scale = selected_total.max(avg.unwrap_or(0));
+    let today_frac = if scale > 0 {
+        selected_total as f32 / scale as f32
+    } else {
+        0.0
+    };
+    let avg_frac = if scale > 0 {
+        avg.unwrap_or(0) as f32 / scale as f32
+    } else {
+        0.0
+    };
+    paint_summary_bar_row(
         painter,
         p,
         inner_left,
         inner_right,
-        rows_top + row_pad,
-        "Screen time",
+        inner_w,
+        rows_top,
+        "Today",
         &format::screen_time(selected_total),
-        SummaryValue::Mono,
+        today_frac,
+        p.accent,
     );
-    paint_summary_row(
+    paint_summary_bar_row(
         painter,
         p,
         inner_left,
         inner_right,
-        rows_top + 32.0 + row_pad,
-        "Applications used",
-        &format!("{}", view.apps.len()),
-        SummaryValue::Mono,
-    );
-    paint_summary_row(
-        painter,
-        p,
-        inner_left,
-        inner_right,
-        rows_top + 64.0 + row_pad,
-        "Top application",
-        &top_name,
-        if top_app.is_some() {
-            SummaryValue::Accent
-        } else {
-            SummaryValue::Mono
-        },
-    );
-    paint_summary_row(
-        painter,
-        p,
-        inner_left,
-        inner_right,
-        rows_top + 96.0 + row_pad,
-        "Top app share",
-        &top_share,
-        SummaryValue::Mono,
-    );
-
-    // Divider between the selected day and the week.
-    let divider_y = rows_top + 128.0;
-    painter.rect_filled(
-        Rect::from_min_max(
-            Pos2::new(inner_left, divider_y),
-            Pos2::new(inner_right, divider_y + 1.0),
-        ),
-        CornerRadius::same(0),
-        p.border,
-    );
-
-    let week_top = divider_y + 13.0;
-    let week_label = week_of_text(view.week_start);
-    let week_g = t_line(
-        painter,
-        &week_label,
-        font_medium(12.0),
-        p.text_muted,
-        16.0,
-        0.0,
-    );
-    painter.galley(Pos2::new(inner_left, week_top), week_g, p.text_muted);
-    let week_rows_top = week_top + 24.0;
-    paint_summary_row(
-        painter,
-        p,
-        inner_left,
-        inner_right,
-        week_rows_top + row_pad,
-        "Weekly screen time",
-        &format::screen_time(view.week_total()),
-        SummaryValue::Mono,
-    );
-    paint_summary_row(
-        painter,
-        p,
-        inner_left,
-        inner_right,
-        week_rows_top + 32.0 + row_pad,
-        "Daily average",
+        inner_w,
+        rows_top + 28.0,
+        "Average",
         &avg.map(format::screen_time)
             .unwrap_or_else(|| "—".to_string()),
-        SummaryValue::Mono,
+        avg_frac,
+        summary_grey(p),
     );
-    paint_summary_row(
+
+    // Divider before the week section.
+    let divider = |y: f32| {
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(inner_left, y), Pos2::new(inner_right, y + 1.0)),
+            CornerRadius::same(0),
+            p.border,
+        );
+    };
+    divider(top + 183.0);
+
+    // Week header: range on the left, active days on the right.
+    let week_y = top + 195.0;
+    let week_g = t_ellipsis(
         painter,
-        p,
-        inner_left,
-        inner_right,
-        week_rows_top + 64.0 + row_pad,
-        "Active days",
-        &format!("{} of 7", active),
-        SummaryValue::Mono,
+        &week_of_text(view.week_start),
+        font_regular(13.0),
+        p.text_muted,
+        inner_w * 0.55,
+        20.0,
+        0.0,
     );
-    let best_text = best
-        .map(|(day, ms)| format!("{} · {}", day.format("%a %d %b"), format::screen_time(ms)))
-        .unwrap_or_else(|| "—".to_string());
-    paint_summary_row(
+    painter.galley(Pos2::new(inner_left, week_y), week_g, p.text_muted);
+    paint_right(
         painter,
-        p,
-        inner_left,
         inner_right,
-        week_rows_top + 96.0 + row_pad,
-        "Most active day",
-        &best_text,
-        SummaryValue::Mono,
+        week_y,
+        &format!("Active {} of 7 days", view.active_days()),
+        font_regular(13.0),
+        p.text_muted,
+        20.0,
+        inner_w * 0.4,
     );
+
+    // Mini week chart: one bar per day, selected day in accent.
+    let mini_top = top + 223.0;
+    let mini_h = 48.0;
+    let baseline = mini_top + mini_h;
+    let gap = 8.0_f32;
+    let bar_w = ((inner_w - gap * 6.0) / 7.0).max(8.0);
+    let max_ms = view.max_day();
+    let grey = summary_grey(p);
+    let letters = ["M", "T", "W", "T", "F", "S", "S"];
+    for (i, (date, ms)) in view.week.iter().enumerate() {
+        let col_x = inner_left + i as f32 * (bar_w + gap);
+        let is_selected = *date == view.selected;
+        let is_future = *date > view.today;
+        if is_future {
+            // Dashed line for days that have not happened yet.
+            let dash_w = 4.0_f32;
+            let dash_gap = 3.0_f32;
+            let mut x = col_x;
+            while x < col_x + bar_w {
+                let w = dash_w.min(col_x + bar_w - x);
+                painter.rect_filled(
+                    Rect::from_min_size(Pos2::new(x, baseline - 2.0), Vec2::new(w, 2.0)),
+                    CornerRadius::same(1),
+                    p.border_strong,
+                );
+                x += dash_w + dash_gap;
+            }
+        } else if *ms <= 0 || max_ms <= 0 {
+            // Flat marker for a day with no recorded usage.
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(col_x, baseline - 2.0), Vec2::new(bar_w, 2.0)),
+                CornerRadius::same(1),
+                p.border_strong,
+            );
+        } else {
+            let h = (mini_h * *ms as f32 / max_ms as f32).clamp(4.0, mini_h);
+            let radius = (h / 2.0).min(RADIUS_SM as f32).round() as u8;
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(col_x, baseline - h), Vec2::new(bar_w, h)),
+                CornerRadius::same(radius),
+                if is_selected { p.accent } else { grey },
+            );
+        }
+        let letter = letters
+            .get(date.weekday().num_days_from_monday() as usize)
+            .copied()
+            .unwrap_or("");
+        let (font, color) = if is_selected {
+            (font_medium(12.0), p.accent_text)
+        } else {
+            (font_regular(12.0), p.text_muted)
+        };
+        let g = t_line(painter, letter, font, color, 16.0, 0.0);
+        paint_centered(painter, col_x + bar_w / 2.0, top + 278.0, g, color);
+    }
+
+    // Busiest day of the week.
+    let busiest_y = top + 307.0;
+    let best = view.best_day();
+    let busiest_label = match best {
+        Some((day, _)) => format!("Busiest: {}", day.format("%a %d %b")),
+        None => "Busiest: —".to_string(),
+    };
+    let busiest_g = t_ellipsis(
+        painter,
+        &busiest_label,
+        font_regular(13.0),
+        p.text_muted,
+        inner_w * 0.6,
+        20.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(inner_left, busiest_y), busiest_g, p.text_muted);
+    paint_right(
+        painter,
+        inner_right,
+        busiest_y,
+        &best
+            .map(|(_, ms)| format::screen_time(ms))
+            .unwrap_or_else(|| "—".to_string()),
+        font_mono_medium(13.0),
+        p.text,
+        20.0,
+        inner_w * 0.35,
+    );
+
+    divider(top + 337.0);
+
+    // Top application insight row.
+    let insight_top = top + 352.0;
+    let tile = Rect::from_min_size(Pos2::new(inner_left, insight_top), Vec2::splat(32.0));
+    let tint = widgets::blend(p.surface, p.accent, 0.15);
+    painter.rect_filled(tile, CornerRadius::same(RADIUS_MD), tint);
+    let top_app = view.apps.first();
+    let text_left = inner_left + 32.0 + 12.0;
+    let pct_w = 48.0;
+    let text_max = (inner_right - pct_w - 8.0 - text_left).max(40.0);
+    match top_app {
+        Some(app) => {
+            let top_ms = app.duration_ms;
+            let name = &app.app_name;
+            let mut drawn_icon = false;
+            if let Some(Some(texture)) = view.icons.first() {
+                painter.image(
+                    texture.id(),
+                    tile,
+                    Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                drawn_icon = true;
+            }
+            if !drawn_icon {
+                let initial = name
+                    .chars()
+                    .next()
+                    .and_then(|c| c.to_uppercase().next())
+                    .unwrap_or('?');
+                let g = t_line(
+                    painter,
+                    &initial.to_string(),
+                    font_semibold(14.0),
+                    p.accent_text,
+                    20.0,
+                    0.0,
+                );
+                paint_centered(
+                    painter,
+                    tile.center().x,
+                    tile.center().y - 10.0,
+                    g,
+                    p.accent_text,
+                );
+            }
+            let when = if view.selected == view.today {
+                "today"
+            } else {
+                "the day"
+            };
+            let title = format!("{name} took most of {when}");
+            let title_g = t_ellipsis(
+                painter,
+                &title,
+                font_semibold(14.0),
+                p.text,
+                text_max,
+                20.0,
+                0.0,
+            );
+            painter.galley(Pos2::new(text_left, insight_top), title_g, p.text);
+            let sub = format!(
+                "{} of {} across {} app{}",
+                format::screen_time(top_ms),
+                format::screen_time(selected_total),
+                view.apps.len(),
+                if view.apps.len() == 1 { "" } else { "s" }
+            );
+            let sub_g = t_ellipsis(
+                painter,
+                &sub,
+                font_regular(12.0),
+                p.text_muted,
+                text_max,
+                16.0,
+                0.0,
+            );
+            painter.galley(
+                Pos2::new(text_left, insight_top + 20.0),
+                sub_g,
+                p.text_muted,
+            );
+            paint_right(
+                painter,
+                inner_right,
+                insight_top + 6.0,
+                &percent_text(top_ms, selected_total),
+                font_medium(14.0),
+                p.accent_text,
+                20.0,
+                pct_w,
+            );
+        }
+        None => {
+            let initial_g = t_line(painter, "—", font_semibold(14.0), p.accent_text, 20.0, 0.0);
+            paint_centered(
+                painter,
+                tile.center().x,
+                tile.center().y - 10.0,
+                initial_g,
+                p.accent_text,
+            );
+            let title_g = t_line(
+                painter,
+                "No app usage yet",
+                font_semibold(14.0),
+                p.text,
+                20.0,
+                0.0,
+            );
+            painter.galley(Pos2::new(text_left, insight_top), title_g, p.text);
+            let sub_g = t_line(
+                painter,
+                "Choose a day with recorded screen time",
+                font_regular(12.0),
+                p.text_muted,
+                16.0,
+                0.0,
+            );
+            painter.galley(
+                Pos2::new(text_left, insight_top + 20.0),
+                sub_g,
+                p.text_muted,
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2280,7 +2491,10 @@ impl DeryxenApp {
 
         // Bottom grid: applications table on the left, summary column on the right.
         let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(avail, grid_h), Sense::hover());
-        let top_rect = Rect::from_min_size(grid_rect.min, Vec2::new(left_w, top_h));
+        let top_rect = Rect::from_min_size(
+            grid_rect.min,
+            Vec2::new(left_w, if stacked { top_h } else { grid_h }),
+        );
         let summary_rect = if stacked {
             let summary_top = grid_rect.top() + top_h + CARD_GAP;
             Rect::from_min_size(
@@ -2291,7 +2505,7 @@ impl DeryxenApp {
             let right_left = grid_rect.left() + left_w + CARD_GAP;
             Rect::from_min_size(
                 Pos2::new(right_left, grid_rect.top()),
-                Vec2::new(right_w, summary_h),
+                Vec2::new(right_w, grid_h),
             )
         };
 
