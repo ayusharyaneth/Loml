@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.31.0"
+  APP_VERSION: "2.32.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.31.0-x64.exe
+            installer: Deryxen-v2.32.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.31.0-arm64.exe
+            installer: Deryxen-v2.32.0-arm64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -171,6 +171,7 @@ jobs:
             ### Highlights
 
             - **Digital Wellbeing redesigned to match the latest design:** a single hand-painted page with the header, tracking status pill, four stat cards, the weekly screen-time chart, the day breakdown, a top applications table and a summary column.
+            - **Matched bottom cards:** the Top applications table and the Summary card now share one height, so their bottom edges line up whether the table shows six rows or the full list.
             - **Real usage data throughout:** every figure comes from the existing foreground-app tracker, with today, daily average, week totals, per-app breakdown, top applications and most active day computed from recorded history.
             - **Interactive week chart:** click any day to switch the breakdown to that day, step through weeks with the header arrows, and read the average line, bar values and per-day tooltips. Days with no data are labelled honestly.
             - **Top applications you control:** the table opens with six rows and expands to every recorded app, with share bars, session times and a footer that reflects the real app count.

@@ -1999,6 +1999,7 @@ fn summary_headline(selected: i64, average: Option<i64>) -> String {
 
 /// A comparison row: label on the left, proportional pill bar in the middle,
 /// and the value right-aligned.
+#[allow(clippy::too_many_arguments)]
 fn paint_summary_bar_row(
     painter: &Painter,
     p: &Palette,
