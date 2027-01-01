@@ -557,6 +557,8 @@ pub struct DeryxenApp {
     pub(crate) chart_range: HistoryRange,
     pub(crate) monitoring_started_at: Option<i64>,
     pub(crate) sample_count: i64,
+    /// Zero-based page of the Recent battery samples table.
+    pub(crate) battery_samples_page: u32,
     pub(crate) cleaning: bool,
     pub(crate) cleaning_started: Option<Instant>,
     /// Trigger of the run that is currently executing.
@@ -740,6 +742,7 @@ impl DeryxenApp {
             chart_range: HistoryRange::Day,
             monitoring_started_at: None,
             sample_count: 0,
+            battery_samples_page: 0,
             cleaning: false,
             cleaning_started: None,
             cleaning_trigger: String::new(),
@@ -986,6 +989,12 @@ impl DeryxenApp {
         let samples = db.battery_samples_since(from).unwrap_or_default();
         let count = db.battery_sample_count().unwrap_or(0);
         let started = db.monitoring_started_at().ok().flatten();
+        let battery_max_page = if samples.is_empty() {
+            0
+        } else {
+            ((samples.len() - 1) / 8) as u32
+        };
+        let battery_page = self.battery_samples_page.min(battery_max_page);
         let event_count = db.clean_event_count().unwrap_or(0);
         let max_page = if event_count <= 0 {
             0
@@ -1004,6 +1013,7 @@ impl DeryxenApp {
         self.chart_samples = samples;
         self.sample_count = count;
         self.monitoring_started_at = started;
+        self.battery_samples_page = battery_page;
         self.clean_event_count = event_count;
         self.clean_history_page = page;
         self.clean_events = events;
@@ -1021,8 +1031,14 @@ impl DeryxenApp {
     pub(crate) fn set_history_range(&mut self, range: HistoryRange) {
         if self.chart_range != range {
             self.chart_range = range;
+            self.battery_samples_page = 0;
             self.refresh_history();
         }
+    }
+
+    /// Switch the Battery Monitor recent samples page (0-based).
+    pub(crate) fn set_battery_samples_page(&mut self, page: u32) {
+        self.battery_samples_page = page;
     }
 
     /// Reload the visible week and the selected day's application breakdown.

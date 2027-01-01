@@ -2,7 +2,6 @@
 //! stays consistent across Windows versions and both themes.
 
 use crate::theme::*;
-use deryxen_core::battery::{ChartPoint, HistoryRange};
 use deryxen_core::format;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Layout, Margin, Pos2,
@@ -832,292 +831,6 @@ pub fn progress_bar(
     response
 }
 
-pub struct GaugeText<'a> {
-    pub eyebrow: &'a str,
-    pub value: &'a str,
-    pub sub: &'a str,
-}
-
-/// A 270-degree instrument gauge with tick marks and centred text.
-pub fn arc_gauge(
-    ui: &mut Ui,
-    size: f32,
-    fraction: f32,
-    color: Color32,
-    p: &Palette,
-    text: GaugeText<'_>,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let painter = ui.painter();
-    let center = rect.center();
-    let stroke_w = (size * 0.062).clamp(7.0, 13.0);
-    let radius = size / 2.0 - stroke_w / 2.0 - 9.0;
-    let f = fraction.clamp(0.0, 1.0);
-    const START: f32 = 135.0;
-    const SWEEP: f32 = 270.0;
-
-    let arc_points = |from_deg: f32, to_deg: f32| -> Vec<Pos2> {
-        let steps = (((to_deg - from_deg).abs() / 3.0).ceil() as usize).max(2);
-        (0..=steps)
-            .map(|i| {
-                let deg = from_deg + (to_deg - from_deg) * (i as f32 / steps as f32);
-                let rad = deg.to_radians();
-                Pos2::new(center.x + radius * rad.cos(), center.y + radius * rad.sin())
-            })
-            .collect()
-    };
-
-    // Track.
-    let track_pts = arc_points(START, START + SWEEP);
-    painter.add(Shape::line(
-        track_pts.clone(),
-        Stroke::new(stroke_w, p.gauge_track),
-    ));
-    painter.circle_filled(track_pts[0], stroke_w / 2.0, p.gauge_track);
-    painter.circle_filled(*track_pts.last().unwrap(), stroke_w / 2.0, p.gauge_track);
-
-    // Tick marks at 0, 25, 50, 75 and 100 percent.
-    for i in 0..=4 {
-        let deg = (START + SWEEP * i as f32 / 4.0).to_radians();
-        let inner = radius + stroke_w / 2.0 + 3.0;
-        let outer = inner + 4.0;
-        let a = Pos2::new(center.x + inner * deg.cos(), center.y + inner * deg.sin());
-        let b = Pos2::new(center.x + outer * deg.cos(), center.y + outer * deg.sin());
-        painter.line_segment([a, b], Stroke::new(1.6_f32, p.border_strong));
-    }
-
-    // Value arc.
-    if f > 0.001 {
-        let end = START + SWEEP * f;
-        let pts = arc_points(START, end);
-        painter.add(Shape::line(pts.clone(), Stroke::new(stroke_w, color)));
-        painter.circle_filled(pts[0], stroke_w / 2.0, color);
-        painter.circle_filled(*pts.last().unwrap(), stroke_w / 2.0, color);
-    } else {
-        let rad = START.to_radians();
-        let pt = Pos2::new(center.x + radius * rad.cos(), center.y + radius * rad.sin());
-        painter.circle_filled(pt, stroke_w / 2.0, color);
-    }
-
-    // Centre text.
-    painter.text(
-        Pos2::new(center.x, center.y - size * 0.145),
-        Align2::CENTER_CENTER,
-        text.eyebrow,
-        font_medium(12.0),
-        p.text_muted,
-    );
-    painter.text(
-        Pos2::new(center.x, center.y + size * 0.005),
-        Align2::CENTER_CENTER,
-        text.value,
-        font_semibold((size * 0.205).clamp(26.0, 44.0)),
-        p.text,
-    );
-    painter.text(
-        Pos2::new(center.x, center.y + size * 0.15),
-        Align2::CENTER_CENTER,
-        text.sub,
-        font_regular(12.5),
-        p.text_muted,
-    );
-    response
-}
-
-// ---------------------------------------------------------------------------
-// Battery history chart
-// ---------------------------------------------------------------------------
-
-/// Line + area chart for percent over time. Gaps stay as real gaps.
-#[allow(clippy::needless_range_loop)]
-pub fn battery_chart(
-    ui: &mut Ui,
-    points: &[ChartPoint],
-    range: HistoryRange,
-    p: &Palette,
-    height: f32,
-) -> Response {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let painter = ui.painter().with_clip_rect(rect);
-    let plot = Rect::from_min_max(
-        Pos2::new(rect.left() + 36.0, rect.top() + 10.0),
-        Pos2::new(rect.right() - 10.0, rect.bottom() - 24.0),
-    );
-    if points.is_empty() || plot.width() <= 10.0 || plot.height() <= 10.0 {
-        return response;
-    }
-
-    // Horizontal grid + percent labels.
-    for pct in [0.0f32, 25.0, 50.0, 75.0, 100.0] {
-        let y = plot.bottom() - pct / 100.0 * plot.height();
-        painter.line_segment(
-            [Pos2::new(plot.left(), y), Pos2::new(plot.right(), y)],
-            Stroke::new(1.0_f32, if pct == 0.0 { p.border } else { p.divider }),
-        );
-        painter.text(
-            Pos2::new(plot.left() - 8.0, y),
-            Align2::RIGHT_CENTER,
-            format!("{pct:.0}"),
-            font_mono(10.0),
-            p.text_faint,
-        );
-    }
-
-    let n = points.len();
-    let x_at = |i: usize| -> f32 { plot.left() + (i as f32 + 0.5) / n as f32 * plot.width() };
-    let y_at = |pct: f32| -> f32 { plot.bottom() - pct.clamp(0.0, 100.0) / 100.0 * plot.height() };
-
-    // Time labels.
-    let label_fmt = match range {
-        HistoryRange::Day => "%H:%M",
-        HistoryRange::Week => "%a %H:%M",
-        HistoryRange::Month => "%d %b",
-    };
-    let label_indices = [0usize, n / 4, n / 2, (3 * n) / 4, n.saturating_sub(1)];
-    for (k, idx) in label_indices.iter().enumerate() {
-        if *idx >= n {
-            continue;
-        }
-        let ts = if *idx == 0 && n > 1 {
-            points[*idx].start_ts
-        } else if *idx == n - 1 {
-            points[*idx].end_ts
-        } else {
-            (points[*idx].start_ts + points[*idx].end_ts) / 2
-        };
-        let text = format::timestamp(ts, label_fmt);
-        let x = if k == 0 {
-            plot.left() + 4.0
-        } else if k == label_indices.len() - 1 {
-            plot.right() - 4.0
-        } else {
-            x_at(*idx)
-        };
-        let align = if k == 0 {
-            Align2::LEFT_CENTER
-        } else if k == label_indices.len() - 1 {
-            Align2::RIGHT_CENTER
-        } else {
-            Align2::CENTER_CENTER
-        };
-        painter.text(
-            Pos2::new(x, plot.bottom() + 13.0),
-            align,
-            text,
-            font_mono(10.0),
-            p.text_faint,
-        );
-    }
-
-    // Hovered bucket.
-    let hovered_idx = response.hover_pos().and_then(|pos| {
-        if !plot.contains(pos) {
-            None
-        } else {
-            let i = (((pos.x - plot.left()) / plot.width()) * n as f32).floor() as isize;
-            let i = i.clamp(0, n as isize - 1) as usize;
-            if points[i].avg_percent.is_some() {
-                Some(i)
-            } else {
-                None
-            }
-        }
-    });
-
-    // Area + line for each adjacent pair of buckets that both have data.
-    for i in 0..n.saturating_sub(1) {
-        let (Some(a), Some(b)) = (points[i].avg_percent, points[i + 1].avg_percent) else {
-            continue;
-        };
-        let a_pos = Pos2::new(x_at(i), y_at(a));
-        let b_pos = Pos2::new(x_at(i + 1), y_at(b));
-        let on_battery = points[i].on_battery_fraction.is_some_and(|f| f > 0.5);
-        let line_color = if on_battery { p.info } else { p.accent };
-        let fill_color = if on_battery {
-            alpha(p.info, 22)
-        } else {
-            alpha(p.accent, 24)
-        };
-        painter.add(Shape::convex_polygon(
-            vec![
-                a_pos,
-                b_pos,
-                Pos2::new(b_pos.x, plot.bottom()),
-                Pos2::new(a_pos.x, plot.bottom()),
-            ],
-            fill_color,
-            Stroke::NONE,
-        ));
-        painter.line_segment([a_pos, b_pos], Stroke::new(2.2_f32, line_color));
-    }
-
-    // Markers at every bucket with data.
-    for i in 0..n {
-        if let Some(v) = points[i].avg_percent {
-            let pos = Pos2::new(x_at(i), y_at(v));
-            let radius = if hovered_idx == Some(i) { 4.6 } else { 2.5 };
-            painter.circle_filled(pos, radius + 1.5, p.surface);
-            painter.circle_filled(
-                pos,
-                radius,
-                if hovered_idx == Some(i) {
-                    p.text
-                } else {
-                    p.accent
-                },
-            );
-        }
-    }
-
-    // Hover marker + readout.
-    if let Some(i) = hovered_idx {
-        let v = points[i].avg_percent.unwrap_or(0.0);
-        let pos = Pos2::new(x_at(i), y_at(v));
-        painter.line_segment(
-            [
-                Pos2::new(pos.x, plot.top()),
-                Pos2::new(pos.x, plot.bottom()),
-            ],
-            Stroke::new(1.0_f32, alpha(p.text_muted, 110)),
-        );
-        let ts = (points[i].start_ts + points[i].end_ts) / 2;
-        let source = match points[i].on_battery_fraction {
-            Some(f) if f > 0.5 => "on battery",
-            Some(_) => "on AC",
-            None => "source unknown",
-        };
-        let readout = format!(
-            "{}, {:.0}%, {}",
-            format::timestamp(
-                ts,
-                if range == HistoryRange::Day {
-                    "%H:%M"
-                } else {
-                    "%d %b %H:%M"
-                }
-            ),
-            v,
-            source
-        );
-        let galley = painter.layout_no_wrap(readout, font_mono_medium(11.5), p.text);
-        let box_rect = Rect::from_min_size(
-            Pos2::new(plot.left() + 8.0, plot.top() + 6.0),
-            galley.size() + Vec2::new(18.0, 10.0),
-        );
-        painter.rect_filled(box_rect, CornerRadius::same(RADIUS_SM), p.surface);
-        painter.rect_stroke(
-            box_rect,
-            CornerRadius::same(RADIUS_SM),
-            Stroke::new(1.0_f32, p.border_strong),
-            StrokeKind::Inside,
-        );
-        painter.galley(box_rect.min + Vec2::new(9.0, 5.0), galley, p.text);
-    }
-
-    response
-}
-
 /// Seven-day screen-time bar chart (Monday to Sunday). Each bar can be clicked
 /// to select that day. Returns the clicked day, ignoring future days.
 #[allow(clippy::needless_range_loop)]
@@ -1714,9 +1427,10 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             polyline(&[(0.30, 0.16), (0.66, 0.20), (0.80, 0.40)]);
         }
         Icon::Info => {
-            painter.circle_stroke(pt(0.5, 0.5), w * 0.38, stroke);
-            painter.circle_filled(pt(0.5, 0.30), w * 0.06, color);
-            line((0.5, 0.45), (0.5, 0.72));
+            // Lucide info: 10 px circle, short stem and a dot.
+            painter.circle_stroke(v(12.0, 12.0), w * 10.0 / 24.0, stroke);
+            vline((12.0, 16.0), (12.0, 12.0));
+            painter.circle_filled(v(12.0, 8.0), (w * 0.06).max(1.0), color);
         }
         Icon::Wellbeing => {
             line((0.24, 0.10), (0.76, 0.10));
@@ -1797,15 +1511,20 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             line((0.58, 0.27), (0.73, 0.42));
         }
         Icon::Plug => {
-            polyline(&[
-                (0.32, 0.16),
-                (0.32, 0.44),
-                (0.40, 0.58),
-                (0.60, 0.58),
-                (0.68, 0.44),
-                (0.68, 0.16),
+            // Lucide plug: prongs, body and cord.
+            vline((9.0, 2.0), (9.0, 8.0));
+            vline((15.0, 2.0), (15.0, 8.0));
+            vline((12.0, 22.0), (12.0, 17.0));
+            vpoly(&[
+                (6.0, 8.0),
+                (6.0, 13.0),
+                (7.0, 15.0),
+                (9.0, 17.0),
+                (15.0, 17.0),
+                (17.0, 15.0),
+                (18.0, 13.0),
+                (18.0, 8.0),
             ]);
-            line((0.50, 0.58), (0.50, 0.90));
         }
         Icon::Zap => {
             // Lucide zap outline.
@@ -1928,23 +1647,6 @@ pub fn icon_label(ui: &mut Ui, icon: Icon, text: &str, color: Color32, font: Fon
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
         paint_icon(ui, rect, icon, color);
         label(ui, text, font, color);
-    });
-}
-
-/// Compact inline stat: small muted label above a mono value.
-pub fn mini_stat(
-    ui: &mut Ui,
-    title: &str,
-    value: &str,
-    value_color: Color32,
-    p: &Palette,
-    width: f32,
-) {
-    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
-        ui.set_width(width);
-        label(ui, title, font_regular(12.0), p.text_muted);
-        ui.add_space(1.0);
-        label(ui, value, font_mono_medium(15.5), value_color);
     });
 }
 

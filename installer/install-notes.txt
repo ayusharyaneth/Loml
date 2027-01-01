@@ -1,4 +1,4 @@
-Deryxen 2.29.0
+Deryxen 2.30.0
 =============
 
 Deryxen is a native Windows 11 desktop utility with:
@@ -22,7 +22,8 @@ Deryxen is a native Windows 11 desktop utility with:
                        background, including when the main window is closed.
                        Closing the main window keeps Deryxen running; use Exit
                        Deryxen in the sidebar to quit and stop all monitoring.
-  * Battery Monitor    Live battery status, health details and recorded history.
+  * Battery Monitor    Live battery status, health details and recorded history,
+                       presented in a redesigned dashboard.
   * Drive Cleaner      Scan and clean disk space safely.
   * Digital Wellbeing  Local screen-time dashboard with app usage history.
 
