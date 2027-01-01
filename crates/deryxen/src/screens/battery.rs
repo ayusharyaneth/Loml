@@ -530,39 +530,82 @@ fn power_spec(bat: &BatterySnapshot) -> PillSpec {
     }
 }
 
+/// Page header: title and subtitle on the left, live status pills on the right.
+///
+/// The pills are centred on the title block, not on the band, and the band
+/// reserves the designed gap down to the first card. When the window is too
+/// narrow the recording pill is dropped first, then the status pill, so the
+/// title never runs underneath them.
 fn paint_battery_header(painter: &Painter, view: &BatteryView, rect: Rect) {
+    const TITLE_LH: f32 = 32.0;
+    const SUB_GAP: f32 = 2.0;
+    const SUB_LH: f32 = 20.0;
+    const PILL_H: f32 = 28.0;
+    const PILL_GAP: f32 = 8.0;
+    const MIN_TITLE_W: f32 = 160.0;
+
     let p = view.p;
-    let title = t_line(
-        painter,
-        "Battery Monitor",
-        font_semibold(24.0),
-        p.text,
-        32.0,
-        -0.48,
-    );
-    painter.galley(rect.min, title, p.text);
-    let sub = t_line(
-        painter,
-        Screen::Battery.subtitle(),
-        font_regular(14.0),
-        p.text_muted,
-        20.0,
-        0.0,
-    );
-    painter.galley(Pos2::new(rect.left(), rect.top() + 36.0), sub, p.text_muted);
+    let block_h = TITLE_LH + SUB_GAP + SUB_LH;
+    let pill_top = rect.top() + (block_h - PILL_H) / 2.0;
 
     let live = live_status_spec(view.bat);
     let rec = recording_spec(view.monitor);
     let live_w = pill_width(painter, view.c, &live);
     let rec_w = pill_width(painter, view.c, &rec);
-    let y = rect.top() + 28.0;
-    let rec_rect = Rect::from_min_size(Pos2::new(rect.right() - rec_w, y), Vec2::new(rec_w, 28.0));
-    let live_rect = Rect::from_min_size(
-        Pos2::new(rec_rect.left() - 8.0 - live_w, y),
-        Vec2::new(live_w, 28.0),
+
+    let room = rect.width() - MIN_TITLE_W - 24.0;
+    let (show_live, show_rec) = if live_w + PILL_GAP + rec_w <= room {
+        (true, true)
+    } else if live_w <= room {
+        (true, false)
+    } else {
+        (false, false)
+    };
+
+    let mut right = rect.right();
+    if show_rec {
+        let pill_rect =
+            Rect::from_min_size(Pos2::new(right - rec_w, pill_top), Vec2::new(rec_w, PILL_H));
+        paint_pill(painter, view.c, pill_rect, &rec);
+        right = pill_rect.left() - PILL_GAP;
+    }
+    let mut text_right = rect.right();
+    if show_live {
+        let pill_rect = Rect::from_min_size(
+            Pos2::new(right - live_w, pill_top),
+            Vec2::new(live_w, PILL_H),
+        );
+        paint_pill(painter, view.c, pill_rect, &live);
+        text_right = pill_rect.left() - PILL_GAP;
+    } else if show_rec {
+        text_right = right;
+    }
+
+    let text_w = (text_right - rect.left()).max(60.0);
+    let title = t_ellipsis(
+        painter,
+        "Battery Monitor",
+        font_semibold(24.0),
+        p.text,
+        text_w,
+        TITLE_LH,
+        -0.48,
     );
-    paint_pill(painter, view.c, live_rect, &live);
-    paint_pill(painter, view.c, rec_rect, &rec);
+    painter.galley(rect.min, title, p.text);
+    let sub = t_ellipsis(
+        painter,
+        Screen::Battery.subtitle(),
+        font_regular(14.0),
+        p.text_muted,
+        text_w,
+        SUB_LH,
+        0.0,
+    );
+    painter.galley(
+        Pos2::new(rect.left(), rect.top() + TITLE_LH + SUB_GAP),
+        sub,
+        p.text_muted,
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2140,7 +2183,7 @@ impl DeryxenApp {
                 to_ts,
             };
 
-            let (header_rect, _) = ui.allocate_exact_size(Vec2::new(avail, 56.0), Sense::hover());
+            let (header_rect, _) = ui.allocate_exact_size(Vec2::new(avail, 80.0), Sense::hover());
             let (row_rect, _) = ui.allocate_exact_size(Vec2::new(avail, 437.0), Sense::hover());
             ui.add_space(16.0);
             let (hist_rect, _) = ui.allocate_exact_size(Vec2::new(avail, 447.0), Sense::hover());
