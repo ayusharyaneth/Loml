@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.29.0"
+  APP_VERSION: "2.30.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.29.0-x64.exe
+            installer: Deryxen-v2.30.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.29.0-arm64.exe
+            installer: Deryxen-v2.30.0-arm64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,6 +170,8 @@ jobs:
 
             ### Highlights
 
+            - **Battery Monitor redesigned to match the latest design:** a rebuilt dashboard with a charge gauge, charging/discharging status pill, live power draw and runtime readouts, and history charts for the recorded battery data.
+            - **Live Windows battery data:** percentage, charging state, AC connection, battery presence and time remaining are all read from the existing Windows battery backend, with loading, empty-history and no-battery states handled.
             - **Memory Cleaner rebuilt to match the latest design:** single-column page with Optimize now plus Process exclusions, Memory Settings and Memory areas popovers, a physical memory card with a usage gauge and five live stats, and a clear info note.
             - **Real cleanup history with paging:** each optimization records its trigger, memory before and after, selected areas, per-area results and duration. The history table shows 10 runs per page with the real run count and Newer/Older controls.
             - **Live area and exclusion controls:** choose among all six memory areas with their risk labels and descriptions, toggle automatic optimization, low-priority running and notifications, and add or remove process exclusions. Choices persist in settings.
