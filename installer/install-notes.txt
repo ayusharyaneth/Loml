@@ -1,4 +1,4 @@
-Deryxen 2.30.0
+Deryxen 2.31.0
 =============
 
 Deryxen is a native Windows 11 desktop utility with:
@@ -25,7 +25,9 @@ Deryxen is a native Windows 11 desktop utility with:
   * Battery Monitor    Live battery status, health details and recorded history,
                        presented in a redesigned dashboard.
   * Drive Cleaner      Scan and clean disk space safely.
-  * Digital Wellbeing  Local screen-time dashboard with app usage history.
+  * Digital Wellbeing  Local screen-time dashboard with a weekly activity chart,
+                       day and week navigation, the day's app breakdown, top
+                       applications and summary figures, built from real usage.
 
 What Setup installs
 -------------------

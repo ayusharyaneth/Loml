@@ -1,25 +1,146 @@
 //! Digital Wellbeing screen: local screen-time dashboard and tracking settings.
+//!
+//! The dashboard is painted in screen-local coordinates to match the Deryxen
+//! Subframe design: a header with tracking state, four summary cards, a
+//! seven-day bar chart with selectable days, a stacked app breakdown, a ranked
+//! application table and a summary / help column. Every value comes from the
+//! local screen-time database; days without data are shown honestly.
 
-use super::page_header;
 use super::settings::{card, setting_row, setting_toggle, value_text};
 use crate::app::{monday_of, DeryxenApp, Screen, SettingsSection};
+use crate::platform;
 use crate::theme::*;
 use crate::widgets::{self, BtnKind, Icon, Tone};
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
 use deryxen_core::format;
+use deryxen_core::history::AppUsageRow;
 use deryxen_core::settings::process_key;
-use eframe::egui::{self, Align, Align2, CornerRadius, Layout, Sense, Ui, Vec2};
+use eframe::egui::{
+    self, Align, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Painter, Pos2, Rect, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2,
+};
+use std::sync::Arc;
 use std::time::Instant;
 
-fn app_color(index: usize, p: &Palette) -> egui::Color32 {
-    match index % 7 {
-        0 => p.accent,
-        1 => p.info,
-        2 => p.success,
-        3 => p.warning,
-        4 => p.danger,
-        5 => p.accent_hover,
-        _ => p.text_faint,
+const CARD_PAD_X: f32 = 20.0;
+const CARD_PAD_Y: f32 = 16.0;
+const CARD_GAP: f32 = 16.0;
+/// Rows shown in the Top applications table before expanding.
+const TOP_APPS_COLLAPSED: usize = 6;
+
+/// Soft ink used for secondary icons and labels in the dark design.
+const SOFT_INK: Color32 = Color32::from_rgb(197, 202, 208);
+/// Neutral grey used for "no data" bars.
+const ZERO_BAR: Color32 = Color32::from_rgb(92, 100, 108);
+/// Dashed outline for days that have not happened yet.
+const FUTURE_BAR: Color32 = Color32::from_rgb(61, 67, 74);
+
+// ---------------------------------------------------------------------------
+// Text helpers
+// ---------------------------------------------------------------------------
+
+fn t_line(
+    painter: &Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    line_h: f32,
+    tracking: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    for section in &mut job.sections {
+        section.format.extra_letter_spacing = tracking;
+        section.format.line_height = Some(line_h);
+    }
+    painter.layout_job(job)
+}
+
+fn t_wrap(
+    painter: &Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+    line_h: f32,
+    tracking: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, max_w.max(1.0));
+    for section in &mut job.sections {
+        section.format.extra_letter_spacing = tracking;
+        section.format.line_height = Some(line_h);
+    }
+    painter.layout_job(job)
+}
+
+fn t_ellipsis(
+    painter: &Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+    line_h: f32,
+    tracking: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    for section in &mut job.sections {
+        section.format.extra_letter_spacing = tracking;
+        section.format.line_height = Some(line_h);
+    }
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_w.max(1.0),
+        max_rows: 1,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+fn paint_centered(painter: &Painter, center_x: f32, y: f32, g: Arc<egui::Galley>, color: Color32) {
+    painter.galley(Pos2::new(center_x - g.size().x / 2.0, y), g, color);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_right(
+    painter: &Painter,
+    right_x: f32,
+    y: f32,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    line_h: f32,
+    max_w: f32,
+) {
+    let g = t_ellipsis(painter, text, font, color, max_w, line_h, 0.0);
+    painter.galley(Pos2::new(right_x - g.size().x, y), g, color);
+}
+
+fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+
+/// Subtle white (dark theme) or black (light theme) tint over the card surface.
+/// Returns an opaque colour so overlays never accumulate alpha banding.
+fn ink(p: &Palette, a: u8) -> Color32 {
+    let t = a as f32 / 255.0;
+    if p.is_dark {
+        widgets::blend(p.surface, Color32::WHITE, t)
+    } else {
+        widgets::blend(p.surface, Color32::BLACK, t)
+    }
+}
+
+fn soft_ink(p: &Palette) -> Color32 {
+    if p.is_dark {
+        SOFT_INK
+    } else {
+        p.text_muted
     }
 }
 
@@ -43,42 +164,2016 @@ fn percent_text(part: i64, total: i64) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn stat_card(
-    ui: &mut Ui,
-    p: &Palette,
+fn week_range_text(start: NaiveDate) -> String {
+    let end = start + ChronoDuration::days(6);
+    if start.year() != end.year() {
+        format!(
+            "{} {} {} – {} {} {}",
+            start.day(),
+            start.format("%b"),
+            start.year(),
+            end.day(),
+            end.format("%b"),
+            end.year()
+        )
+    } else if start.month() != end.month() {
+        format!(
+            "{} {} – {} {} {}",
+            start.day(),
+            start.format("%b"),
+            end.day(),
+            end.format("%b"),
+            end.year()
+        )
+    } else {
+        format!(
+            "{} – {} {} {}",
+            start.day(),
+            end.day(),
+            end.format("%b"),
+            end.year()
+        )
+    }
+}
+
+fn stat_week_text(start: NaiveDate) -> String {
+    let end = start + ChronoDuration::days(6);
+    format!(
+        "{} {} – {} {}",
+        start.day(),
+        start.format("%b"),
+        end.day(),
+        end.format("%b")
+    )
+}
+
+fn week_of_text(start: NaiveDate) -> String {
+    let end = start + ChronoDuration::days(6);
+    if start.month() != end.month() {
+        format!(
+            "Week of {} {} – {} {}",
+            start.day(),
+            start.format("%b"),
+            end.day(),
+            end.format("%b")
+        )
+    } else {
+        format!(
+            "Week of {} – {} {}",
+            start.day(),
+            end.day(),
+            end.format("%b")
+        )
+    }
+}
+
+fn legend_color(index: usize, p: &Palette) -> Color32 {
+    match index % 7 {
+        0 => p.accent,
+        1 => p.info,
+        2 => p.success,
+        3 => p.warning,
+        4 => p.danger,
+        5 => p.text_faint,
+        _ => p.accent_hover,
+    }
+}
+
+fn app_tile(index: usize, p: &Palette) -> Color32 {
+    if p.is_dark {
+        match index {
+            0 => Color32::from_rgb(14, 53, 64),
+            1 => Color32::from_rgb(26, 45, 74),
+            2 => Color32::from_rgb(20, 53, 36),
+            3 => Color32::from_rgb(61, 46, 16),
+            4 => Color32::from_rgb(67, 26, 28),
+            _ => p.surface_alt,
+        }
+    } else {
+        match index {
+            0 => p.accent_soft,
+            1 => p.info_soft,
+            2 => p.success_soft,
+            3 => p.warning_soft,
+            4 => p.danger_soft,
+            _ => p.surface_alt,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Interaction primitives
+// ---------------------------------------------------------------------------
+
+fn interactive(ui: &Ui, rect: Rect, id: Id, enabled: bool) -> (egui::Response, bool) {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
+    let activated = enabled
+        && (response.clicked()
+            || (response.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space))));
+    if activated {
+        response.request_focus();
+    }
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    (response, activated)
+}
+
+fn anim_bool(ctx: &egui::Context, id: Id, on: bool) -> f32 {
+    if platform::animations_enabled() {
+        ctx.animate_bool_with_time(id, on, MOTION_FAST)
+    } else if on {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn focus_ring(painter: &Painter, rect: Rect, p: &Palette, radius: u8) {
+    painter.rect_stroke(
+        rect.expand(1.5),
+        CornerRadius::same(radius.saturating_add(1)),
+        Stroke::new(1.5_f32, alpha(p.accent, 200)),
+        StrokeKind::Outside,
+    );
+}
+
+fn paint_card_box(painter: &Painter, p: &Palette, rect: Rect) {
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_MD), p.surface);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_MD),
+        Stroke::new(1.0_f32, p.border),
+        StrokeKind::Inside,
+    );
+}
+
+fn dashed_hline(painter: &Painter, y: f32, x0: f32, x1: f32, color: Color32) {
+    let mut x = x0;
+    while x < x1 {
+        let end = (x + 4.0).min(x1);
+        painter.line_segment(
+            [Pos2::new(x, y), Pos2::new(end, y)],
+            Stroke::new(1.0_f32, color),
+        );
+        x += 8.0;
+    }
+}
+
+fn dashed_path(
+    painter: &Painter,
+    points: &[Pos2],
+    color: Color32,
+    dash: f32,
+    gap: f32,
     width: f32,
+) {
+    let mut drawing = true;
+    let mut left = dash;
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let seg = (b - a).length();
+        if seg <= f32::EPSILON {
+            continue;
+        }
+        let dir = (b - a) / seg;
+        let mut travelled = 0.0f32;
+        while travelled < seg {
+            let step = left.min(seg - travelled);
+            if drawing {
+                painter.line_segment(
+                    [
+                        Pos2::new(a.x + dir.x * travelled, a.y + dir.y * travelled),
+                        Pos2::new(
+                            a.x + dir.x * (travelled + step),
+                            a.y + dir.y * (travelled + step),
+                        ),
+                    ],
+                    Stroke::new(width, color),
+                );
+            }
+            travelled += step;
+            left -= step;
+            if left <= 0.0001 {
+                drawing = !drawing;
+                left = if drawing { dash } else { gap };
+            }
+        }
+    }
+}
+
+/// Vertical gradient with rounded top corners.
+fn vgrad_rounded_top(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
+    if rect.height() <= 0.5 || rect.width() <= 0.5 {
+        return;
+    }
+    let radius = 6.0f32.min(rect.width() / 2.0).min(rect.height());
+    let steps = (rect.height() / 2.0).ceil().max(1.0) as i32;
+    let h = rect.height() / steps as f32;
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let y0 = rect.top() + i as f32 * h;
+        let dy = y0 + h - rect.top();
+        let inset = if dy < radius {
+            radius - (radius * radius - (radius - dy).max(0.0).powi(2)).sqrt()
+        } else {
+            0.0
+        };
+        let color = lerp(top, bottom, t);
+        let strip = Rect::from_min_max(
+            Pos2::new(rect.left() + inset, y0),
+            Pos2::new(rect.right() - inset, y0 + h + 0.4),
+        );
+        painter.rect_filled(strip, CornerRadius::same(0), color);
+    }
+}
+
+/// Horizontal gradient with rounded corners.
+fn hgrad_rounded(painter: &Painter, rect: Rect, left: Color32, right: Color32, radius: f32) {
+    if rect.height() <= 0.5 || rect.width() <= 0.5 {
+        return;
+    }
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let steps = (rect.width() / 4.0).ceil().max(1.0) as i32;
+    let w = rect.width() / steps as f32;
+    for i in 0..steps {
+        let t = i as f32 / steps as f32;
+        let x0 = rect.left() + i as f32 * w;
+        let dl = (x0 + w - rect.left()).min(radius);
+        let dr = (rect.right() - x0).min(radius);
+        let inset = |d: f32| {
+            if d < radius {
+                radius - (radius * radius - (radius - d).max(0.0).powi(2)).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let inset_y = inset(dl).max(inset(dr));
+        let strip = Rect::from_min_max(
+            Pos2::new(x0, rect.top() + inset_y),
+            Pos2::new(x0 + w + 0.4, rect.bottom() - inset_y),
+        );
+        painter.rect_filled(strip, CornerRadius::same(0), lerp(left, right, t));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// View snapshot
+// ---------------------------------------------------------------------------
+
+struct WbView<'a> {
+    p: &'a Palette,
+    today: NaiveDate,
+    selected: NaiveDate,
+    week_start: NaiveDate,
+    tracking: bool,
+    week: &'a [(NaiveDate, i64)],
+    apps: &'a [AppUsageRow],
+    icons: &'a [Option<egui::TextureHandle>],
+    expanded: bool,
+}
+
+impl WbView<'_> {
+    fn week_total(&self) -> i64 {
+        self.week.iter().map(|(_, ms)| *ms).sum()
+    }
+
+    fn active_days(&self) -> usize {
+        self.week.iter().filter(|(_, ms)| *ms > 0).count()
+    }
+
+    fn selected_total(&self) -> i64 {
+        self.apps.iter().map(|a| a.duration_ms).sum()
+    }
+
+    fn average(&self) -> Option<i64> {
+        let days = self.active_days();
+        (days > 0).then(|| self.week_total() / days as i64)
+    }
+
+    fn max_day(&self) -> i64 {
+        self.week.iter().map(|(_, ms)| *ms).max().unwrap_or(0)
+    }
+
+    fn best_day(&self) -> Option<(NaiveDate, i64)> {
+        self.week
+            .iter()
+            .copied()
+            .max_by_key(|(_, ms)| *ms)
+            .filter(|(_, ms)| *ms > 0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Painted controls
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn paint_secondary_button(
+    painter: &Painter,
+    p: &Palette,
+    rect: Rect,
+    text: &str,
+    icon: Icon,
+    hovered: bool,
+    focused: bool,
+    enabled: bool,
+) {
+    let radius = CornerRadius::same(RADIUS_SM);
+    let fill = if !enabled {
+        alpha(p.surface_alt, 128)
+    } else if hovered {
+        p.surface_hover
+    } else {
+        p.surface_alt
+    };
+    let border = if enabled {
+        p.border_strong
+    } else {
+        alpha(p.border_strong, 120)
+    };
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    let text_color = if enabled { p.text } else { alpha(p.text, 96) };
+    let icon_color = if enabled {
+        soft_ink(p)
+    } else {
+        alpha(soft_ink(p), 96)
+    };
+    let g = t_line(painter, text, font_medium(14.0), text_color, 20.0, 0.0);
+    let content_w = 14.0 + 8.0 + g.size().x;
+    let start_x = rect.center().x - content_w / 2.0;
+    let icon_rect =
+        Rect::from_min_size(Pos2::new(start_x, rect.center().y - 7.0), Vec2::splat(14.0));
+    widgets::paint_icon_painter(painter.with_clip_rect(rect), icon_rect, icon, icon_color);
+    painter.galley(
+        Pos2::new(start_x + 22.0, rect.center().y - g.size().y / 2.0),
+        g,
+        text_color,
+    );
+    if focused && enabled {
+        focus_ring(painter, rect, p, RADIUS_SM);
+    }
+}
+
+fn secondary_button_width(painter: &Painter, text: &str) -> f32 {
+    let g = t_line(painter, text, font_medium(14.0), Color32::WHITE, 20.0, 0.0);
+    32.0 + 14.0 + 8.0 + g.size().x
+}
+
+fn paint_chevron(painter: &Painter, rect: Rect, color: Color32, direction: ChevronDir) {
+    let w = rect.width();
+    let stroke = Stroke::new(1.4_f32, color);
+    let pts = match direction {
+        ChevronDir::Left => vec![
+            Pos2::new(rect.left() + w * 0.62, rect.top() + w * 0.22),
+            Pos2::new(rect.left() + w * 0.36, rect.center().y),
+            Pos2::new(rect.left() + w * 0.62, rect.bottom() - w * 0.22),
+        ],
+        ChevronDir::Right => vec![
+            Pos2::new(rect.left() + w * 0.38, rect.top() + w * 0.22),
+            Pos2::new(rect.left() + w * 0.64, rect.center().y),
+            Pos2::new(rect.left() + w * 0.38, rect.bottom() - w * 0.22),
+        ],
+        ChevronDir::Down => vec![
+            Pos2::new(rect.left() + w * 0.22, rect.top() + w * 0.38),
+            Pos2::new(rect.center().x, rect.top() + w * 0.62),
+            Pos2::new(rect.right() - w * 0.22, rect.top() + w * 0.38),
+        ],
+    };
+    painter.add(Shape::line(pts, stroke));
+}
+
+#[derive(Clone, Copy)]
+enum ChevronDir {
+    Left,
+    Right,
+    Down,
+}
+
+fn paint_nav_icon_button(
+    ui: &Ui,
+    painter: &Painter,
+    p: &Palette,
+    rect: Rect,
+    id: Id,
+    dir: ChevronDir,
+    enabled: bool,
+) -> bool {
+    let (response, activated) = interactive(ui, rect, id, enabled);
+    let hover = anim_bool(ui.ctx(), id.with("hover"), enabled && response.hovered());
+    let radius = CornerRadius::same(RADIUS_SM);
+    let fill = if !enabled {
+        alpha(p.surface_alt, 110)
+    } else if hover > 0.5 {
+        p.surface_hover
+    } else {
+        p.surface_alt
+    };
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(
+            1.0_f32,
+            alpha(p.border_strong, if enabled { 255 } else { 110 }),
+        ),
+        StrokeKind::Inside,
+    );
+    let color = if enabled {
+        soft_ink(p)
+    } else {
+        alpha(soft_ink(p), 90)
+    };
+    paint_chevron(
+        painter,
+        Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+        color,
+        dir,
+    );
+    if response.has_focus() && enabled {
+        focus_ring(painter, rect, p, RADIUS_SM);
+    }
+    activated
+}
+
+fn paint_chip(painter: &Painter, p: &Palette, rect: Rect, text: &str, icon: Icon, color: Color32) {
+    let radius = CornerRadius::same((rect.height() / 2.0).round() as u8);
+    painter.rect_filled(rect, radius, p.surface);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, p.border_strong),
+        StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 10.0, rect.center().y - 6.0),
+        Vec2::splat(12.0),
+    );
+    widgets::paint_icon_painter(painter.clone(), icon_rect, icon, p.text_muted);
+    let g = t_line(painter, text, font_medium(12.0), color, 16.0, 0.0);
+    painter.galley(
+        Pos2::new(rect.left() + 28.0, rect.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
+}
+
+fn chip_width(painter: &Painter, text: &str) -> f32 {
+    let g = t_line(painter, text, font_medium(12.0), Color32::WHITE, 16.0, 0.0);
+    20.0 + 12.0 + 6.0 + g.size().x
+}
+
+fn paint_tracking_pill(painter: &Painter, p: &Palette, rect: Rect, tracking: bool) {
+    let radius = CornerRadius::same((rect.height() / 2.0).round() as u8);
+    let (fill, border, icon_color, text_color, text) = if tracking {
+        (
+            p.accent_soft,
+            p.brand_border,
+            p.accent,
+            p.accent_hover,
+            "Tracking on",
+        )
+    } else {
+        (
+            p.surface_alt,
+            p.border_strong,
+            p.text_faint,
+            p.text_muted,
+            "Tracking paused",
+        )
+    };
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 10.0, rect.center().y - 6.0),
+        Vec2::splat(12.0),
+    );
+    widgets::paint_icon_painter(painter.clone(), icon_rect, Icon::Activity, icon_color);
+    let g = t_line(painter, text, font_medium(12.0), text_color, 16.0, 0.0);
+    painter.galley(
+        Pos2::new(rect.left() + 28.0, rect.center().y - g.size().y / 2.0),
+        g,
+        text_color,
+    );
+}
+
+fn tracking_pill_width(painter: &Painter, tracking: bool) -> f32 {
+    let text = if tracking {
+        "Tracking on"
+    } else {
+        "Tracking paused"
+    };
+    let g = t_line(painter, text, font_medium(12.0), Color32::WHITE, 16.0, 0.0);
+    28.0 + 6.0 + g.size().x + 10.0
+}
+
+fn paint_section_header(
+    painter: &Painter,
+    p: &Palette,
+    rect: Rect,
+    icon: Icon,
+    title: &str,
+    subtitle: Option<&str>,
+    right_w: f32,
+) {
+    let icon_rect =
+        Rect::from_min_size(Pos2::new(rect.left(), rect.top() + 10.0), Vec2::splat(16.0));
+    widgets::paint_icon_painter(painter.clone(), icon_rect, icon, p.text_faint);
+    let text_w = (rect.width() - 28.0 - right_w - 12.0).max(40.0);
+    let title_g = t_ellipsis(
+        painter,
+        title,
+        font_semibold(15.0),
+        p.text,
+        text_w,
+        20.0,
+        -0.075,
+    );
+    painter.galley(Pos2::new(rect.left() + 28.0, rect.top()), title_g, p.text);
+    if let Some(sub) = subtitle {
+        let sub_g = t_ellipsis(
+            painter,
+            sub,
+            font_regular(12.0),
+            p.text_muted,
+            text_w,
+            16.0,
+            0.0,
+        );
+        painter.galley(
+            Pos2::new(rect.left() + 28.0, rect.top() + 20.0),
+            sub_g,
+            p.text_muted,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum WbAction {
+    Day(NaiveDate),
+    Week(NaiveDate),
+    Today,
+    ToggleExpand,
+    OpenSettings,
+    EnableTracking,
+}
+
+// ---------------------------------------------------------------------------
+// Header
+// ---------------------------------------------------------------------------
+
+fn paint_header(ui: &Ui, view: &WbView, rect: Rect) -> Option<WbAction> {
+    let p = view.p;
+    let painter = ui.painter();
+    let block_bottom = rect.top() + 56.0;
+
+    let settings_text = "Tracking settings";
+    let settings_w = secondary_button_width(painter, settings_text);
+    let settings_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - settings_w, block_bottom - 36.0),
+        Vec2::new(settings_w, 36.0),
+    );
+    let pill_w = tracking_pill_width(painter, view.tracking);
+    let pill_rect = Rect::from_min_size(
+        Pos2::new(
+            settings_rect.left() - 8.0 - pill_w,
+            block_bottom - 36.0 + (36.0 - 28.0) / 2.0,
+        ),
+        Vec2::new(pill_w, 28.0),
+    );
+
+    let actions_left = pill_rect.left();
+    let text_w = (actions_left - rect.left() - 24.0).max(80.0);
+
+    let title = t_ellipsis(
+        painter,
+        "Digital Wellbeing",
+        font_semibold(24.0),
+        p.text,
+        text_w,
+        32.0,
+        -0.48,
+    );
+    painter.galley(rect.min, title, p.text);
+    let sub = t_ellipsis(
+        painter,
+        Screen::Wellbeing.subtitle(),
+        font_regular(14.0),
+        p.text_muted,
+        text_w,
+        20.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(rect.left(), rect.top() + 36.0), sub, p.text_muted);
+
+    paint_tracking_pill(painter, p, pill_rect, view.tracking);
+
+    let (response, activated) = interactive(ui, settings_rect, Id::new("wb-header-settings"), true);
+    paint_secondary_button(
+        painter,
+        p,
+        settings_rect,
+        settings_text,
+        Icon::Gear,
+        response.hovered(),
+        response.has_focus(),
+        true,
+    );
+    if activated {
+        return Some(WbAction::OpenSettings);
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Summary cards
+// ---------------------------------------------------------------------------
+
+fn paint_stat_card(
+    painter: &Painter,
+    p: &Palette,
+    rect: Rect,
     title: &str,
     value: &str,
     sub: &str,
-    value_color: egui::Color32,
-    mono: bool,
+    value_color: Color32,
 ) {
-    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
-        ui.set_width(width);
-        widgets::card_frame(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 2.0;
-            widgets::label(ui, title, font_medium(11.5), p.text_muted);
-            ui.add_space(2.0);
-            widgets::label(
-                ui,
-                value,
-                if mono {
-                    font_mono_medium(19.0)
-                } else {
-                    font_semibold(18.0)
-                },
-                value_color,
-            );
-            ui.add_space(1.0);
-            widgets::label(ui, sub, font_regular(11.5), p.text_faint);
-        });
-    });
+    paint_card_box(painter, p, rect);
+    let left = rect.left() + CARD_PAD_X;
+    let top = rect.top() + CARD_PAD_Y;
+    let max_w = (rect.width() - CARD_PAD_X * 2.0).max(50.0);
+    let title_g = t_line(painter, title, font_regular(12.0), p.text_muted, 16.0, 0.0);
+    painter.galley(Pos2::new(left, top), title_g, p.text_muted);
+    let value_g = t_ellipsis(
+        painter,
+        value,
+        font_semibold(34.0),
+        value_color,
+        max_w,
+        40.0,
+        -1.02,
+    );
+    painter.galley(Pos2::new(left, top + 20.0), value_g, value_color);
+    let sub_g = t_ellipsis(
+        painter,
+        sub,
+        font_regular(12.0),
+        p.text_muted,
+        max_w,
+        16.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(left, top + 64.0), sub_g, p.text_muted);
 }
+
+fn paint_stats(painter: &Painter, view: &WbView, rect: Rect) {
+    let gap = 16.0;
+    let card_w = ((rect.width() - gap * 3.0) / 4.0).max(120.0);
+    let selected_total = view.selected_total();
+    let week_total = view.week_total();
+    let active = view.active_days();
+    let avg = view.average();
+    let top_app = view.apps.first();
+    let top_name = top_app
+        .map(|a| a.app_name.clone())
+        .unwrap_or_else(|| "—".to_string());
+    let top_sub = top_app
+        .map(|a| {
+            format!(
+                "{} · {} of {}",
+                format::screen_time(a.duration_ms),
+                percent_text(a.duration_ms, selected_total),
+                if view.selected == view.today {
+                    "today"
+                } else {
+                    "the day"
+                }
+            )
+        })
+        .unwrap_or_else(|| "No usage recorded".to_string());
+    let avg_sub = if active > 0 {
+        format!(
+            "{} active day{} this week",
+            active,
+            if active == 1 { "" } else { "s" }
+        )
+    } else {
+        "No active days this week".to_string()
+    };
+
+    let cards = [
+        (
+            "Screen time",
+            format::screen_time(selected_total),
+            day_label(view.selected, view.today),
+            view.p.text,
+        ),
+        (
+            "Daily average",
+            avg.map(format::screen_time)
+                .unwrap_or_else(|| "—".to_string()),
+            avg_sub,
+            view.p.text,
+        ),
+        (
+            "This week",
+            format::screen_time(week_total),
+            stat_week_text(view.week_start),
+            view.p.text,
+        ),
+        (
+            "Most used app",
+            top_name,
+            top_sub,
+            if top_app.is_some() {
+                view.p.accent
+            } else {
+                view.p.text
+            },
+        ),
+    ];
+
+    for (i, (title, value, sub, color)) in cards.iter().enumerate() {
+        let card = Rect::from_min_size(
+            Pos2::new(rect.left() + i as f32 * (card_w + gap), rect.top()),
+            Vec2::new(card_w, rect.height()),
+        );
+        paint_stat_card(painter, view.p, card, title, value, sub, *color);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Paused notice
+// ---------------------------------------------------------------------------
+
+fn paint_paused_notice(ui: &Ui, p: &Palette, rect: Rect) -> Option<WbAction> {
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_MD), p.surface);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(RADIUS_MD),
+        Stroke::new(1.0_f32, p.border),
+        StrokeKind::Inside,
+    );
+    let painter = ui.painter();
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 16.0, rect.center().y - 9.0),
+        Vec2::splat(18.0),
+    );
+    widgets::paint_icon_painter(painter.clone(), icon_rect, Icon::Info, p.warning);
+    let button_w = 132.0;
+    let button_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 16.0 - button_w, rect.center().y - 16.0),
+        Vec2::new(button_w, 32.0),
+    );
+    let text_left = rect.left() + 44.0;
+    let max_w = (button_rect.left() - text_left - 16.0).max(80.0);
+    let title = t_line(
+        painter,
+        "Screen-time tracking is paused",
+        font_medium(14.0),
+        p.text,
+        20.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(text_left, rect.center().y - 14.0), title, p.text);
+    let sub = t_ellipsis(
+        painter,
+        "Deryxen is not recording new app usage. Existing history stays available.",
+        font_regular(12.0),
+        p.text_muted,
+        max_w,
+        16.0,
+        0.0,
+    );
+    painter.galley(
+        Pos2::new(text_left, rect.center().y + 4.0),
+        sub,
+        p.text_muted,
+    );
+
+    let (response, activated) = interactive(ui, button_rect, Id::new("wb-enable"), true);
+    paint_secondary_button(
+        painter,
+        p,
+        button_rect,
+        "Enable tracking",
+        Icon::Activity,
+        response.hovered(),
+        response.has_focus(),
+        true,
+    );
+    if activated {
+        return Some(WbAction::EnableTracking);
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Weekly chart
+// ---------------------------------------------------------------------------
+
+fn axis_label(ms: i64) -> String {
+    let mins = ms / 60_000;
+    if mins <= 0 {
+        "0m".to_string()
+    } else if mins < 60 {
+        format!("{mins}m")
+    } else {
+        let h = mins / 60;
+        let m = mins % 60;
+        if m == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {m}m")
+        }
+    }
+}
+
+/// Round the maximum day up to a calm axis maximum.
+fn nice_max(max_ms: i64) -> i64 {
+    let minutes = max_ms as f64 / 60_000.0;
+    let target = minutes * 1.25;
+    const STEPS: [f64; 10] = [
+        30.0, 60.0, 90.0, 120.0, 180.0, 240.0, 360.0, 480.0, 720.0, 1440.0,
+    ];
+    for step in STEPS {
+        if step >= target {
+            return (step * 60_000.0) as i64;
+        }
+    }
+    let hours = (target / 60.0).ceil();
+    (hours * 3_600_000.0) as i64
+}
+
+fn day_date_text(day: NaiveDate, today: NaiveDate) -> String {
+    let base = day.format("%d %b").to_string();
+    if day > today {
+        format!("{} · no data yet", base)
+    } else {
+        base
+    }
+}
+
+fn measure_labels_h(painter: &Painter, view: &WbView, col_w: f32) -> f32 {
+    let mut date_h = 16.0f32;
+    for (day, _) in view.week {
+        let text = day_date_text(*day, view.today);
+        let g = t_wrap(
+            painter,
+            &text,
+            font_regular(12.0),
+            view.p.text_muted,
+            (col_w - 4.0).max(20.0),
+            16.0,
+            0.0,
+        );
+        date_h = date_h.max(g.size().y);
+    }
+    16.0 + date_h
+}
+
+fn chart_card_height(labels_h: f32) -> f32 {
+    16.0 + 36.0 + 16.0 + 200.0 + 12.0 + labels_h + 16.0
+}
+
+fn paint_chart(ui: &Ui, view: &WbView, card: Rect, labels_h: f32) -> Option<WbAction> {
+    let p = view.p;
+    let painter = ui.painter();
+    paint_card_box(painter, p, card);
+    let inner_left = card.left() + CARD_PAD_X;
+    let inner_right = card.right() - CARD_PAD_X;
+    let inner_w = (inner_right - inner_left).max(120.0);
+    let header_top = card.top() + CARD_PAD_Y;
+
+    // -- header controls ---------------------------------------------------
+    let next_rect = Rect::from_min_size(
+        Pos2::new(inner_right - 32.0, header_top + 2.0),
+        Vec2::splat(32.0),
+    );
+    let can_next = view.week_start + ChronoDuration::days(7) <= monday_of(view.today);
+    let range_text = week_range_text(view.week_start);
+    let range_g = t_line(painter, &range_text, font_medium(14.0), p.text, 20.0, 0.0);
+    let range_rect = Rect::from_min_size(
+        Pos2::new(next_rect.left() - 8.0 - range_g.size().x, header_top + 8.0),
+        Vec2::new(range_g.size().x, 20.0),
+    );
+    let prev_rect = Rect::from_min_size(
+        Pos2::new(range_rect.left() - 8.0 - 32.0, header_top + 2.0),
+        Vec2::splat(32.0),
+    );
+    let show_today = view.week_start != monday_of(view.today) && inner_w > 620.0;
+    let today_w = t_line(painter, "Today", font_medium(13.0), p.text, 20.0, 0.0)
+        .size()
+        .x
+        + 20.0;
+    let today_rect = Rect::from_min_size(
+        Pos2::new(prev_rect.left() - 8.0 - today_w, header_top + 4.0),
+        Vec2::new(today_w, 28.0),
+    );
+
+    let text_right = if show_today {
+        today_rect.left() - 12.0
+    } else {
+        prev_rect.left() - 12.0
+    };
+    let text_w = (text_right - inner_left - 28.0).max(60.0);
+    let title_g = t_ellipsis(
+        painter,
+        "Screen time this week",
+        font_semibold(15.0),
+        p.text,
+        text_w,
+        20.0,
+        -0.075,
+    );
+    painter.galley(Pos2::new(inner_left + 28.0, header_top), title_g, p.text);
+    let sub_g = t_ellipsis(
+        painter,
+        "Monday to Sunday · click a day to see its apps and totals.",
+        font_regular(12.0),
+        p.text_muted,
+        text_w,
+        16.0,
+        0.0,
+    );
+    painter.galley(
+        Pos2::new(inner_left + 28.0, header_top + 20.0),
+        sub_g,
+        p.text_muted,
+    );
+    let icon_rect =
+        Rect::from_min_size(Pos2::new(inner_left, header_top + 10.0), Vec2::splat(16.0));
+    widgets::paint_icon_painter(painter.clone(), icon_rect, Icon::Activity, p.text_faint);
+
+    painter.galley(
+        Pos2::new(range_rect.left(), range_rect.top()),
+        range_g,
+        p.text,
+    );
+
+    let mut action: Option<WbAction> = None;
+    if paint_nav_icon_button(
+        ui,
+        painter,
+        p,
+        next_rect,
+        Id::new("wb-next-week"),
+        ChevronDir::Right,
+        can_next,
+    ) {
+        action = Some(WbAction::Week(view.week_start + ChronoDuration::days(7)));
+    }
+    if paint_nav_icon_button(
+        ui,
+        painter,
+        p,
+        prev_rect,
+        Id::new("wb-prev-week"),
+        ChevronDir::Left,
+        true,
+    ) {
+        action = Some(WbAction::Week(view.week_start - ChronoDuration::days(7)));
+    }
+    if show_today {
+        let (response, activated) = interactive(ui, today_rect, Id::new("wb-today"), true);
+        let hover = anim_bool(ui.ctx(), Id::new("wb-today-hover"), response.hovered());
+        let radius = CornerRadius::same(RADIUS_SM);
+        painter.rect_filled(
+            today_rect,
+            radius,
+            alpha(p.surface_alt, (hover * 255.0) as u8),
+        );
+        painter.rect_stroke(
+            today_rect,
+            radius,
+            Stroke::new(1.0_f32, alpha(p.border_strong, (hover * 255.0) as u8)),
+            StrokeKind::Inside,
+        );
+        let label = t_line(painter, "Today", font_medium(13.0), p.text, 20.0, 0.0);
+        paint_centered(
+            painter,
+            today_rect.center().x,
+            today_rect.center().y - 10.0,
+            label,
+            p.text,
+        );
+        if response.has_focus() {
+            focus_ring(painter, today_rect, p, RADIUS_SM);
+        }
+        if activated {
+            action = Some(WbAction::Today);
+        }
+    }
+
+    // -- plot --------------------------------------------------------------
+    let plot_left = inner_left + 36.0 + 12.0;
+    let plot_right = inner_right;
+    let plot_w = (plot_right - plot_left).max(80.0);
+    let plot_top = header_top + 36.0 + 16.0;
+    let bars_bottom = plot_top + 192.0;
+    let max_ms = nice_max(view.max_day()) as f32;
+    let map_y = |v: f32| bars_bottom - (v / max_ms).clamp(0.0, 1.0) * 184.0;
+
+    let grid_top = plot_top + 8.0;
+    let grid_mid = plot_top + 100.0;
+    let grid_color = ink(p, 20);
+    dashed_hline(painter, grid_top, plot_left, plot_right, grid_color);
+    dashed_hline(painter, grid_mid, plot_left, plot_right, grid_color);
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(plot_left, plot_top + 191.0),
+            Pos2::new(plot_right, plot_top + 192.0),
+        ),
+        CornerRadius::same(0),
+        p.border_strong,
+    );
+
+    let axis_labels = [
+        (axis_label(max_ms as i64), grid_top),
+        (axis_label(max_ms as i64 / 2), grid_mid),
+        ("0m".to_string(), plot_top + 191.0),
+    ];
+    for (text, y) in axis_labels {
+        let g = t_line(painter, &text, font_regular(12.0), p.text_muted, 16.0, 0.0);
+        painter.galley(
+            Pos2::new(plot_left - 8.0 - g.size().x, y - 8.0),
+            g,
+            p.text_muted,
+        );
+    }
+
+    let avg = view.average().unwrap_or(0);
+    if avg > 0 {
+        let avg_y = map_y(avg as f32);
+        dashed_hline(painter, avg_y, plot_left, plot_right, p.text_faint);
+        let text = format!("Avg {}", format::screen_time(avg));
+        let g = t_line(painter, &text, font_regular(12.0), soft_ink(p), 16.0, 0.0);
+        let label_w = g.size().x + 8.0;
+        let label_rect = Rect::from_min_size(
+            Pos2::new(plot_right - label_w, avg_y - 3.0 - 16.0),
+            Vec2::new(label_w, 16.0),
+        );
+        painter.rect_filled(label_rect, CornerRadius::same(4), p.surface);
+        painter.galley(
+            Pos2::new(label_rect.left() + 4.0, label_rect.top()),
+            g,
+            soft_ink(p),
+        );
+    }
+
+    // -- day columns -------------------------------------------------------
+    let gap = 12.0;
+    let col_w = ((plot_w - gap * 6.0) / 7.0).max(20.0);
+    let labels_top = plot_top + 200.0 + 12.0;
+    let selected_total = view.selected_total();
+    let mut tooltip: Option<(Rect, String, i64, usize)> = None;
+
+    for (i, (day, ms)) in view.week.iter().enumerate() {
+        let col_rect = Rect::from_min_size(
+            Pos2::new(plot_left + i as f32 * (col_w + gap), plot_top),
+            Vec2::new(col_w, 192.0 + 12.0 + labels_h),
+        );
+        let id = Id::new(("wb-day", i));
+        let (response, activated) = interactive(ui, col_rect, id, true);
+        let hover = anim_bool(ui.ctx(), id.with("hover"), response.hovered());
+        let is_selected = *day == view.selected;
+        let is_future = *day > view.today;
+
+        if is_selected {
+            painter.rect_filled(
+                Rect::from_min_size(col_rect.min, Vec2::new(col_w, 192.0)),
+                CornerRadius::same(RADIUS_MD),
+                ink(p, 8),
+            );
+        } else if hover > 0.01 {
+            painter.rect_filled(
+                Rect::from_min_size(col_rect.min, Vec2::new(col_w, 192.0)),
+                CornerRadius::same(RADIUS_MD),
+                ink(p, (5.0 * hover) as u8),
+            );
+        }
+        if response.has_focus() {
+            focus_ring(
+                painter,
+                Rect::from_min_size(col_rect.min, Vec2::new(col_w, 192.0)),
+                p,
+                RADIUS_MD,
+            );
+        }
+
+        let bar_w = 40.0f32.min((col_w - 8.0).max(12.0));
+        let bar_x = col_rect.center().x - bar_w / 2.0;
+        let value = *ms as f32;
+        let bar_top = map_y(value);
+        if is_future {
+            let r = Rect::from_min_max(
+                Pos2::new(bar_x, bars_bottom - 24.0),
+                Pos2::new(bar_x + bar_w, bars_bottom),
+            );
+            let r = r.shrink(0.5);
+            let rad = 6.0;
+            let outline = vec![
+                Pos2::new(r.left(), r.bottom()),
+                Pos2::new(r.left(), r.top() + rad),
+                Pos2::new(r.left() + rad * 0.3, r.top() + rad * 0.08),
+                Pos2::new(r.left() + rad, r.top()),
+                Pos2::new(r.right() - rad, r.top()),
+                Pos2::new(r.right() - rad * 0.3, r.top() + rad * 0.08),
+                Pos2::new(r.right(), r.top() + rad),
+                Pos2::new(r.right(), r.bottom()),
+            ];
+            dashed_path(painter, &outline, FUTURE_BAR, 4.0, 3.0, 1.0);
+        } else if *ms <= 0 {
+            painter.rect_filled(
+                Rect::from_min_size(Pos2::new(bar_x, bars_bottom - 2.0), Vec2::new(bar_w, 2.0)),
+                CornerRadius::same(1),
+                ZERO_BAR,
+            );
+        } else if is_selected {
+            let h = (bars_bottom - bar_top).max(2.0);
+            let r = Rect::from_min_size(Pos2::new(bar_x, bars_bottom - h), Vec2::new(bar_w, h));
+            let bottom = widgets::blend(p.surface, Color32::from_rgb(31, 155, 191), 52.0 / 255.0);
+            vgrad_rounded_top(painter, r, p.accent, bottom);
+            if selected_total > 0 {
+                tooltip = Some((
+                    col_rect,
+                    day.format("%a %d %b").to_string(),
+                    selected_total,
+                    view.apps.len(),
+                ));
+            }
+        } else {
+            let h = (bars_bottom - bar_top).max(2.0);
+            let r = Rect::from_min_size(Pos2::new(bar_x, bars_bottom - h), Vec2::new(bar_w, h));
+            let top = widgets::blend(p.surface, p.accent, 90.0 / 255.0);
+            let bottom = widgets::blend(p.surface, p.accent, 20.0 / 255.0);
+            vgrad_rounded_top(painter, r, top, bottom);
+            let cap = Rect::from_min_max(
+                Pos2::new(bar_x + 3.0, bars_bottom - h),
+                Pos2::new(bar_x + bar_w - 3.0, bars_bottom - h + 2.0),
+            );
+            painter.rect_filled(
+                cap,
+                CornerRadius::same(0),
+                widgets::blend(p.surface, p.accent, 150.0 / 255.0),
+            );
+        }
+
+        if activated {
+            action = Some(WbAction::Day(*day));
+        }
+
+        // Axis labels under the plot.
+        let weekday = if *day == view.today {
+            format!("{} · Today", day.format("%a"))
+        } else {
+            day.format("%a").to_string()
+        };
+        let weekday_color = if is_selected {
+            p.accent
+        } else if *day == view.today {
+            p.accent_text
+        } else if is_future {
+            p.text_muted
+        } else {
+            soft_ink(p)
+        };
+        let wd_g = t_line(
+            painter,
+            &weekday,
+            font_medium(12.0),
+            weekday_color,
+            16.0,
+            0.0,
+        );
+        paint_centered(
+            painter,
+            col_rect.center().x,
+            labels_top,
+            wd_g,
+            weekday_color,
+        );
+
+        let date_text = day_date_text(*day, view.today);
+        let date_color = if is_selected {
+            p.accent_text
+        } else {
+            p.text_muted
+        };
+        let date_g = t_wrap(
+            painter,
+            &date_text,
+            font_regular(12.0),
+            date_color,
+            (col_w - 2.0).max(20.0),
+            16.0,
+            0.0,
+        );
+        paint_centered(
+            painter,
+            col_rect.center().x,
+            labels_top + 16.0,
+            date_g,
+            date_color,
+        );
+    }
+
+    if let Some((col_rect, date, total, apps)) = tooltip {
+        let p = view.p;
+        let date_g = t_line(painter, &date, font_regular(12.0), p.text_muted, 16.0, 0.0);
+        let total_g = t_line(
+            painter,
+            &format::screen_time(total),
+            font_mono_medium(13.0),
+            p.text,
+            20.0,
+            0.0,
+        );
+        let apps_g = t_line(
+            painter,
+            &format!("{} apps", apps),
+            font_regular(12.0),
+            p.text_muted,
+            16.0,
+            0.0,
+        );
+        let content_w = date_g.size().x.max(total_g.size().x).max(apps_g.size().x);
+        let box_w = content_w + 20.0;
+        let box_h = 16.0 + 2.0 + 20.0 + 2.0 + 16.0 + 12.0;
+        let mut box_left = col_rect.center().x - box_w / 2.0;
+        box_left = box_left.clamp(plot_left + 2.0, plot_right - box_w - 2.0);
+        let bottom = bars_bottom - 8.0;
+        let box_top = (bottom - box_h).max(plot_top + 2.0);
+        let tip = Rect::from_min_size(Pos2::new(box_left, box_top), Vec2::new(box_w, box_h));
+        painter.rect_filled(tip, CornerRadius::same(RADIUS_MD), p.surface_alt);
+        painter.rect_stroke(
+            tip,
+            CornerRadius::same(RADIUS_MD),
+            Stroke::new(1.0_f32, p.border_strong),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            Pos2::new(tip.left() + 10.0, tip.top() + 6.0),
+            date_g,
+            p.text_muted,
+        );
+        painter.galley(
+            Pos2::new(tip.left() + 10.0, tip.top() + 24.0),
+            total_g,
+            p.text,
+        );
+        painter.galley(
+            Pos2::new(tip.left() + 10.0, tip.top() + 46.0),
+            apps_g,
+            p.text_muted,
+        );
+    }
+
+    action
+}
+
+// ---------------------------------------------------------------------------
+// Breakdown
+// ---------------------------------------------------------------------------
+
+fn legend_items(view: &WbView) -> Vec<(String, i64, Color32)> {
+    let total = view.selected_total();
+    let mut items: Vec<(String, i64, Color32)> = Vec::new();
+    if total <= 0 {
+        return items;
+    }
+    for (i, app) in view.apps.iter().take(5).enumerate() {
+        items.push((
+            app.app_name.clone(),
+            app.duration_ms,
+            legend_color(i, view.p),
+        ));
+    }
+    let top_sum: i64 = view.apps.iter().take(5).map(|a| a.duration_ms).sum();
+    let rest = total - top_sum;
+    if rest > 0 {
+        let rest_count = view.apps.len().saturating_sub(5);
+        let name = if rest_count > 0 {
+            format!("Other ({} apps)", rest_count)
+        } else {
+            "Other".to_string()
+        };
+        items.push((name, rest, view.p.text_faint));
+    }
+    items
+}
+
+fn legend_rows(painter: &Painter, view: &WbView, inner_w: f32) -> usize {
+    let items = legend_items(view);
+    if items.is_empty() {
+        return 0;
+    }
+    let mut rows = 1usize;
+    let mut x = 0.0f32;
+    for (name, ms, _) in items {
+        let name_w = t_line(
+            painter,
+            &name,
+            font_regular(14.0),
+            Color32::WHITE,
+            20.0,
+            0.0,
+        )
+        .size()
+        .x;
+        let pct_w = t_line(
+            painter,
+            &percent_text(ms, view.selected_total()),
+            font_mono(13.0),
+            Color32::WHITE,
+            20.0,
+            0.0,
+        )
+        .size()
+        .x;
+        let item_w = 10.0 + 8.0 + name_w + 8.0 + pct_w;
+        if x > 0.0 && x + 24.0 + item_w > inner_w {
+            rows += 1;
+            x = 0.0;
+        }
+        x += item_w + 24.0;
+    }
+    rows
+}
+
+fn breakdown_card_height(rows: usize) -> f32 {
+    if rows == 0 {
+        16.0 + 36.0 + 16.0 + 44.0 + 16.0
+    } else {
+        16.0 + 36.0 + 16.0 + 12.0 + 12.0 + rows as f32 * 20.0 + (rows as f32 - 1.0) * 8.0 + 16.0
+    }
+}
+
+fn paint_breakdown(painter: &Painter, view: &WbView, card: Rect) {
+    let p = view.p;
+    paint_card_box(painter, p, card);
+    let inner_left = card.left() + CARD_PAD_X;
+    let inner_right = card.right() - CARD_PAD_X;
+    let inner_w = (inner_right - inner_left).max(80.0);
+    let header_top = card.top() + CARD_PAD_Y;
+    let items = legend_items(view);
+    let selected_total = view.selected_total();
+
+    let title = format!(
+        "{} breakdown · {}",
+        day_label(view.selected, view.today),
+        format::screen_time(selected_total)
+    );
+    let icon_rect =
+        Rect::from_min_size(Pos2::new(inner_left, header_top + 10.0), Vec2::splat(16.0));
+    widgets::paint_icon_painter(painter.clone(), icon_rect, Icon::Clock, p.text_faint);
+    let title_g = t_ellipsis(
+        painter,
+        &title,
+        font_semibold(15.0),
+        p.text,
+        inner_w - 28.0,
+        20.0,
+        -0.075,
+    );
+    painter.galley(Pos2::new(inner_left + 28.0, header_top), title_g, p.text);
+    let sub_g = t_ellipsis(
+        painter,
+        "Share of screen time by app for the selected day.",
+        font_regular(12.0),
+        p.text_muted,
+        inner_w - 28.0,
+        16.0,
+        0.0,
+    );
+    painter.galley(
+        Pos2::new(inner_left + 28.0, header_top + 20.0),
+        sub_g,
+        p.text_muted,
+    );
+
+    let body_top = header_top + 36.0 + 16.0;
+    if items.is_empty() {
+        let g = t_line(
+            painter,
+            "No application usage recorded for this day yet.",
+            font_regular(14.0),
+            p.text_muted,
+            20.0,
+            0.0,
+        );
+        painter.galley(Pos2::new(inner_left, body_top + 8.0), g, p.text_muted);
+        return;
+    }
+
+    // Stacked bar with a 2 px gap between segments.
+    let bar_h = 12.0f32;
+    let gap = 2.0;
+    let usable = (inner_w - gap * (items.len() as f32 - 1.0)).max(10.0);
+    let mut x = inner_left;
+    for (i, (_, ms, color)) in items.iter().enumerate() {
+        let frac = *ms as f32 / selected_total as f32;
+        let seg_w = (frac * usable).max(1.0);
+        let rect = Rect::from_min_size(Pos2::new(x, body_top), Vec2::new(seg_w, bar_h));
+        let radius = CornerRadius {
+            nw: if i == 0 { 6 } else { 0 },
+            sw: if i == 0 { 6 } else { 0 },
+            ne: if i + 1 == items.len() { 6 } else { 0 },
+            se: if i + 1 == items.len() { 6 } else { 0 },
+        };
+        painter.rect_filled(rect, radius, *color);
+        x += seg_w + gap;
+    }
+
+    let legend_top = body_top + bar_h + 12.0;
+    let mut cx = inner_left;
+    let mut cy = legend_top;
+    for (i, (name, ms, color)) in items.iter().enumerate() {
+        let pct = percent_text(*ms, selected_total);
+        let name_font = if i == 0 {
+            font_medium(14.0)
+        } else {
+            font_regular(14.0)
+        };
+        let name_w = t_line(painter, name, name_font.clone(), Color32::WHITE, 20.0, 0.0)
+            .size()
+            .x;
+        let pct_g = t_line(painter, &pct, font_mono(13.0), p.text_muted, 20.0, 0.0);
+        let item_w = 10.0 + 8.0 + name_w + 8.0 + pct_g.size().x;
+        if cx > inner_left && cx + item_w > inner_right {
+            cx = inner_left;
+            cy += 20.0 + 8.0;
+        }
+        let dot = Rect::from_min_size(Pos2::new(cx, cy + 5.0), Vec2::splat(10.0));
+        painter.rect_filled(dot, CornerRadius::same(4), *color);
+        let name_g = t_line(painter, name, name_font.clone(), p.text, 20.0, 0.0);
+        painter.galley(Pos2::new(cx + 18.0, cy), name_g, p.text);
+        painter.galley(Pos2::new(cx + 18.0 + name_w + 8.0, cy), pct_g, p.text_muted);
+        cx += item_w + 24.0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Top applications
+// ---------------------------------------------------------------------------
+
+fn paint_layout_grid(painter: &Painter, rect: Rect, color: Color32) {
+    let s = rect.width();
+    let stroke = Stroke::new((s * 0.095).clamp(1.4, 2.0), color);
+    let gap = s * 0.16;
+    let cell = (s - gap) / 2.0;
+    for row in 0..2 {
+        for col in 0..2 {
+            let r = Rect::from_min_size(
+                Pos2::new(
+                    rect.left() + col as f32 * (cell + gap) + 0.5,
+                    rect.top() + row as f32 * (cell + gap) + 0.5,
+                ),
+                Vec2::splat((cell - 1.0).max(1.0)),
+            );
+            painter.rect_stroke(r, CornerRadius::same(1), stroke, StrokeKind::Middle);
+        }
+    }
+}
+
+fn app_row_color(index: usize, p: &Palette) -> Color32 {
+    match index {
+        0 => p.accent,
+        1 => p.info,
+        2 => p.success,
+        3 => p.warning,
+        4 => p.danger,
+        _ => p.text_faint,
+    }
+}
+
+fn top_apps_height(visible: usize, has_footer: bool, empty: bool) -> f32 {
+    let table_h = if empty {
+        72.0
+    } else {
+        25.0 + 4.0 + visible as f32 * 36.0 + visible.saturating_sub(1) as f32 * 4.0
+    };
+    let footer_h = if has_footer { 12.0 + 32.0 } else { 0.0 };
+    16.0 + 36.0 + 16.0 + table_h + footer_h + 16.0
+}
+
+fn paint_top_apps(ui: &Ui, view: &WbView, card: Rect) -> Option<WbAction> {
+    let p = view.p;
+    let painter = ui.painter();
+    paint_card_box(painter, p, card);
+    let inner_left = card.left() + CARD_PAD_X;
+    let inner_right = card.right() - CARD_PAD_X;
+    let inner_w = (inner_right - inner_left).max(80.0);
+    let header_top = card.top() + CARD_PAD_Y;
+
+    // Header: custom layout-grid icon, title, subtitle and count chip.
+    let app_count = view.apps.len();
+    let chip_text = format!("{} app{}", app_count, if app_count == 1 { "" } else { "s" });
+    let chip_w = chip_width(painter, &chip_text);
+    let chip_rect = Rect::from_min_size(
+        Pos2::new(inner_right - chip_w, header_top + 6.0),
+        Vec2::new(chip_w, 24.0),
+    );
+    let icon_rect =
+        Rect::from_min_size(Pos2::new(inner_left, header_top + 10.0), Vec2::splat(16.0));
+    paint_layout_grid(painter, icon_rect, p.text_faint);
+    let title_w = (chip_rect.left() - inner_left - 28.0 - 12.0).max(60.0);
+    let title_g = t_ellipsis(
+        painter,
+        "Top applications",
+        font_semibold(15.0),
+        p.text,
+        title_w,
+        20.0,
+        -0.075,
+    );
+    painter.galley(Pos2::new(inner_left + 28.0, header_top), title_g, p.text);
+    let sub = format!(
+        "{} · sorted by screen time",
+        day_label(view.selected, view.today)
+    );
+    let sub_g = t_ellipsis(
+        painter,
+        &sub,
+        font_regular(12.0),
+        p.text_muted,
+        title_w,
+        16.0,
+        0.0,
+    );
+    painter.galley(
+        Pos2::new(inner_left + 28.0, header_top + 20.0),
+        sub_g,
+        p.text_muted,
+    );
+    paint_chip(painter, p, chip_rect, &chip_text, Icon::Grid, soft_ink(p));
+
+    // Table header.
+    let table_top = header_top + 36.0 + 16.0;
+    let content_left = inner_left + 8.0;
+    let content_right = inner_right - 8.0;
+    let mid_left = content_left + 20.0 + 12.0;
+    let mid_right = content_right - 48.0 - 12.0;
+    let mid_w = (mid_right - mid_left).max(60.0);
+    let head_y = table_top + 1.0;
+    let head_font = font_medium(12.0);
+    let rank_h = t_line(painter, "#", head_font.clone(), p.text_muted, 16.0, 0.0);
+    painter.galley(Pos2::new(content_left, head_y), rank_h, p.text_muted);
+    let app_h = t_line(
+        painter,
+        "Application",
+        head_font.clone(),
+        p.text_muted,
+        16.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(mid_left, head_y), app_h, p.text_muted);
+    let time_h = t_line(painter, "Time", head_font.clone(), p.text_muted, 16.0, 0.0);
+    painter.galley(
+        Pos2::new(mid_right - time_h.size().x, head_y),
+        time_h,
+        p.text_muted,
+    );
+    let share_h = t_line(painter, "Share", head_font, p.text_muted, 16.0, 0.0);
+    painter.galley(
+        Pos2::new(content_right - share_h.size().x, head_y),
+        share_h,
+        p.text_muted,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(inner_left, table_top + 24.0),
+            Pos2::new(inner_right, table_top + 25.0),
+        ),
+        CornerRadius::same(0),
+        p.border,
+    );
+
+    let rows_top = table_top + 25.0 + 4.0;
+    if view.apps.is_empty() {
+        let msg = if view.tracking {
+            "No application usage recorded for this day yet."
+        } else {
+            "Screen-time tracking is paused. Existing history stays available."
+        };
+        let g = t_line(painter, msg, font_regular(14.0), p.text_muted, 20.0, 0.0);
+        painter.galley(Pos2::new(content_left, rows_top + 14.0), g, p.text_muted);
+        return None;
+    }
+
+    let visible = if view.expanded {
+        view.apps.len()
+    } else {
+        view.apps.len().min(TOP_APPS_COLLAPSED)
+    };
+    let top_ms = view.apps.first().map(|a| a.duration_ms).unwrap_or(0);
+    let selected_total = view.selected_total();
+
+    for (i, app) in view.apps.iter().take(visible).enumerate() {
+        let row_top = rows_top + i as f32 * 40.0;
+        let color = app_row_color(i, p);
+        let frac = if top_ms > 0 {
+            (app.duration_ms as f32 / top_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let bar_w = (frac * mid_w).max(0.0);
+        if bar_w > 1.0 {
+            let bar_rect =
+                Rect::from_min_size(Pos2::new(mid_left, row_top), Vec2::new(bar_w, 36.0));
+            let (a0, a1) = if i == 0 { (38, 102) } else { (26, 64) };
+            let left_c = widgets::blend(p.surface, color, a0 as f32 / 255.0);
+            let right_c = widgets::blend(p.surface, color, a1 as f32 / 255.0);
+            hgrad_rounded(painter, bar_rect, left_c, right_c, 6.0);
+        }
+
+        // Rank.
+        let rank_color = if i == 0 { p.accent } else { p.text_muted };
+        let rank = t_line(
+            painter,
+            &format!("{}", i + 1),
+            font_mono(13.0),
+            rank_color,
+            20.0,
+            0.0,
+        );
+        painter.galley(Pos2::new(content_left, row_top + 8.0), rank, rank_color);
+
+        // App icon tile.
+        let tile = Rect::from_min_size(Pos2::new(mid_left, row_top + 6.0), Vec2::splat(24.0));
+        let tile_bg = app_tile(i, p);
+        painter.rect_filled(tile, CornerRadius::same(6), tile_bg);
+        if let Some(Some(texture)) = view.icons.get(i) {
+            painter.image(
+                texture.id(),
+                tile,
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            let initial = app
+                .app_name
+                .chars()
+                .next()
+                .and_then(|c| c.to_uppercase().next())
+                .unwrap_or('?');
+            let g = t_line(
+                painter,
+                &initial.to_string(),
+                font_semibold(12.0),
+                soft_ink(p),
+                16.0,
+                0.0,
+            );
+            paint_centered(
+                painter,
+                tile.center().x,
+                tile.center().y - 8.0,
+                g,
+                soft_ink(p),
+            );
+        }
+
+        // Name.
+        let name_x = mid_left + 24.0 + 10.0;
+        let name_max = (mid_right - 8.0 - name_x).max(40.0);
+        let name_font = if i == 0 {
+            font_medium(14.0)
+        } else {
+            font_regular(14.0)
+        };
+        let name_color = p.text;
+        let name_g = t_ellipsis(
+            painter,
+            &app.app_name,
+            name_font,
+            name_color,
+            name_max,
+            20.0,
+            0.0,
+        );
+        painter.galley(Pos2::new(name_x, row_top + 8.0), name_g, name_color);
+
+        // Time, right-aligned inside the bar region.
+        paint_right(
+            painter,
+            mid_right - 8.0,
+            row_top + 8.0,
+            &format::screen_time(app.duration_ms),
+            font_mono_medium(13.0),
+            p.text,
+            20.0,
+            90.0,
+        );
+
+        // Share, right-aligned in the last column.
+        paint_right(
+            painter,
+            content_right,
+            row_top + 10.0,
+            &percent_text(app.duration_ms, selected_total),
+            font_regular(12.0),
+            p.text_muted,
+            16.0,
+            48.0,
+        );
+    }
+
+    // Footer: expand / collapse only when there are more than eight apps.
+    let has_footer = view.apps.len() > TOP_APPS_COLLAPSED;
+    if has_footer {
+        let rows_h = visible as f32 * 36.0 + visible.saturating_sub(1) as f32 * 4.0;
+        let footer_rect = Rect::from_min_size(
+            Pos2::new(inner_left, rows_top + rows_h + 12.0),
+            Vec2::new(inner_w, 32.0),
+        );
+        let (response, activated) = interactive(ui, footer_rect, Id::new("wb-toggle-apps"), true);
+        let hover = anim_bool(
+            ui.ctx(),
+            Id::new("wb-toggle-apps-hover"),
+            response.hovered(),
+        );
+        if hover > 0.01 {
+            painter.rect_filled(
+                footer_rect,
+                CornerRadius::same(RADIUS_SM),
+                ink(p, (hover * 8.0) as u8),
+            );
+        }
+        if response.has_focus() {
+            focus_ring(painter, footer_rect, p, RADIUS_SM);
+        }
+        let label = if view.expanded {
+            "Show fewer applications"
+        } else {
+            "Show all applications"
+        };
+        let label = if view.expanded {
+            label.to_string()
+        } else {
+            format!("Show all {} applications", view.apps.len())
+        };
+        let g = t_line(painter, &label, font_medium(14.0), p.text, 20.0, 0.0);
+        let content_w = 14.0 + 8.0 + g.size().x;
+        let start_x = footer_rect.center().x - content_w / 2.0;
+        let chev_rect = Rect::from_min_size(
+            Pos2::new(start_x, footer_rect.center().y - 7.0),
+            Vec2::splat(14.0),
+        );
+        paint_chevron(
+            painter,
+            chev_rect,
+            soft_ink(p),
+            if view.expanded {
+                ChevronDir::Down
+            } else {
+                ChevronDir::Right
+            },
+        );
+        painter.galley(
+            Pos2::new(start_x + 22.0, footer_rect.center().y - 10.0),
+            g,
+            p.text,
+        );
+        if activated {
+            return Some(WbAction::ToggleExpand);
+        }
+    }
+
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Summary and how-tracking cards
+// ---------------------------------------------------------------------------
+
+fn summary_card_height() -> f32 {
+    16.0 + 36.0 + 16.0 + 24.0 + 4.0 * 32.0 + 13.0 + 24.0 + 4.0 * 32.0 + 16.0
+}
+
+#[derive(Clone, Copy)]
+enum SummaryValue {
+    Mono,
+    Accent,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_summary_row(
+    painter: &Painter,
+    p: &Palette,
+    left: f32,
+    right: f32,
+    y: f32,
+    label: &str,
+    value: &str,
+    kind: SummaryValue,
+) {
+    let label_g = t_ellipsis(
+        painter,
+        label,
+        font_regular(14.0),
+        p.text_muted,
+        (right - left) * 0.6,
+        20.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(left, y), label_g.clone(), p.text_muted);
+    let (font, color) = match kind {
+        SummaryValue::Mono => (font_mono_medium(13.0), p.text),
+        SummaryValue::Accent => (font_medium(14.0), p.accent),
+    };
+    let max_w = (right - left - label_g.size().x - 8.0).max(40.0);
+    let value_g = t_ellipsis(painter, value, font, color, max_w, 20.0, 0.0);
+    painter.galley(Pos2::new(right - value_g.size().x, y), value_g, color);
+}
+
+fn paint_summary(painter: &Painter, view: &WbView, card: Rect) {
+    let p = view.p;
+    paint_card_box(painter, p, card);
+    let inner_left = card.left() + CARD_PAD_X;
+    let inner_right = card.right() - CARD_PAD_X;
+    let header_top = card.top() + CARD_PAD_Y;
+    paint_section_header(
+        painter,
+        p,
+        Rect::from_min_size(
+            Pos2::new(inner_left, header_top),
+            Vec2::new(inner_right - inner_left, 36.0),
+        ),
+        Icon::Clock,
+        "Summary",
+        Some("Selected day and this week"),
+        0.0,
+    );
+
+    let selected_total = view.selected_total();
+    let top_app = view.apps.first();
+    let top_name = top_app
+        .map(|a| a.app_name.clone())
+        .unwrap_or_else(|| "—".to_string());
+    let top_share = top_app
+        .map(|a| percent_text(a.duration_ms, selected_total))
+        .unwrap_or_else(|| "—".to_string());
+    let active = view.active_days();
+    let avg = view.average();
+    let best = view.best_day();
+
+    let body_top = header_top + 36.0 + 16.0;
+    let today_label = day_label(view.selected, view.today);
+    let today_g = t_line(
+        painter,
+        &today_label,
+        font_medium(12.0),
+        p.accent_text,
+        16.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(inner_left, body_top), today_g, p.accent_text);
+    let rows_top = body_top + 24.0;
+    let row_pad = 6.0;
+    paint_summary_row(
+        painter,
+        p,
+        inner_left,
+        inner_right,
+        rows_top + row_pad,
+        "Screen time",
+        &format::screen_time(selected_total),
+        SummaryValue::Mono,
+    );
+    paint_summary_row(
+        painter,
+        p,
+        inner_left,
+        inner_right,
+        rows_top + 32.0 + row_pad,
+        "Applications used",
+        &format!("{}", view.apps.len()),
+        SummaryValue::Mono,
+    );
+    paint_summary_row(
+        painter,
+        p,
+        inner_left,
+        inner_right,
+        rows_top + 64.0 + row_pad,
+        "Top application",
+        &top_name,
+        if top_app.is_some() {
+            SummaryValue::Accent
+        } else {
+            SummaryValue::Mono
+        },
+    );
+    paint_summary_row(
+        painter,
+        p,
+        inner_left,
+        inner_right,
+        rows_top + 96.0 + row_pad,
+        "Top app share",
+        &top_share,
+        SummaryValue::Mono,
+    );
+
+    // Divider between the selected day and the week.
+    let divider_y = rows_top + 128.0;
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(inner_left, divider_y),
+            Pos2::new(inner_right, divider_y + 1.0),
+        ),
+        CornerRadius::same(0),
+        p.border,
+    );
+
+    let week_top = divider_y + 13.0;
+    let week_label = week_of_text(view.week_start);
+    let week_g = t_line(
+        painter,
+        &week_label,
+        font_medium(12.0),
+        p.text_muted,
+        16.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(inner_left, week_top), week_g, p.text_muted);
+    let week_rows_top = week_top + 24.0;
+    paint_summary_row(
+        painter,
+        p,
+        inner_left,
+        inner_right,
+        week_rows_top + row_pad,
+        "Weekly screen time",
+        &format::screen_time(view.week_total()),
+        SummaryValue::Mono,
+    );
+    paint_summary_row(
+        painter,
+        p,
+        inner_left,
+        inner_right,
+        week_rows_top + 32.0 + row_pad,
+        "Daily average",
+        &avg.map(format::screen_time)
+            .unwrap_or_else(|| "—".to_string()),
+        SummaryValue::Mono,
+    );
+    paint_summary_row(
+        painter,
+        p,
+        inner_left,
+        inner_right,
+        week_rows_top + 64.0 + row_pad,
+        "Active days",
+        &format!("{} of 7", active),
+        SummaryValue::Mono,
+    );
+    let best_text = best
+        .map(|(day, ms)| format!("{} · {}", day.format("%a %d %b"), format::screen_time(ms)))
+        .unwrap_or_else(|| "—".to_string());
+    paint_summary_row(
+        painter,
+        p,
+        inner_left,
+        inner_right,
+        week_rows_top + 96.0 + row_pad,
+        "Most active day",
+        &best_text,
+        SummaryValue::Mono,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Screen orchestration
+// ---------------------------------------------------------------------------
 
 impl DeryxenApp {
     pub(crate) fn wellbeing_screen_ui(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         let p = self.palette.clone();
         let today = Local::now().date_naive();
         let selected = self.wellbeing_selected;
@@ -87,575 +2182,161 @@ impl DeryxenApp {
         let week = self.wellbeing_week.clone();
         let apps = self.wellbeing_apps.clone();
         let expanded = self.wellbeing_apps_expanded;
-
-        let week_total: i64 = week.iter().map(|(_, ms)| *ms).sum();
-        let active_days = week.iter().filter(|(_, ms)| *ms > 0).count();
-        let selected_total: i64 = apps.iter().map(|a| a.duration_ms).sum();
-        let avg = if active_days > 0 {
-            week_total / active_days as i64
-        } else {
-            0
-        };
-        let avg_text = if active_days > 0 {
-            format::screen_time(avg)
-        } else {
-            "—".to_string()
-        };
-        let top_app_name = apps
-            .first()
-            .map(|a| crate::screens::shorten(&a.app_name, 15))
-            .unwrap_or_else(|| "—".to_string());
-        let top_app_sub = apps
-            .first()
-            .map(|a| {
-                format!(
-                    "{} · {}",
-                    format::screen_time(a.duration_ms),
-                    percent_text(a.duration_ms, selected_total)
-                )
-            })
-            .unwrap_or_else(|| "No usage recorded".to_string());
-        let best_day = week
+        let icons: Vec<Option<egui::TextureHandle>> = apps
             .iter()
-            .max_by_key(|(_, ms)| *ms)
-            .filter(|(_, ms)| *ms > 0)
-            .map(|(day, ms)| format!("{} · {}", day.format("%a %d %b"), format::screen_time(*ms)))
-            .unwrap_or_else(|| "—".to_string());
+            .map(|app| self.app_icon(ui.ctx(), app))
+            .collect();
+        let avail = ui.available_width().max(320.0);
 
-        page_header(
-            ui,
-            "Digital Wellbeing",
-            Screen::Wellbeing.subtitle(),
-            &p,
-            |ui| {
-                if tracking {
-                    widgets::status_pill(ui, "Tracking on", Tone::Accent, &p);
-                } else {
-                    widgets::status_pill(ui, "Tracking paused", Tone::Neutral, &p);
-                }
-                if widgets::button_ex(
-                    ui,
-                    "Tracking settings",
-                    Some(Icon::Settings),
-                    BtnKind::Secondary,
-                    &p,
-                    true,
-                    0.0,
-                )
-                .clicked()
-                {
-                    self.screen = Screen::Settings;
-                    self.settings_section = SettingsSection::Wellbeing;
-                    self.settings_jump = Some(SettingsSection::Wellbeing);
-                    self.settings_section_started = Instant::now();
-                }
-            },
-        );
-        ui.add_space(16.0);
+        let view = WbView {
+            p: &p,
+            today,
+            selected,
+            week_start,
+            tracking,
+            week: &week,
+            apps: &apps,
+            icons: &icons,
+            expanded,
+        };
 
+        // Measure text-dependent heights before allocating space.
+        let (chart_h, breakdown_h, top_h, summary_h, stacked, left_w, right_w) = {
+            let painter = ui.painter();
+            let inner_w = (avail - CARD_PAD_X * 2.0).max(80.0);
+            let plot_w = (inner_w - 36.0 - 12.0).max(80.0);
+            let col_w = ((plot_w - 12.0 * 6.0) / 7.0).max(20.0);
+            let labels_h = measure_labels_h(painter, &view, col_w);
+            let chart_h = chart_card_height(labels_h);
+            let rows = legend_rows(painter, &view, inner_w);
+            let breakdown_h = breakdown_card_height(rows);
+
+            let visible = if expanded {
+                apps.len()
+            } else {
+                apps.len().min(TOP_APPS_COLLAPSED)
+            };
+            let top_h = top_apps_height(visible, apps.len() > TOP_APPS_COLLAPSED, apps.is_empty());
+
+            let stacked = avail < 720.0;
+            let right_w = ((avail - CARD_GAP * 2.0) / 3.0).max(220.0);
+            let left_w = (avail - CARD_GAP - right_w).max(260.0);
+            let summary_h = summary_card_height();
+            (
+                chart_h,
+                breakdown_h,
+                top_h,
+                summary_h,
+                stacked,
+                left_w,
+                right_w,
+            )
+        };
+
+        let grid_h = if stacked {
+            top_h + CARD_GAP + summary_h
+        } else {
+            top_h.max(summary_h)
+        };
+
+        let mut action: Option<WbAction> = None;
+
+        // Header band.
+        let (header_rect, _) = ui.allocate_exact_size(Vec2::new(avail, 64.0), Sense::hover());
+        if let Some(a) = paint_header(ui, &view, header_rect) {
+            action = Some(a);
+        }
+
+        // Optional paused notice.
         if !tracking {
-            let mut enable = false;
-            egui::Frame::new()
-                .fill(p.warning_soft)
-                .stroke(egui::Stroke::new(1.0_f32, alpha(p.warning, 110)))
-                .corner_radius(CornerRadius::same(RADIUS_MD))
-                .inner_margin(egui::Margin::symmetric(14, 11))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                        widgets::paint_icon(ui, rect, Icon::Info, p.warning);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            widgets::label(
-                                ui,
-                                "Screen-time tracking is paused",
-                                font_semibold(13.5),
-                                p.warning,
-                            );
-                            widgets::label(
-                                ui,
-                                "Deryxen is not recording app usage. Your existing history stays available below.",
-                                font_regular(12.0),
-                                p.text_muted,
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::button(ui, "Enable tracking", BtnKind::Secondary, &p, true)
-                                .clicked()
-                            {
-                                enable = true;
-                            }
-                        });
-                    });
-                });
-            if enable {
+            let (paused_rect, _) = ui.allocate_exact_size(Vec2::new(avail, 62.0), Sense::hover());
+            if let Some(a) = paint_paused_notice(ui, &p, paused_rect) {
+                action = Some(a);
+            }
+            ui.add_space(CARD_GAP);
+        }
+
+        // Summary cards.
+        let (stats_rect, _) = ui.allocate_exact_size(Vec2::new(avail, 113.0), Sense::hover());
+        paint_stats(ui.painter(), &view, stats_rect);
+        ui.add_space(CARD_GAP);
+
+        // Weekly chart card.
+        let (chart_rect, _) = ui.allocate_exact_size(Vec2::new(avail, chart_h), Sense::hover());
+        let inner_w = (avail - CARD_PAD_X * 2.0).max(80.0);
+        let plot_w = (inner_w - 48.0).max(80.0);
+        let col_w = ((plot_w - 72.0) / 7.0).max(20.0);
+        let labels_h = measure_labels_h(ui.painter(), &view, col_w);
+        if let Some(a) = paint_chart(ui, &view, chart_rect, labels_h) {
+            action = Some(a);
+        }
+        ui.add_space(CARD_GAP);
+
+        // Selected-day breakdown card.
+        let (breakdown_rect, _) =
+            ui.allocate_exact_size(Vec2::new(avail, breakdown_h), Sense::hover());
+        paint_breakdown(ui.painter(), &view, breakdown_rect);
+        ui.add_space(CARD_GAP);
+
+        // Bottom grid: applications table on the left, summary column on the right.
+        let (grid_rect, _) = ui.allocate_exact_size(Vec2::new(avail, grid_h), Sense::hover());
+        let top_rect = Rect::from_min_size(grid_rect.min, Vec2::new(left_w, top_h));
+        let summary_rect = if stacked {
+            let summary_top = grid_rect.top() + top_h + CARD_GAP;
+            Rect::from_min_size(
+                Pos2::new(grid_rect.left(), summary_top),
+                Vec2::new(grid_rect.width(), summary_h),
+            )
+        } else {
+            let right_left = grid_rect.left() + left_w + CARD_GAP;
+            Rect::from_min_size(
+                Pos2::new(right_left, grid_rect.top()),
+                Vec2::new(right_w, summary_h),
+            )
+        };
+
+        if let Some(a) = paint_top_apps(ui, &view, top_rect) {
+            action = Some(a);
+        }
+        paint_summary(ui.painter(), &view, summary_rect);
+
+        // Apply the interaction after painting so borrows are done.
+        if let Some(action) = action {
+            self.apply_wellbeing_action(action, today);
+        }
+    }
+
+    fn apply_wellbeing_action(&mut self, action: WbAction, today: NaiveDate) {
+        match action {
+            WbAction::Day(day) => {
+                let clamped = day.min(today);
+                self.select_wellbeing_day(clamped);
+            }
+            WbAction::Week(new_start) => {
+                let start = monday_of(new_start).min(monday_of(today));
+                let end = start + ChronoDuration::days(6);
+                let selected = self.wellbeing_selected.clamp(start, end.min(today));
+                self.set_wellbeing_week(start, selected);
+            }
+            WbAction::Today => {
+                self.wellbeing_apps_expanded = false;
+                self.set_wellbeing_week(monday_of(today), today);
+            }
+            WbAction::ToggleExpand => {
+                self.wellbeing_apps_expanded = !self.wellbeing_apps_expanded;
+            }
+            WbAction::OpenSettings => {
+                self.screen = Screen::Settings;
+                self.settings_section = SettingsSection::Wellbeing;
+                self.settings_jump = Some(SettingsSection::Wellbeing);
+                self.settings_section_started = Instant::now();
+            }
+            WbAction::EnableTracking => {
                 self.settings.wellbeing.enabled = true;
                 self.save_settings();
-                self.toast("Screen-time tracking is on.", Tone::Success);
+                self.refresh_wellbeing();
+                self.toast("Screen-time tracking is on.", Tone::Info);
             }
-            ui.add_space(12.0);
-        }
-
-        // ------------------------------------------------------------
-        // Summary cards
-        // ------------------------------------------------------------
-        let gap = 12.0;
-        let card_w = ((ui.available_width() - gap * 3.0) / 4.0).max(150.0);
-        let week_range = format!(
-            "{} – {}",
-            week_start.format("%d %b"),
-            (week_start + ChronoDuration::days(6)).format("%d %b")
-        );
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            stat_card(
-                ui,
-                &p,
-                card_w,
-                "Screen time",
-                &format::screen_time(selected_total),
-                &day_label(selected, today),
-                p.text,
-                true,
-            );
-            stat_card(
-                ui,
-                &p,
-                card_w,
-                "Daily average",
-                &avg_text,
-                &format!(
-                    "{} active day{} this week",
-                    active_days,
-                    if active_days == 1 { "" } else { "s" }
-                ),
-                p.text,
-                true,
-            );
-            stat_card(
-                ui,
-                &p,
-                card_w,
-                "This week",
-                &format::screen_time(week_total),
-                &week_range,
-                p.text,
-                true,
-            );
-            stat_card(
-                ui,
-                &p,
-                card_w,
-                "Most used app",
-                &top_app_name,
-                &top_app_sub,
-                p.accent_text,
-                false,
-            );
-        });
-
-        // ------------------------------------------------------------
-        // Seven-day chart with selectable days and stacked breakdown
-        // ------------------------------------------------------------
-        ui.add_space(14.0);
-        let mut clicked_day: Option<NaiveDate> = None;
-        let mut week_nav: Option<NaiveDate> = None;
-        let mut go_today = false;
-        widgets::card_frame(&p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let can_next = week_start + ChronoDuration::days(7) <= monday_of(today);
-            ui.horizontal(|ui| {
-                widgets::card_title(
-                    ui,
-                    "Screen time this week",
-                    Some("Monday to Sunday · click a day to see its apps and totals"),
-                    &p,
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(
-                        ui,
-                        Icon::ChevronRight,
-                        "Next week",
-                        &p,
-                        can_next,
-                        Tone::Neutral,
-                    )
-                    .clicked()
-                        && can_next
-                    {
-                        week_nav = Some(week_start + ChronoDuration::days(7));
-                    }
-                    if widgets::icon_button(
-                        ui,
-                        Icon::ChevronLeft,
-                        "Previous week",
-                        &p,
-                        true,
-                        Tone::Neutral,
-                    )
-                    .clicked()
-                    {
-                        week_nav = Some(week_start - ChronoDuration::days(7));
-                    }
-                    if (week_start != monday_of(today) || selected != today)
-                        && widgets::button(ui, "Today", BtnKind::Ghost, &p, true).clicked()
-                    {
-                        go_today = true;
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            if let Some(day) = widgets::week_bar_chart(ui, &week, selected, today, &p, 212.0) {
-                clicked_day = Some(day);
-            }
-            ui.add_space(12.0);
-            if selected_total > 0 {
-                let mut segments: Vec<(String, i64, egui::Color32)> = Vec::new();
-                let mut legend: Vec<(String, i64, egui::Color32)> = Vec::new();
-                let top_sum: i64 = apps.iter().take(5).map(|a| a.duration_ms).sum();
-                for (i, app) in apps.iter().take(5).enumerate() {
-                    let color = app_color(i, &p);
-                    segments.push((app.app_name.clone(), app.duration_ms, color));
-                    legend.push((app.app_name.clone(), app.duration_ms, color));
-                }
-                let rest = selected_total - top_sum;
-                if rest > 0 {
-                    segments.push(("Other".to_string(), rest, p.text_faint));
-                    legend.push(("Other".to_string(), rest, p.text_faint));
-                }
-                widgets::label(
-                    ui,
-                    format!(
-                        "{} breakdown · {}",
-                        day_label(selected, today),
-                        format::screen_time(selected_total)
-                    ),
-                    font_medium(12.0),
-                    p.text_muted,
-                );
-                ui.add_space(6.0);
-                widgets::stacked_bar(ui, &segments, &p, 14.0);
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(14.0, 4.0);
-                    for (name, ms, color) in &legend {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let (dot, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 3.5, *color);
-                            widgets::label(
-                                ui,
-                                format!(
-                                    "{} · {}",
-                                    crate::screens::shorten(name, 18),
-                                    percent_text(*ms, selected_total)
-                                ),
-                                font_regular(11.5),
-                                p.text_muted,
-                            );
-                        });
-                    }
-                });
-            } else {
-                widgets::label(
-                    ui,
-                    "No application usage recorded for this day yet.",
-                    font_regular(12.5),
-                    p.text_muted,
-                );
-            }
-        });
-        if let Some(day) = clicked_day {
-            self.select_wellbeing_day(day);
-        }
-        if let Some(next_start) = week_nav {
-            let offset = selected.weekday().num_days_from_monday() as i64;
-            let mut new_selected = next_start + ChronoDuration::days(offset);
-            if new_selected > today {
-                new_selected = today;
-            }
-            self.set_wellbeing_week(next_start, new_selected);
-        }
-        if go_today {
-            self.set_wellbeing_week(monday_of(today), today);
-        }
-
-        // ------------------------------------------------------------
-        // Top applications and summary
-        // ------------------------------------------------------------
-        ui.add_space(14.0);
-        let avail = ui.available_width();
-        let apps_w = (avail * 0.62).clamp(360.0, 900.0);
-        let side_w = (avail - apps_w - 14.0).max(240.0);
-        let mut toggle_expand = false;
-        let mut open_settings = false;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            ui.allocate_ui_with_layout(
-                Vec2::new(apps_w, 0.0),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(apps_w);
-                    widgets::card_frame(&p).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            widgets::card_title(
-                                ui,
-                                "Top applications",
-                                Some(&format!(
-                                    "{} · sorted by screen time",
-                                    day_label(selected, today)
-                                )),
-                                &p,
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if selected_total > 0 {
-                                    widgets::status_pill(
-                                        ui,
-                                        &format!(
-                                            "{} app{}",
-                                            apps.len(),
-                                            if apps.len() == 1 { "" } else { "s" }
-                                        ),
-                                        Tone::Neutral,
-                                        &p,
-                                    );
-                                }
-                            });
-                        });
-                        ui.add_space(10.0);
-                        if apps.is_empty() {
-                            if !tracking {
-                                widgets::empty_state(
-                                    ui,
-                                    "Tracking is paused",
-                                    "Turn on screen-time tracking to record the apps you use. Existing history for other days stays available.",
-                                    &p,
-                                );
-                            } else {
-                                widgets::empty_state(
-                                    ui,
-                                    "No usage recorded for this day",
-                                    "Deryxen counts the app in the foreground while you use Windows. Data for this day appears here as you work.",
-                                    &p,
-                                );
-                            }
-                        } else {
-                            let show_count = if expanded {
-                                apps.len()
-                            } else {
-                                apps.len().min(8)
-                            };
-                            for (i, app) in apps.iter().take(show_count).enumerate() {
-                                let texture = self.app_icon(ui.ctx(), app);
-                                let color = app_color(i, &p);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 9.0;
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(20.0, 26.0),
-                                        Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            ui.set_width(20.0);
-                                            widgets::label(
-                                                ui,
-                                                format!("{}", i + 1),
-                                                font_regular(11.5),
-                                                p.text_faint,
-                                            );
-                                        },
-                                    );
-                                    let (icon_rect, _) =
-                                        ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                                    match &texture {
-                                        Some(texture) => {
-                                            ui.painter().image(
-                                                texture.id(),
-                                                icon_rect,
-                                                egui::Rect::from_min_max(
-                                                    egui::pos2(0.0, 0.0),
-                                                    egui::pos2(1.0, 1.0),
-                                                ),
-                                                egui::Color32::WHITE,
-                                            );
-                                        }
-                                        None => {
-                                            ui.painter().rect_filled(
-                                                icon_rect,
-                                                CornerRadius::same(RADIUS_SM),
-                                                p.surface_alt,
-                                            );
-                                            let initial = app
-                                                .app_name
-                                                .chars()
-                                                .next()
-                                                .and_then(|c| c.to_uppercase().next())
-                                                .unwrap_or('?');
-                                            ui.painter().text(
-                                                icon_rect.center(),
-                                                Align2::CENTER_CENTER,
-                                                initial.to_string(),
-                                                font_semibold(12.0),
-                                                p.text_muted,
-                                            );
-                                        }
-                                    }
-                                    let name = crate::screens::shorten(&app.app_name, 26);
-                                    let label_resp =
-                                        widgets::label(ui, name, font_medium(13.0), p.text);
-                                    if let Some(path) = &app.app_path {
-                                        let _ = label_resp.on_hover_text(path);
-                                    }
-                                    let right_w = 128.0_f32;
-                                    let bar_w = (ui.available_width() - right_w).max(60.0);
-                                    let frac = if selected_total > 0 {
-                                        app.duration_ms as f32 / selected_total as f32
-                                    } else {
-                                        0.0
-                                    };
-                                    widgets::progress_bar(ui, frac, color, &p, 6.0, bar_w);
-                                    ui.with_layout(
-                                        Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            widgets::label(
-                                                ui,
-                                                format::screen_time(app.duration_ms),
-                                                font_mono_medium(12.0),
-                                                p.text,
-                                            );
-                                            widgets::label(
-                                                ui,
-                                                percent_text(app.duration_ms, selected_total),
-                                                font_mono(11.0),
-                                                p.text_muted,
-                                            );
-                                        },
-                                    );
-                                });
-                                if i + 1 < show_count {
-                                    ui.add_space(7.0);
-                                }
-                            }
-                            if apps.len() > 8 {
-                                ui.add_space(8.0);
-                                let text = if expanded {
-                                    "Show fewer".to_string()
-                                } else {
-                                    format!("Show all {} applications", apps.len())
-                                };
-                                if widgets::button(ui, &text, BtnKind::Ghost, &p, true).clicked()
-                                {
-                                    toggle_expand = true;
-                                }
-                            }
-                        }
-                    });
-                },
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(side_w, 0.0),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(side_w);
-                    widgets::card_frame(&p).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        widgets::card_title(ui, "Summary", Some("Selected day and this week"), &p);
-                        ui.add_space(10.0);
-                        widgets::kv_row(ui, "Selected day", &day_label(selected, today), &p);
-                        widgets::kv_row(
-                            ui,
-                            "Screen time",
-                            &format::screen_time(selected_total),
-                            &p,
-                        );
-                        widgets::kv_row(
-                            ui,
-                            "Applications used",
-                            &format!("{}", apps.len()),
-                            &p,
-                        );
-                        widgets::kv_row(
-                            ui,
-                            "Top application",
-                            apps.first()
-                                .map(|a| crate::screens::shorten(&a.app_name, 22))
-                                .as_deref()
-                                .unwrap_or("—"),
-                            &p,
-                        );
-                        widgets::kv_row(
-                            ui,
-                            "Top app share",
-                            &if selected_total > 0 {
-                                apps.first()
-                                    .map(|a| percent_text(a.duration_ms, selected_total))
-                                    .unwrap_or_else(|| "—".to_string())
-                            } else {
-                                "—".to_string()
-                            },
-                            &p,
-                        );
-                        widgets::row_divider(ui, &p);
-                        widgets::kv_row(
-                            ui,
-                            "Weekly screen time",
-                            &format::screen_time(week_total),
-                            &p,
-                        );
-                        widgets::kv_row(ui, "Daily average", &avg_text, &p);
-                        widgets::kv_row(
-                            ui,
-                            "Active days",
-                            &format!("{} of 7", active_days),
-                            &p,
-                        );
-                        widgets::kv_row(ui, "Most active day", &best_day, &p);
-                    });
-                    ui.add_space(14.0);
-                    widgets::card_frame(&p).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        widgets::icon_label(
-                            ui,
-                            Icon::Wellbeing,
-                            "How tracking works",
-                            p.text_muted,
-                            font_medium(12.5),
-                        );
-                        ui.add_space(6.0);
-                        widgets::label(
-                            ui,
-                            "Deryxen counts the foreground app once a second while you are active. It ignores Deryxen itself, system processes, the lock screen, sleep and idle time. No window titles or keystrokes are stored.",
-                            font_regular(12.0),
-                            p.text_muted,
-                        );
-                        ui.add_space(8.0);
-                        if widgets::button_ex(
-                            ui,
-                            "Tracking settings",
-                            Some(Icon::Settings),
-                            BtnKind::Secondary,
-                            &p,
-                            true,
-                            0.0,
-                        )
-                        .clicked()
-                        {
-                            open_settings = true;
-                        }
-                    });
-                },
-            );
-        });
-        if toggle_expand {
-            self.wellbeing_apps_expanded = !expanded;
-        }
-        if open_settings {
-            self.screen = Screen::Settings;
-            self.settings_section = SettingsSection::Wellbeing;
-            self.settings_jump = Some(SettingsSection::Wellbeing);
-            self.settings_section_started = Instant::now();
         }
     }
 

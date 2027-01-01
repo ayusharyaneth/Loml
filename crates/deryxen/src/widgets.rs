@@ -184,6 +184,7 @@ pub fn empty_state(ui: &mut Ui, title: &str, body: &str, p: &Palette) {
 }
 
 /// Rounded status pill.
+#[allow(dead_code)]
 pub fn pill(ui: &mut Ui, text: &str, fill: Color32, text_color: Color32) -> Response {
     let galley = ui
         .painter()
@@ -200,6 +201,7 @@ pub fn pill(ui: &mut Ui, text: &str, fill: Color32, text_color: Color32) -> Resp
 }
 
 /// Draw a pill inline with text and custom colors in a horizontal layout.
+#[allow(dead_code)]
 pub fn status_pill(ui: &mut Ui, text: &str, tone: Tone, p: &Palette) -> Response {
     let (fill, color) = match tone {
         Tone::Accent => (p.accent_soft, p.accent_text),
@@ -833,7 +835,7 @@ pub fn progress_bar(
 
 /// Seven-day screen-time bar chart (Monday to Sunday). Each bar can be clicked
 /// to select that day. Returns the clicked day, ignoring future days.
-#[allow(clippy::needless_range_loop)]
+#[allow(dead_code, clippy::needless_range_loop)]
 pub fn week_bar_chart(
     ui: &mut Ui,
     days: &[(chrono::NaiveDate, i64)],
@@ -1019,6 +1021,7 @@ pub fn week_bar_chart(
 }
 
 /// Smallest clean upper bound for a screen-time axis, in milliseconds.
+#[allow(dead_code)]
 fn nice_time_ceiling(max_ms: i64) -> i64 {
     const STEPS: [i64; 10] = [
         1_800_000,  // 30m
@@ -1044,6 +1047,7 @@ fn nice_time_ceiling(max_ms: i64) -> i64 {
 }
 
 /// Horizontal stacked breakdown bar for one day's application usage.
+#[allow(dead_code)]
 pub fn stacked_bar(
     ui: &mut Ui,
     segments: &[(String, i64, Color32)],
