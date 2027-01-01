@@ -40,6 +40,15 @@ pub enum Icon {
     FolderSearch,
     Grid,
     ShieldCheck,
+    Zap,
+    Activity,
+    Clock,
+    CircleCheck,
+    CircleX,
+    CircleMinus,
+    CircleAlert,
+    Plus,
+    Gear,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1797,6 +1806,77 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
                 (0.68, 0.16),
             ]);
             line((0.50, 0.58), (0.50, 0.90));
+        }
+        Icon::Zap => {
+            // Lucide zap outline.
+            vpoly(&[
+                (13.0, 2.0),
+                (3.0, 14.0),
+                (12.0, 14.0),
+                (11.0, 22.0),
+                (21.0, 10.0),
+                (12.0, 10.0),
+                (13.0, 2.0),
+            ]);
+        }
+        Icon::Activity => {
+            // Lucide activity heartbeat line.
+            vpoly(&[
+                (22.0, 12.0),
+                (17.5, 12.0),
+                (15.0, 20.0),
+                (9.0, 4.0),
+                (6.5, 12.0),
+                (2.0, 12.0),
+            ]);
+        }
+        Icon::Clock => {
+            painter.circle_stroke(v(12.0, 12.0), w * 10.0 / 24.0, stroke);
+            vpoly(&[(12.0, 6.0), (12.0, 12.0), (16.0, 14.0)]);
+        }
+        Icon::CircleCheck => {
+            painter.circle_stroke(v(12.0, 12.0), w * 10.0 / 24.0, stroke);
+            vpoly(&[(8.0, 12.3), (10.3, 14.6), (16.0, 8.8)]);
+        }
+        Icon::CircleX => {
+            painter.circle_stroke(v(12.0, 12.0), w * 10.0 / 24.0, stroke);
+            vline((15.0, 9.0), (9.0, 15.0));
+            vline((9.0, 9.0), (15.0, 15.0));
+        }
+        Icon::CircleMinus => {
+            painter.circle_stroke(v(12.0, 12.0), w * 10.0 / 24.0, stroke);
+            vline((8.0, 12.0), (16.0, 12.0));
+        }
+        Icon::CircleAlert => {
+            painter.circle_stroke(v(12.0, 12.0), w * 10.0 / 24.0, stroke);
+            vline((12.0, 8.0), (12.0, 12.0));
+            painter.circle_filled(v(12.0, 16.0), (w * 0.05).max(1.0), color);
+        }
+        Icon::Plus => {
+            vline((5.0, 12.0), (19.0, 12.0));
+            vline((12.0, 5.0), (12.0, 19.0));
+        }
+        Icon::Gear => {
+            // Lucide settings gear: eight teeth around a hollow hub.
+            let center = v(12.0, 12.0);
+            let scale = w / 24.0;
+            let step = std::f32::consts::TAU / 8.0;
+            let mut pts = Vec::with_capacity(33);
+            for i in 0..8 {
+                let base = i as f32 * step;
+                for (off, radius) in [(-0.19, 9.0), (-0.10, 11.0), (0.10, 11.0), (0.19, 9.0)] {
+                    let ang = base + off;
+                    pts.push(Pos2::new(
+                        center.x + radius * scale * ang.cos(),
+                        center.y + radius * scale * ang.sin(),
+                    ));
+                }
+            }
+            if let Some(&first) = pts.first() {
+                pts.push(first);
+            }
+            painter.add(Shape::line(pts, stroke));
+            painter.circle_stroke(center, 3.1 * scale, stroke);
         }
     }
 }

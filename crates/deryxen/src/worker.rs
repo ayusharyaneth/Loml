@@ -8,7 +8,10 @@ use deryxen_core::battery_win::read_battery_snapshot;
 use deryxen_core::battery_win::{read_battery_details, BatteryDetails};
 use deryxen_core::cpu::CpuSampler;
 use deryxen_core::history::HistoryStore;
-use deryxen_core::memory::{clean_memory, memory_stats, CleanReport, MemoryStats};
+use deryxen_core::memory::{
+    clean_memory_with_progress, memory_stats, AreaResult, CleanArea, CleanReport, CleanUpdate,
+    MemoryStats,
+};
 use deryxen_core::network::{self, NetworkSpeed, SpeedTracker};
 use deryxen_core::process::{top_processes, ProcessInfo};
 use deryxen_core::settings::CleanAreas;
@@ -92,7 +95,12 @@ pub enum AppEvent {
     Memory(MemoryStats),
     Battery(BatterySnapshot),
     Processes(Vec<ProcessInfo>),
-    CleanStarted,
+    CleanStarted {
+        trigger: String,
+        before: MemoryStats,
+        areas: Vec<CleanArea>,
+    },
+    CleanProgress(AreaResult),
     CleanFinished(CleanReport),
     HistoryUpdated,
     LowBattery(BatterySnapshot),
@@ -548,11 +556,27 @@ impl Worker {
         if let Ok(mut status) = self.status.lock() {
             status.cleaning = true;
         }
-        self.send(AppEvent::CleanStarted);
         if low_priority {
             set_priority_low(true);
         }
-        let report = clean_memory(&areas, &exclusions, trigger);
+        let tx = &self.tx;
+        let ctx = &self.ctx;
+        let report = clean_memory_with_progress(&areas, &exclusions, trigger, |update| {
+            let event = match update {
+                CleanUpdate::Started {
+                    before,
+                    elevated: _,
+                    areas,
+                } => AppEvent::CleanStarted {
+                    trigger: trigger.to_string(),
+                    before,
+                    areas,
+                },
+                CleanUpdate::Area(result) => AppEvent::CleanProgress(result),
+            };
+            let _ = tx.send(event);
+            ctx.request_repaint();
+        });
         if low_priority {
             set_priority_low(false);
         }
@@ -598,6 +622,8 @@ impl Worker {
                     trigger,
                     &areas_label,
                     report.ok,
+                    report.failed_count() as u32,
+                    report.skipped_count() as u32,
                 )
                 .is_ok()
             })

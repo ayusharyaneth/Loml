@@ -149,6 +149,10 @@ impl MemoryStats {
 pub struct AreaResult {
     pub area: CleanArea,
     pub ok: bool,
+    /// True when the area had nothing to do (for example, no priority-0 pages
+    /// were present when the low-priority standby purge ran).
+    #[serde(default)]
+    pub skipped: bool,
     pub freed_bytes: u64,
     pub detail: String,
 }
@@ -177,6 +181,32 @@ impl CleanReport {
             .collect::<Vec<_>>()
             .join(", ")
     }
+
+    /// Areas that completed.
+    pub fn succeeded_count(&self) -> usize {
+        self.areas.iter().filter(|a| a.ok).count()
+    }
+
+    /// Areas that were skipped because there was nothing to clean.
+    pub fn skipped_count(&self) -> usize {
+        self.areas.iter().filter(|a| a.skipped).count()
+    }
+
+    /// Areas that failed. A skipped area is not a failure.
+    pub fn failed_count(&self) -> usize {
+        self.areas.iter().filter(|a| !a.ok && !a.skipped).count()
+    }
+}
+
+/// Live updates emitted while an optimization is running.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CleanUpdate {
+    Started {
+        before: MemoryStats,
+        elevated: bool,
+        areas: Vec<CleanArea>,
+    },
+    Area(AreaResult),
 }
 
 /// Read real physical memory from `/proc/meminfo` on Linux. Used memory is
@@ -232,18 +262,36 @@ pub fn is_elevated() -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn clean_memory(areas: &CleanAreas, _exclusions: &[String], trigger: &str) -> CleanReport {
+pub fn clean_memory(areas: &CleanAreas, exclusions: &[String], trigger: &str) -> CleanReport {
+    clean_memory_with_progress(areas, exclusions, trigger, |_| {})
+}
+
+#[cfg(not(windows))]
+pub fn clean_memory_with_progress(
+    areas: &CleanAreas,
+    _exclusions: &[String],
+    trigger: &str,
+    mut progress: impl FnMut(CleanUpdate),
+) -> CleanReport {
     let now = Utc::now().timestamp();
     let list = CleanArea::enabled_list(areas);
+    progress(CleanUpdate::Started {
+        before: MemoryStats::default(),
+        elevated: false,
+        areas: list.clone(),
+    });
     let results: Vec<AreaResult> = if list.is_empty() {
         Vec::new()
     } else {
-        vec![AreaResult {
+        let result = AreaResult {
             area: list[0],
             ok: false,
+            skipped: false,
             freed_bytes: 0,
             detail: "Memory cleaning is only available on Windows.".to_string(),
-        }]
+        };
+        progress(CleanUpdate::Area(result.clone()));
+        vec![result]
     };
     CleanReport {
         requested_at: now,
@@ -296,6 +344,22 @@ mod win {
         event_handle: HANDLE,
         pages_combined: usize,
         flags: u32,
+    }
+
+    /// SYSTEM_MEMORY_LIST_INFORMATION (SystemMemoryListInformation = 80).
+    /// The page counts tell us whether a purge has anything to release before
+    /// asking Windows to do it.
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct SystemMemoryListInformation {
+        zero_page_count: usize,
+        free_page_count: usize,
+        modified_page_count: usize,
+        modified_no_write_page_count: usize,
+        bad_page_count: usize,
+        page_count_by_priority: [usize; 8],
+        repurposed_pages_by_priority: [usize; 8],
+        modified_page_count_page_file: usize,
     }
 
     unsafe fn wide(name: &str) -> Vec<u16> {
@@ -363,6 +427,27 @@ mod win {
         )
     }
 
+    /// Read current memory list page counts. Returns None when the query is
+    /// unavailable so callers can fall back to asking Windows directly.
+    unsafe fn memory_list_counts() -> Option<SystemMemoryListInformation> {
+        let module = GetModuleHandleW(wide("ntdll.dll").as_ptr());
+        if module.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(module, c"NtQuerySystemInformation".as_ptr() as *const u8)?;
+        let func: unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32 =
+            std::mem::transmute(proc);
+        let mut info: SystemMemoryListInformation = std::mem::zeroed();
+        let mut returned = 0u32;
+        let status = func(
+            SYSTEM_MEMORY_LIST_INFORMATION,
+            &mut info as *mut _ as *mut c_void,
+            std::mem::size_of::<SystemMemoryListInformation>() as u32,
+            &mut returned,
+        );
+        (status >= 0).then_some(info)
+    }
+
     /// Ask the kernel to combine identical physical pages. Returns the number of pages combined.
     unsafe fn combine_pages() -> (i32, usize) {
         let info = MemoryCombineInformationEx {
@@ -393,16 +478,12 @@ mod win {
         (ok != 0, GetLastError())
     }
 
-    fn nt_detail(status: i32) -> String {
-        if status >= 0 {
-            "Completed.".to_string()
+    fn nt_failure(status: i32) -> String {
+        if status as u32 == 0xC000_0022 {
+            "Windows refused the request (0xC0000022)".to_string()
         } else {
-            format!("Windows returned NTSTATUS 0x{:08X}.", status as u32)
+            format!("Windows returned NTSTATUS 0x{:08X}", status as u32)
         }
-    }
-
-    fn win_error_detail(prefix: &str, err: u32) -> String {
-        format!("{prefix} (Windows error {err}).")
     }
 
     /// Trim working sets of all accessible, non-excluded processes.
@@ -465,87 +546,141 @@ mod win {
         (trimmed, skipped, failed)
     }
 
+    fn completed(area: CleanArea, detail: String) -> AreaResult {
+        AreaResult {
+            area,
+            ok: true,
+            skipped: false,
+            freed_bytes: 0,
+            detail,
+        }
+    }
+
+    fn skipped(area: CleanArea, detail: &str) -> AreaResult {
+        AreaResult {
+            area,
+            ok: false,
+            skipped: true,
+            freed_bytes: 0,
+            detail: detail.to_string(),
+        }
+    }
+
+    fn failed(area: CleanArea, detail: String) -> AreaResult {
+        AreaResult {
+            area,
+            ok: false,
+            skipped: false,
+            freed_bytes: 0,
+            detail,
+        }
+    }
+
     fn run_area(area: CleanArea, exclusions: &[String]) -> AreaResult {
         unsafe {
             match area {
                 CleanArea::CombinedPageList => {
-                    let (status, pages) = combine_pages();
-                    AreaResult {
-                        area,
-                        ok: status >= 0,
-                        freed_bytes: 0,
-                        detail: if status >= 0 {
-                            format!(
-                                "Combined {pages} pages ({:.1} MB).",
-                                pages as f64 * 4096.0 / (1024.0 * 1024.0)
-                            )
-                        } else {
-                            nt_detail(status)
-                        },
+                    let (status, _pages) = combine_pages();
+                    if status >= 0 {
+                        completed(area, "Memory combining requested, class 130".to_string())
+                    } else {
+                        failed(area, nt_failure(status))
                     }
                 }
                 CleanArea::ModifiedPageList => {
+                    let modified_pages = memory_list_counts().map(|c| {
+                        c.modified_page_count
+                            .saturating_add(c.modified_no_write_page_count)
+                    });
+                    if modified_pages == Some(0) {
+                        return skipped(area, "No modified pages to flush");
+                    }
                     let status = memory_list_command(MEMORY_FLUSH_MODIFIED_LIST);
-                    AreaResult {
-                        area,
-                        ok: status >= 0,
-                        freed_bytes: 0,
-                        detail: if status >= 0 {
-                            "Modified pages were written to disk.".to_string()
-                        } else {
-                            nt_detail(status)
-                        },
+                    if status >= 0 {
+                        let detail = match modified_pages {
+                            Some(pages) => format!("Flushed {pages} modified pages to disk"),
+                            None => "Modified page list flush requested".to_string(),
+                        };
+                        completed(area, detail)
+                    } else {
+                        failed(area, nt_failure(status))
                     }
                 }
                 CleanArea::ProcessesWorkingSet => {
-                    let (trimmed, skipped, failed) = trim_process_working_sets(exclusions);
-                    let ok = trimmed > 0 || (failed == 0 && skipped > 0);
-                    AreaResult {
-                        area,
-                        ok,
-                        freed_bytes: 0,
-                        detail: format!(
-                            "Trimmed {trimmed} processes. Skipped {skipped} excluded, {failed} could not be opened or trimmed."
-                        ),
+                    let (trimmed, skipped_count, failed_count) =
+                        trim_process_working_sets(exclusions);
+                    if trimmed == 0 && failed_count == 0 {
+                        let detail = if skipped_count > 0 {
+                            format!(
+                                "No accessible processes to trim, skipped {skipped_count} excluded"
+                            )
+                        } else {
+                            "No running processes to trim".to_string()
+                        };
+                        return skipped(area, &detail);
                     }
+                    if trimmed == 0 {
+                        return failed(
+                            area,
+                            format!(
+                                "Could not trim any process ({failed_count} inaccessible, {skipped_count} excluded)"
+                            ),
+                        );
+                    }
+                    let mut detail =
+                        format!("Trimmed {trimmed} processes, skipped {skipped_count} excluded");
+                    if failed_count > 0 {
+                        detail.push_str(&format!(", {failed_count} inaccessible"));
+                    }
+                    completed(area, detail)
                 }
                 CleanArea::SystemWorkingSet => {
                     let (ok, err) = trim_system_file_cache();
-                    AreaResult {
-                        area,
-                        ok,
-                        freed_bytes: 0,
-                        detail: if ok {
-                            "System file cache working set was flushed.".to_string()
-                        } else {
-                            win_error_detail("Could not flush the system file cache", err)
-                        },
+                    if ok {
+                        completed(area, "System file cache working set flushed".to_string())
+                    } else if err == 5 {
+                        failed(area, "Windows refused the request (0xC0000022)".to_string())
+                    } else {
+                        failed(
+                            area,
+                            format!("Could not flush the system file cache (Windows error {err})"),
+                        )
                     }
                 }
                 CleanArea::StandbyList => {
+                    let pages = memory_list_counts().map(|c| {
+                        c.page_count_by_priority
+                            .iter()
+                            .fold(0usize, |sum, pages| sum.saturating_add(*pages))
+                    });
+                    if pages == Some(0) {
+                        return skipped(area, "No standby pages to purge");
+                    }
                     let status = memory_list_command(MEMORY_PURGE_STANDBY_LIST);
-                    AreaResult {
-                        area,
-                        ok: status >= 0,
-                        freed_bytes: 0,
-                        detail: if status >= 0 {
-                            "Standby list purge requested.".to_string()
-                        } else {
-                            nt_detail(status)
-                        },
+                    if status >= 0 {
+                        let detail = match pages {
+                            Some(pages) => format!("Purged {pages} standby pages"),
+                            None => "Standby list purge requested".to_string(),
+                        };
+                        completed(area, detail)
+                    } else {
+                        failed(area, nt_failure(status))
                     }
                 }
                 CleanArea::StandbyListLowPriority => {
+                    let pages = memory_list_counts().map(|c| c.page_count_by_priority[0]);
+                    if pages == Some(0) {
+                        return skipped(area, "No priority-0 pages to purge");
+                    }
                     let status = memory_list_command(MEMORY_PURGE_LOW_PRIORITY_STANDBY_LIST);
-                    AreaResult {
-                        area,
-                        ok: status >= 0,
-                        freed_bytes: 0,
-                        detail: if status >= 0 {
-                            "Low-priority standby purge requested.".to_string()
-                        } else {
-                            nt_detail(status)
-                        },
+                    if status >= 0 {
+                        let detail = match pages {
+                            Some(pages) => format!("Purged {pages} low-priority standby pages"),
+                            None => "Low-priority standby purge requested".to_string(),
+                        };
+                        completed(area, detail)
+                    } else {
+                        failed(area, nt_failure(status))
                     }
                 }
             }
@@ -625,11 +760,25 @@ mod win {
     }
 
     pub fn clean_memory(areas: &CleanAreas, exclusions: &[String], trigger: &str) -> CleanReport {
+        clean_memory_with_progress(areas, exclusions, trigger, |_| {})
+    }
+
+    pub fn clean_memory_with_progress(
+        areas: &CleanAreas,
+        exclusions: &[String],
+        trigger: &str,
+        mut progress: impl FnMut(CleanUpdate),
+    ) -> CleanReport {
         let started = Instant::now();
         let requested_at = Utc::now().timestamp();
         let before = memory_stats();
         let elevated = is_elevated();
         let list = CleanArea::enabled_list(areas);
+        progress(CleanUpdate::Started {
+            before,
+            elevated,
+            areas: list.clone(),
+        });
 
         if list.is_empty() {
             return CleanReport {
@@ -660,24 +809,41 @@ mod win {
             std::thread::sleep(std::time::Duration::from_millis(180));
             let available_after = memory_stats().available_bytes;
             result.freed_bytes = available_after.saturating_sub(available_before);
+            progress(CleanUpdate::Area(result.clone()));
             results.push(result);
         }
 
         let after = memory_stats();
         let freed = after.available_bytes.saturating_sub(before.available_bytes);
         let succeeded = results.iter().filter(|r| r.ok).count();
-        let ok = succeeded > 0;
+        let skipped = results.iter().filter(|r| r.skipped).count();
+        let failed = results.iter().filter(|r| !r.ok && !r.skipped).count();
+        let ok = succeeded > 0 || failed == 0;
         let summary = if !elevated && !ok {
             "Administrator rights are required. Restart Deryxen as administrator and try again."
                 .to_string()
         } else if ok {
-            format!(
-                "{} of {} areas completed. Available memory changed from {} to {}.",
-                succeeded,
-                results.len(),
-                crate::format::bytes(before.available_bytes),
-                crate::format::bytes(after.available_bytes)
-            )
+            if succeeded == 0 {
+                format!(
+                    "Nothing to release: {skipped} of {} areas had nothing to clean. Available memory stayed at {}.",
+                    results.len(),
+                    crate::format::bytes(before.available_bytes)
+                )
+            } else {
+                let mut text = format!("{} of {} areas completed", succeeded, results.len());
+                if failed > 0 {
+                    text.push_str(&format!(", {failed} failed"));
+                }
+                if skipped > 0 {
+                    text.push_str(&format!(", {skipped} skipped"));
+                }
+                text.push_str(&format!(
+                    ". Available memory changed from {} to {}.",
+                    crate::format::bytes(before.available_bytes),
+                    crate::format::bytes(after.available_bytes)
+                ));
+                text
+            }
         } else {
             "No area completed. Check the result details below.".to_string()
         };
@@ -698,7 +864,7 @@ mod win {
 }
 
 #[cfg(windows)]
-pub use win::{clean_memory, is_elevated, memory_stats};
+pub use win::{clean_memory, clean_memory_with_progress, is_elevated, memory_stats};
 
 #[cfg(test)]
 mod tests {

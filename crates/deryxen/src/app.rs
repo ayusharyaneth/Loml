@@ -15,7 +15,9 @@ use deryxen_core::battery_win::{read_battery_snapshot, BatteryDetails};
 use deryxen_core::drive_cleaner::{CleanResult, ScanProgress, ScanResult, SpaceNode};
 use deryxen_core::format;
 use deryxen_core::history::{AppUsageRow, CleanEventRow, HistoryStore};
-use deryxen_core::memory::{is_elevated, memory_stats, CleanReport, MemoryStats};
+use deryxen_core::memory::{
+    is_elevated, memory_stats, AreaResult, CleanArea, CleanReport, MemoryStats,
+};
 use deryxen_core::process::ProcessInfo;
 use deryxen_core::settings::MemoryWatcherSettings;
 use deryxen_core::settings::{AppPaths, HotkeySpec, IntervalUnit, Settings};
@@ -33,6 +35,9 @@ use std::time::{Duration, Instant};
 pub fn now_ts() -> i64 {
     Utc::now().timestamp()
 }
+
+/// Rows shown per page in the Memory Cleaner history table.
+pub(crate) const CLEAN_HISTORY_PAGE: u32 = 10;
 
 /// Sidebar brand block (design: 60 px tall, 32 px mark, 14/12 type).
 fn sidebar_brand(ui: &mut egui::Ui, p: &Palette, width: f32) {
@@ -542,6 +547,10 @@ pub struct DeryxenApp {
     pub(crate) last_report: Option<CleanReport>,
     pub(crate) last_clean_event: Option<CleanEventRow>,
     pub(crate) clean_events: Vec<CleanEventRow>,
+    pub(crate) clean_event_count: i64,
+    pub(crate) clean_history_page: u32,
+    /// Open Memory Cleaner header popover: 0 none, 1 exclusions, 2 settings, 3 areas.
+    pub(crate) memory_popover: u8,
     pub(crate) chart_samples: Vec<BatterySample>,
     pub(crate) chart_points: Vec<ChartPoint>,
     pub(crate) chart_stats: BatteryStats,
@@ -550,6 +559,14 @@ pub struct DeryxenApp {
     pub(crate) sample_count: i64,
     pub(crate) cleaning: bool,
     pub(crate) cleaning_started: Option<Instant>,
+    /// Trigger of the run that is currently executing.
+    pub(crate) cleaning_trigger: String,
+    /// Available/used memory captured when the run started.
+    pub(crate) cleaning_before: Option<MemoryStats>,
+    /// Areas the running optimization will touch, in order.
+    pub(crate) cleaning_areas: Vec<CleanArea>,
+    /// Per-area results reported so far for the running optimization.
+    pub(crate) cleaning_results: Vec<AreaResult>,
 
     pub(crate) toasts: Vec<Toast>,
     pub(crate) new_exclusion: String,
@@ -714,6 +731,9 @@ impl DeryxenApp {
             last_report: None,
             last_clean_event: None,
             clean_events: Vec::new(),
+            clean_event_count: 0,
+            clean_history_page: 0,
+            memory_popover: 0,
             chart_samples: Vec::new(),
             chart_points: Vec::new(),
             chart_stats: BatteryStats::default(),
@@ -722,6 +742,10 @@ impl DeryxenApp {
             sample_count: 0,
             cleaning: false,
             cleaning_started: None,
+            cleaning_trigger: String::new(),
+            cleaning_before: None,
+            cleaning_areas: Vec::new(),
+            cleaning_results: Vec::new(),
             toasts: Vec::new(),
             new_exclusion: String::new(),
             hotkey_error: None,
@@ -962,7 +986,16 @@ impl DeryxenApp {
         let samples = db.battery_samples_since(from).unwrap_or_default();
         let count = db.battery_sample_count().unwrap_or(0);
         let started = db.monitoring_started_at().ok().flatten();
-        let events = db.clean_events(60).unwrap_or_default();
+        let event_count = db.clean_event_count().unwrap_or(0);
+        let max_page = if event_count <= 0 {
+            0
+        } else {
+            ((event_count as u64 - 1) / CLEAN_HISTORY_PAGE as u64) as u32
+        };
+        let page = self.clean_history_page.min(max_page);
+        let events = db
+            .clean_events_page(CLEAN_HISTORY_PAGE, page * CLEAN_HISTORY_PAGE)
+            .unwrap_or_default();
         let last_event = db.last_clean_event().ok().flatten();
         drop(db);
 
@@ -971,8 +1004,18 @@ impl DeryxenApp {
         self.chart_samples = samples;
         self.sample_count = count;
         self.monitoring_started_at = started;
+        self.clean_event_count = event_count;
+        self.clean_history_page = page;
         self.clean_events = events;
         self.last_clean_event = last_event;
+    }
+
+    /// Switch the Memory Cleaner history page (0-based).
+    pub(crate) fn set_clean_history_page(&mut self, page: u32) {
+        if self.clean_history_page != page {
+            self.clean_history_page = page;
+            self.refresh_history();
+        }
     }
 
     pub(crate) fn set_history_range(&mut self, range: HistoryRange) {
@@ -1088,6 +1131,11 @@ impl DeryxenApp {
         }
         self.cleaning = true;
         self.cleaning_started = Some(Instant::now());
+        self.cleaning_trigger = trigger.to_string();
+        self.cleaning_before = None;
+        self.cleaning_areas = CleanArea::enabled_list(&self.settings.cleaner.areas);
+        self.cleaning_results.clear();
+        self.clean_history_page = 0;
         if let Ok(mut status) = self.shared_status.lock() {
             status.cleaning = true;
         }
@@ -1102,6 +1150,10 @@ impl DeryxenApp {
         {
             self.cleaning = false;
             self.cleaning_started = None;
+            self.cleaning_trigger.clear();
+            self.cleaning_before = None;
+            self.cleaning_areas.clear();
+            self.cleaning_results.clear();
             if let Ok(mut status) = self.shared_status.lock() {
                 status.cleaning = false;
             }
@@ -1167,16 +1219,42 @@ impl DeryxenApp {
                 Ok(AppEvent::Battery(snapshot)) => self.battery = snapshot,
                 Ok(AppEvent::Network(speed)) => self.network = speed,
                 Ok(AppEvent::Processes(list)) => self.processes = list,
-                Ok(AppEvent::CleanStarted) => {
+                Ok(AppEvent::CleanStarted {
+                    trigger,
+                    before,
+                    areas,
+                }) => {
                     self.cleaning = true;
-                    self.cleaning_started = Some(Instant::now());
+                    if self.cleaning_started.is_none() {
+                        self.cleaning_started = Some(Instant::now());
+                    }
+                    self.cleaning_trigger = trigger;
+                    self.cleaning_before = Some(before);
+                    self.cleaning_areas = areas;
+                    self.cleaning_results.clear();
                     if let Ok(mut status) = self.shared_status.lock() {
                         status.cleaning = true;
+                    }
+                }
+                Ok(AppEvent::CleanProgress(result)) => {
+                    if let Some(existing) = self
+                        .cleaning_results
+                        .iter_mut()
+                        .find(|r| r.area == result.area)
+                    {
+                        *existing = result;
+                    } else {
+                        self.cleaning_results.push(result);
                     }
                 }
                 Ok(AppEvent::CleanFinished(report)) => {
                     self.cleaning = false;
                     self.cleaning_started = None;
+                    self.cleaning_trigger.clear();
+                    self.cleaning_before = None;
+                    self.cleaning_areas.clear();
+                    self.cleaning_results.clear();
+                    self.clean_history_page = 0;
                     if let Ok(mut status) = self.shared_status.lock() {
                         status.cleaning = false;
                         status.memory = report.after;

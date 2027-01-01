@@ -17,6 +17,24 @@ pub struct CleanEventRow {
     pub trigger: String,
     pub areas: String,
     pub ok: bool,
+    pub failed_areas: u32,
+    pub skipped_areas: u32,
+}
+
+fn map_clean_event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CleanEventRow> {
+    Ok(CleanEventRow {
+        id: r.get(0)?,
+        timestamp: r.get(1)?,
+        freed_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+        before_available_bytes: r.get::<_, i64>(3)?.max(0) as u64,
+        after_available_bytes: r.get::<_, i64>(4)?.max(0) as u64,
+        duration_ms: r.get::<_, i64>(5)?.max(0) as u64,
+        trigger: r.get(6)?,
+        areas: r.get(7)?,
+        ok: r.get::<_, i64>(8)? != 0,
+        failed_areas: r.get::<_, i64>(9)?.max(0) as u32,
+        skipped_areas: r.get::<_, i64>(10)?.max(0) as u32,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +92,9 @@ impl HistoryStore {
                  duration_ms INTEGER NOT NULL,
                  trigger_kind TEXT NOT NULL,
                  areas TEXT NOT NULL,
-                 ok INTEGER NOT NULL
+                 ok INTEGER NOT NULL,
+                 failed_areas INTEGER NOT NULL DEFAULT 0,
+                 skipped_areas INTEGER NOT NULL DEFAULT 0
              );
              CREATE INDEX IF NOT EXISTS idx_clean_events_ts ON clean_events(ts);
              CREATE TABLE IF NOT EXISTS app_usage (
@@ -87,6 +107,16 @@ impl HistoryStore {
              );
              CREATE INDEX IF NOT EXISTS idx_app_usage_day ON app_usage(day);",
         )?;
+        // Older databases were created before failure/skip counts were stored.
+        // SQLite has no ADD COLUMN IF NOT EXISTS, so ignore duplicate errors.
+        let _ = conn.execute(
+            "ALTER TABLE clean_events ADD COLUMN failed_areas INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE clean_events ADD COLUMN skipped_areas INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self { conn })
     }
 
@@ -162,11 +192,13 @@ impl HistoryStore {
         trigger: &str,
         areas: &str,
         ok: bool,
+        failed_areas: u32,
+        skipped_areas: u32,
     ) -> rusqlite::Result<i64> {
         self.conn.execute(
             "INSERT INTO clean_events
-             (ts, freed_bytes, before_available_bytes, after_available_bytes, duration_ms, trigger_kind, areas, ok)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (ts, freed_bytes, before_available_bytes, after_available_bytes, duration_ms, trigger_kind, areas, ok, failed_areas, skipped_areas)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 timestamp,
                 freed_bytes as i64,
@@ -176,6 +208,8 @@ impl HistoryStore {
                 trigger,
                 areas,
                 ok as i64,
+                failed_areas as i64,
+                skipped_areas as i64,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -183,45 +217,29 @@ impl HistoryStore {
 
     /// Recent clean events, newest first.
     pub fn clean_events(&self, limit: u32) -> rusqlite::Result<Vec<CleanEventRow>> {
+        self.clean_events_page(limit, 0)
+    }
+
+    /// One page of clean events, newest first.
+    pub fn clean_events_page(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> rusqlite::Result<Vec<CleanEventRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, ts, freed_bytes, before_available_bytes, after_available_bytes, duration_ms, trigger_kind, areas, ok
-             FROM clean_events ORDER BY ts DESC, id DESC LIMIT ?1",
+            "SELECT id, ts, freed_bytes, before_available_bytes, after_available_bytes, duration_ms, trigger_kind, areas, ok, failed_areas, skipped_areas
+             FROM clean_events ORDER BY ts DESC, id DESC LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |r| {
-            Ok(CleanEventRow {
-                id: r.get(0)?,
-                timestamp: r.get(1)?,
-                freed_bytes: r.get::<_, i64>(2)?.max(0) as u64,
-                before_available_bytes: r.get::<_, i64>(3)?.max(0) as u64,
-                after_available_bytes: r.get::<_, i64>(4)?.max(0) as u64,
-                duration_ms: r.get::<_, i64>(5)?.max(0) as u64,
-                trigger: r.get(6)?,
-                areas: r.get(7)?,
-                ok: r.get::<_, i64>(8)? != 0,
-            })
-        })?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], map_clean_event_row)?;
         rows.collect()
     }
 
     pub fn last_clean_event(&self) -> rusqlite::Result<Option<CleanEventRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, ts, freed_bytes, before_available_bytes, after_available_bytes, duration_ms, trigger_kind, areas, ok
+            "SELECT id, ts, freed_bytes, before_available_bytes, after_available_bytes, duration_ms, trigger_kind, areas, ok, failed_areas, skipped_areas
              FROM clean_events ORDER BY ts DESC, id DESC LIMIT 1",
         )?;
-        stmt.query_row([], |r| {
-            Ok(CleanEventRow {
-                id: r.get(0)?,
-                timestamp: r.get(1)?,
-                freed_bytes: r.get::<_, i64>(2)?.max(0) as u64,
-                before_available_bytes: r.get::<_, i64>(3)?.max(0) as u64,
-                after_available_bytes: r.get::<_, i64>(4)?.max(0) as u64,
-                duration_ms: r.get::<_, i64>(5)?.max(0) as u64,
-                trigger: r.get(6)?,
-                areas: r.get(7)?,
-                ok: r.get::<_, i64>(8)? != 0,
-            })
-        })
-        .optional()
+        stmt.query_row([], map_clean_event_row).optional()
     }
 
     pub fn clean_event_count(&self) -> rusqlite::Result<i64> {
@@ -411,7 +429,18 @@ mod tests {
     fn clean_events_roundtrip() {
         let store = HistoryStore::open_in_memory().unwrap();
         store
-            .insert_clean_event(1000, 512, 2048, 2560, 120, "Manual", "Standby List", true)
+            .insert_clean_event(
+                1000,
+                512,
+                2048,
+                2560,
+                120,
+                "Manual",
+                "Standby List",
+                true,
+                0,
+                0,
+            )
             .unwrap();
         store
             .insert_clean_event(
@@ -423,16 +452,50 @@ mod tests {
                 "Auto (interval)",
                 "Combined Page List",
                 false,
+                1,
+                2,
             )
             .unwrap();
         let all = store.clean_events(10).unwrap();
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].timestamp, 2000);
         assert!(!all[0].ok);
+        assert_eq!(all[0].failed_areas, 1);
+        assert_eq!(all[0].skipped_areas, 2);
         assert_eq!(all[1].freed_bytes, 512);
         let last = store.last_clean_event().unwrap().unwrap();
         assert_eq!(last.timestamp, 2000);
         assert_eq!(store.clean_event_count().unwrap(), 2);
+        let page = store.clean_events_page(1, 1).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].timestamp, 1000);
+    }
+
+    #[test]
+    fn older_clean_events_table_is_migrated() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE clean_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 ts INTEGER NOT NULL,
+                 freed_bytes INTEGER NOT NULL,
+                 before_available_bytes INTEGER NOT NULL,
+                 after_available_bytes INTEGER NOT NULL,
+                 duration_ms INTEGER NOT NULL,
+                 trigger_kind TEXT NOT NULL,
+                 areas TEXT NOT NULL,
+                 ok INTEGER NOT NULL
+             );
+             INSERT INTO clean_events
+                 (ts, freed_bytes, before_available_bytes, after_available_bytes, duration_ms, trigger_kind, areas, ok)
+             VALUES (500, 1024, 100, 200, 50, 'Manual', 'Standby List', 1);",
+        )
+        .unwrap();
+        let store = HistoryStore::init(conn).unwrap();
+        let events = store.clean_events(10).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].failed_areas, 0);
+        assert_eq!(events[0].skipped_areas, 0);
     }
 
     #[test]
