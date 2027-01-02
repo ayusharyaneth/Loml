@@ -12,8 +12,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
-use walkdir::WalkDir;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FileCategory {
@@ -57,10 +55,24 @@ pub struct DriveInfo {
     pub total_bytes: u64,
     pub free_bytes: u64,
     pub used_bytes: u64,
+    /// False for removable media that is inserted but has no readable volume.
+    #[serde(default = "default_ready")]
+    pub ready: bool,
+}
+
+fn default_ready() -> bool {
+    true
 }
 
 #[cfg(windows)]
 pub fn list_drives() -> Vec<DriveInfo> {
+    list_all_drives().into_iter().filter(|d| d.ready).collect()
+}
+
+/// Every mounted drive letter, including removable media that is present but
+/// cannot be read yet (it is returned with `ready == false`).
+#[cfg(windows)]
+pub fn list_all_drives() -> Vec<DriveInfo> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -79,7 +91,8 @@ pub fn list_drives() -> Vec<DriveInfo> {
         let mut free: u64 = 0;
         let mut avail: u64 = 0;
         let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
-        if ok == 0 || total == 0 {
+        let ready = ok != 0 && total > 0;
+        if !ready && dtype != 2 && dtype != 5 {
             continue;
         }
         let mut vol_name = vec![0u16; 261];
@@ -133,6 +146,7 @@ pub fn list_drives() -> Vec<DriveInfo> {
             total_bytes: total,
             free_bytes: free,
             used_bytes: total.saturating_sub(free),
+            ready,
         });
     }
     out
@@ -140,6 +154,11 @@ pub fn list_drives() -> Vec<DriveInfo> {
 
 #[cfg(not(windows))]
 pub fn list_drives() -> Vec<DriveInfo> {
+    list_all_drives()
+}
+
+#[cfg(not(windows))]
+pub fn list_all_drives() -> Vec<DriveInfo> {
     let (total, free) = statvfs_space("/");
     vec![DriveInfo {
         root: "/".to_string(),
@@ -149,6 +168,7 @@ pub fn list_drives() -> Vec<DriveInfo> {
         total_bytes: total,
         free_bytes: free,
         used_bytes: total.saturating_sub(free),
+        ready: true,
     }]
 }
 
@@ -264,21 +284,6 @@ pub fn classify_extension(name: &str) -> FileCategory {
         | "yml" | "toml" => FileCategory::Code,
         "db" | "sqlite" | "sqlite3" | "bin" | "dat" => FileCategory::Data,
         _ => FileCategory::Other,
-    }
-}
-
-fn modified_ts(meta: &fs::Metadata) -> Option<i64> {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-}
-
-fn allocated_size(size: u64) -> u64 {
-    if size == 0 {
-        0
-    } else {
-        size.div_ceil(4096) * 4096
     }
 }
 
@@ -823,7 +828,24 @@ pub struct DuplicateGroup {
     pub modified: Vec<Option<i64>>,
 }
 
+/// Result of a duplicate search, including files that could not be read.
+#[derive(Clone, Debug, Default)]
+pub struct DuplicateScan {
+    pub groups: Vec<DuplicateGroup>,
+    pub unreadable: usize,
+}
+
 pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateGroup> {
+    find_duplicates_with(scan, cancel, &|_, _| {}).groups
+}
+
+/// Find duplicate groups. `progress(done, total)` reports how many candidate
+/// files of the same size have been fingerprinted so far.
+pub fn find_duplicates_with(
+    scan: &ScanResult,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(usize, usize),
+) -> DuplicateScan {
     // Empty and tiny files are common, cheap to recreate, and produce noisy
     // matches on large drives, so they are never considered duplicates.
     const MIN_DUPLICATE_SIZE: u64 = 1024;
@@ -846,6 +868,14 @@ pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateG
         }
         by_size.entry(f.size).or_default().push(f);
     }
+    let total: usize = by_size
+        .values()
+        .filter(|entries| entries.len() >= 2 && entries.len() <= MAX_FILES_PER_SIZE)
+        .map(|entries| entries.len())
+        .sum();
+    progress(0, total);
+    let mut done = 0usize;
+    let mut unreadable = 0usize;
     let mut groups = Vec::new();
     'sizes: for (size, entries) in by_size {
         if entries.len() < 2 || entries.len() > MAX_FILES_PER_SIZE {
@@ -857,11 +887,15 @@ pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateG
         // fingerprint: size + first 64KiB
         let mut by_fp: BTreeMap<String, Vec<&FileEntry>> = BTreeMap::new();
         for e in &entries {
+            done += 1;
+            progress(done, total);
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let fp = fingerprint(e.path.as_str(), size);
-            by_fp.entry(fp).or_default().push(e);
+            match fingerprint(e.path.as_str(), size) {
+                Some(fp) => by_fp.entry(fp).or_default().push(e),
+                None => unreadable += 1,
+            }
         }
         for (_fp, cands) in by_fp {
             if cands.len() < 2 || cands.len() > MAX_GROUP_FILES {
@@ -912,20 +946,19 @@ pub fn find_duplicates(scan: &ScanResult, cancel: &AtomicBool) -> Vec<DuplicateG
             }
         }
     }
-    groups
+    DuplicateScan { groups, unreadable }
 }
 
-fn fingerprint(path: &str, size: u64) -> String {
+/// Size + first 64KiB hash, or `None` when the file cannot be read.
+fn fingerprint(path: &str, size: u64) -> Option<String> {
     let mut hasher = Sha256::new();
     hasher.update(size.to_le_bytes());
-    if let Ok(mut f) = fs::File::open(path) {
-        use std::io::Read;
-        let mut buf = vec![0u8; 64 * 1024];
-        if let Ok(n) = f.read(&mut buf) {
-            hasher.update(&buf[..n]);
-        }
-    }
-    format!("{:x}", hasher.finalize())
+    let mut f = fs::File::open(path).ok()?;
+    use std::io::Read;
+    let mut buf = vec![0u8; 64 * 1024];
+    let n = f.read(&mut buf).ok()?;
+    hasher.update(&buf[..n]);
+    Some(format!("{:x}", hasher.finalize()))
 }
 
 fn bytes_equal(a: &str, b: &str) -> bool {
@@ -1005,12 +1038,22 @@ pub fn is_protected_path(path: &str) -> bool {
     )
 }
 
+/// Outcome for one path that went through `delete_to_recycle`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CleanItem {
+    pub path: String,
+    pub size: u64,
+    pub removed: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CleanResult {
     pub moved: usize,
     pub failed: usize,
     pub freed_bytes: u64,
     pub errors: Vec<String>,
+    pub items: Vec<CleanItem>,
 }
 
 pub fn delete_to_recycle(paths: &[String]) -> CleanResult {
@@ -1018,18 +1061,31 @@ pub fn delete_to_recycle(paths: &[String]) -> CleanResult {
     let mut failed = 0usize;
     let mut freed = 0u64;
     let mut errors = Vec::new();
+    let mut items = Vec::with_capacity(paths.len());
     for p in paths {
         let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         match trash::delete(p) {
             Ok(()) => {
                 moved += 1;
                 freed += size;
+                items.push(CleanItem {
+                    path: p.clone(),
+                    size,
+                    removed: true,
+                    error: None,
+                });
             }
             Err(e) => {
                 failed += 1;
                 if errors.len() < 200 {
                     errors.push(format!("{}: {}", p, e));
                 }
+                items.push(CleanItem {
+                    path: p.clone(),
+                    size,
+                    removed: false,
+                    error: Some(e.to_string()),
+                });
             }
         }
     }
@@ -1038,7 +1094,16 @@ pub fn delete_to_recycle(paths: &[String]) -> CleanResult {
         failed,
         freed_bytes: freed,
         errors,
+        items,
     }
+}
+
+/// One path recorded in a cleanup or duplicates history entry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HistoryItem {
+    pub path: String,
+    pub size: u64,
+    pub status: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1048,94 +1113,44 @@ pub struct HistoryEntry {
     pub freed_bytes: u64,
     pub status: String,
     pub failed: usize,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub target: String,
+    #[serde(default)]
+    pub details: Vec<HistoryItem>,
+}
+
+/// Plain-language status for a cleanup item that could not be removed.
+pub fn skipped_status(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("sharing")
+        || lower.contains("in use")
+        || lower.contains("being used")
+        || lower.contains("locked")
+    {
+        "Skipped – file in use".to_string()
+    } else if lower.contains("access is denied") || lower.contains("denied") {
+        "Failed – access denied".to_string()
+    } else {
+        "Skipped".to_string()
+    }
 }
 
 pub fn format_bytes(n: u64) -> String {
     format::bytes(n)
 }
 
-pub fn search_files(
-    root: &str,
-    query: &str,
-    cancel: &AtomicBool,
-    tx: std::sync::mpsc::Sender<Vec<FileEntry>>,
-) {
-    let scan_root = normalize_scan_root(root);
-    let root = scan_root.as_str();
-    let q = query.to_lowercase();
-    let ext_mode = q.starts_with('.');
-    let mut batch = Vec::new();
-    let walker = WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            let path_str = e.path().to_string_lossy().to_string();
-            if is_protected_path(&path_str) {
-                return e.depth() == 0;
-            }
-            true
-        });
-    for raw in walker {
-        if cancel.load(Ordering::Relaxed) {
-            if !batch.is_empty() {
-                let _ = tx.send(std::mem::take(&mut batch));
-            }
-            return;
-        }
-        let entry = match raw {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let path = entry.path();
-        let path_str = path.to_string_lossy().to_string();
-        if is_protected_path(&path_str) && entry.depth() > 0 {
-            continue;
-        }
-        let meta = match fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if !meta.is_file() {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let name_l = name.to_lowercase();
-        let matches = if ext_mode {
-            name_l.ends_with(&q)
-        } else {
-            name_l.contains(&q)
-        };
-        if !matches {
-            continue;
-        }
-        let size = meta.len();
-        let ext = name.rsplit('.').next().unwrap_or("").to_string();
-        let category = classify_extension(&name);
-        let allocated = allocated_size(size);
-        let modified = modified_ts(&meta);
-        batch.push(FileEntry {
-            path: path_str,
-            name,
-            size,
-            allocated,
-            modified,
-            is_dir: false,
-            extension: ext,
-            category,
-        });
-        if batch.len() >= 256 && tx.send(std::mem::take(&mut batch)).is_err() {
-            return;
-        }
+/// Files from the last scan whose name contains the query (case-insensitive).
+pub fn search_scan<'a>(scan: &'a ScanResult, query: &str) -> Vec<&'a FileEntry> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
     }
-    if !batch.is_empty() {
-        let _ = tx.send(batch);
-    }
+    scan.files
+        .iter()
+        .filter(|f| f.name.to_lowercase().contains(&q))
+        .collect()
 }
 
 #[cfg(test)]

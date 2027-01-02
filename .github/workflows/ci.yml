@@ -13,7 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  APP_VERSION: "2.33.0"
+  APP_VERSION: "2.34.0"
 
 jobs:
   core-tests:
@@ -47,11 +47,11 @@ jobs:
           - arch: x64
             artifact: Deryxen-Windows-x64
             target: x86_64-pc-windows-msvc
-            installer: Deryxen-v2.33.0-x64.exe
+            installer: Deryxen-v2.34.0-x64.exe
           - arch: arm64
             artifact: Deryxen-Windows-ARM64
             target: aarch64-pc-windows-msvc
-            installer: Deryxen-v2.33.0-arm64.exe
+            installer: Deryxen-v2.34.0-arm64.exe
     steps:
       # Download the source archive directly. actions/checkout fails on this
       # repository (git fetch by SHA is rejected, then the fetch reports a
@@ -170,10 +170,13 @@ jobs:
 
             ### Highlights
 
-            - **Redesigned Battery Monitor:** the status card now uses a segmented charge bar with live status and real stats. The details card separates full charge capacity from battery health, followed by a weekly charging chart, selected-day summary and event timeline.
-            - **Design capacity and health:** when the battery does not report its design capacity, the new Add design capacity modal lets you enter the value printed on the label. Deryxen saves it on this PC only and calculates health as full charge capacity divided by design capacity. Reported capacity is used when available.
-            - **Real day details:** click any day in Charging this week (Monday to Sunday) to see charged and used percent, charging time, average voltage, battery health and the day's charging, plugged in, unplugged and on-battery events. Days with no data are shown honestly as no data yet.
-            - **Weekly chart and navigation:** gradient bars, an average over recorded days, a callout for the selected day and Monday-based week navigation are all built from recorded history.
+            - **Redesigned Disk Lookup:** the whole section is rebuilt around one scan flow: drive cards with real capacity and usage, a scan location bar, and seven tabs for Overview, Treemap, Files, Cleanup, Duplicates, History and Search.
+            - **Real drive data:** drives are enumerated from Windows with their label, type, file system and free space. Removable media that is present but not readable is shown as Not ready instead of being hidden.
+            - **Overview:** a stat strip (total scanned, files, folders, location) sits above file-type shares and the largest folders. Click a folder to jump straight into its Treemap.
+            - **Treemap:** slice and dice layout of the current folder with hover details, click to drill in and Up to go back.
+            - **Files and Search:** the largest files in the scan with category and sort filters, plus a file-name search over the last scan's results with no rescan needed.
+            - **Cleanup and Duplicates:** candidates are grouped into Safe to remove and Review before removing, and duplicate groups are matched by size and content hash. Every deletion goes through one confirmation dialog, checks each path again, and records the result in History.
+            - **History:** the last 30 days of cleanups with per-file results (deleted, skipped, failed) and totals.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |

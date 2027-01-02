@@ -48,6 +48,13 @@ pub enum Icon {
     CircleAlert,
     Plus,
     Gear,
+    Search,
+    Copy,
+    ChevronDown,
+    ArrowUp,
+    Home,
+    File,
+    ExternalLink,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1600,6 +1607,56 @@ pub fn paint_icon_painter(painter: egui::Painter, rect: Rect, icon: Icon, color:
             }
             painter.add(Shape::line(pts, stroke));
             painter.circle_stroke(center, 3.1 * scale, stroke);
+        }
+        Icon::Search => {
+            // Lucide search: 7.5 px radius circle at (11, 11) and its handle.
+            painter.circle_stroke(v(11.0, 11.0), 7.5 * w / 24.0, stroke);
+            vline((16.5, 16.5), (21.0, 21.0));
+        }
+        Icon::Copy => {
+            // Lucide copy: front sheet plus the visible edges of the back sheet.
+            boxed(0.34, 0.34, 0.90, 0.90, 0.16, false);
+            polyline(&[(0.10, 0.66), (0.10, 0.10), (0.66, 0.10)]);
+        }
+        Icon::ChevronDown => {
+            polyline(&[(0.22, 0.38), (0.5, 0.66), (0.78, 0.38)]);
+        }
+        Icon::ArrowUp => {
+            vline((12.0, 19.0), (12.0, 5.0));
+            vpoly(&[(6.0, 11.0), (12.0, 5.0), (18.0, 11.0)]);
+        }
+        Icon::Home => {
+            vpoly(&[(3.0, 10.5), (12.0, 3.0), (21.0, 10.5)]);
+            vpoly(&[(5.0, 9.0), (5.0, 20.0), (19.0, 20.0), (19.0, 9.0)]);
+            vpoly(&[(9.5, 20.0), (9.5, 14.0), (14.5, 14.0), (14.5, 20.0)]);
+        }
+        Icon::File => {
+            vpoly(&[
+                (14.0, 3.0),
+                (6.0, 3.0),
+                (4.0, 5.0),
+                (4.0, 19.0),
+                (6.0, 21.0),
+                (18.0, 21.0),
+                (20.0, 19.0),
+                (20.0, 9.0),
+                (14.0, 3.0),
+            ]);
+            vpoly(&[(14.0, 3.0), (14.0, 9.0), (20.0, 9.0)]);
+        }
+        Icon::ExternalLink => {
+            vpoly(&[(15.0, 4.0), (20.0, 4.0), (20.0, 9.0)]);
+            vline((20.0, 4.0), (11.0, 13.0));
+            vpoly(&[
+                (19.0, 14.0),
+                (19.0, 19.0),
+                (17.0, 21.0),
+                (5.0, 21.0),
+                (3.0, 19.0),
+                (3.0, 7.0),
+                (5.0, 5.0),
+                (10.0, 5.0),
+            ]);
         }
     }
 }
