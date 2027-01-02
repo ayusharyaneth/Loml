@@ -170,10 +170,10 @@ jobs:
 
             ### Highlights
 
-            - **All applications popup:** the Digital Wellbeing Top applications footer ("Show all N applications") now opens a centered modal listing every recorded app with rank, name, screen time, share bar and percentage.
-            - **Matched to the design:** the popup follows the Subframe specification for its header tile, title, subtitle, table columns, divider and footer total.
-            - **Scrolls when the list is long:** the app list scrolls inside the popup on shorter windows while the header and footer stay pinned, with a subtle scrollbar when it overflows.
-            - **Dims and dismisses cleanly:** the backdrop dims the whole window, including the sidebar and top bar. Close the popup with the X button, Escape, or a click outside the modal.
+            - **Redesigned Battery Monitor:** the status card now uses a segmented charge bar with live status and real stats. The details card separates full charge capacity from battery health, followed by a weekly charging chart, selected-day summary and event timeline.
+            - **Design capacity and health:** when the battery does not report its design capacity, the new Add design capacity modal lets you enter the value printed on the label. Deryxen saves it on this PC only and calculates health as full charge capacity divided by design capacity. Reported capacity is used when available.
+            - **Real day details:** click any day in Charging this week (Monday to Sunday) to see charged and used percent, charging time, average voltage, battery health and the day's charging, plugged in, unplugged and on-battery events. Days with no data are shown honestly as no data yet.
+            - **Weekly chart and navigation:** gradient bars, an average over recorded days, a callout for the selected day and Monday-based week navigation are all built from recorded history.
 
             | Asset | Architecture | Notes |
             | --- | --- | --- |
