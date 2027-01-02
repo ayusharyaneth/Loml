@@ -1158,6 +1158,96 @@ pub fn format_bytes(n: u64) -> String {
     format::bytes(n)
 }
 
+/// Squarified treemap layout: one `(x, y, w, h)` rectangle per size, filling
+/// `width × height` from the top-left corner. Items keep their input order, so
+/// callers pass them largest first. Zero-sized items get an empty rectangle.
+pub fn squarify(sizes: &[u64], width: f32, height: f32) -> Vec<(f32, f32, f32, f32)> {
+    let mut out = vec![(0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32); sizes.len()];
+    if sizes.is_empty() || width <= 0.0 || height <= 0.0 {
+        return out;
+    }
+    let total: u64 = sizes.iter().sum();
+    if total == 0 {
+        return out;
+    }
+    let scale = (width as f64 * height as f64) / total as f64;
+    let mut items: Vec<(usize, f64)> = sizes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (i, *s as f64 * scale))
+        .filter(|(_, v)| *v > 0.0)
+        .collect();
+    if items.is_empty() {
+        return out;
+    }
+    let (mut x, mut y, mut w, mut h) = (0.0_f64, 0.0_f64, width as f64, height as f64);
+    while !items.is_empty() {
+        let short = w.min(h);
+        if short <= 0.0 {
+            break;
+        }
+        let mut row: Vec<(usize, f64)> = Vec::new();
+        let mut row_area = 0.0_f64;
+        let mut best = f64::INFINITY;
+        let mut next = 0usize;
+        while next < items.len() {
+            let (_, v) = items[next];
+            let side = (row_area + v) / short;
+            if side <= 0.0 {
+                break;
+            }
+            let mut worst: f64 = 0.0;
+            for (_, rv) in row.iter().chain(std::iter::once(&items[next])) {
+                let len = rv / side;
+                if len <= 0.0 {
+                    continue;
+                }
+                let ratio = (len / side).max(side / len);
+                if ratio > worst {
+                    worst = ratio;
+                }
+            }
+            if row.is_empty() || worst <= best {
+                row.push(items[next]);
+                row_area += v;
+                best = worst;
+                next += 1;
+            } else {
+                break;
+            }
+        }
+        if row.is_empty() {
+            break;
+        }
+        if w >= h {
+            let col_w = (row_area / h).min(w);
+            let mut cy = y;
+            for (idx, v) in &row {
+                let rh = (v / col_w).min(y + h - cy);
+                out[*idx] = (x as f32, cy as f32, col_w as f32, rh.max(0.0) as f32);
+                cy += rh;
+            }
+            x += col_w;
+            w -= col_w;
+        } else {
+            let band_h = (row_area / w).min(h);
+            let mut cx = x;
+            for (idx, v) in &row {
+                let rw = (v / band_h).min(x + w - cx);
+                out[*idx] = (cx as f32, y as f32, rw.max(0.0) as f32, band_h as f32);
+                cx += rw;
+            }
+            y += band_h;
+            h -= band_h;
+        }
+        items.drain(..row.len());
+        if w <= 0.0 || h <= 0.0 {
+            break;
+        }
+    }
+    out
+}
+
 /// Files from the last scan whose name contains the query (case-insensitive).
 pub fn search_scan<'a>(scan: &'a ScanResult, query: &str) -> Vec<&'a FileEntry> {
     let q = query.trim().to_lowercase();
@@ -1350,5 +1440,49 @@ mod tests {
         // protected copy excluded, so no group
         assert!(groups.is_empty());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn squarify_stays_inside_and_preserves_area() {
+        let sizes = [62, 39, 28, 21, 16, 9, 6, 12];
+        let rects = squarify(&sizes, 400.0, 300.0);
+        let total: u64 = sizes.iter().sum();
+        let area: f32 = 400.0 * 300.0;
+        let mut sum = 0.0_f32;
+        for (i, (x, y, w, h)) in rects.iter().enumerate() {
+            assert!(*x >= -0.01 && *y >= -0.01, "rect {i} outside origin");
+            assert!(
+                *x + *w <= 400.01 && *y + *h <= 300.01,
+                "rect {i} outside bounds"
+            );
+            assert!(*w >= 0.0 && *h >= 0.0);
+            let expected = area * sizes[i] as f32 / total as f32;
+            let got = w * h;
+            assert!(
+                (got - expected).abs() <= expected * 0.02 + 0.5,
+                "rect {i} area {got} != {expected}"
+            );
+            sum += got;
+        }
+        assert!((sum - area).abs() <= area * 0.01, "area {sum} != {area}");
+    }
+
+    #[test]
+    fn squarify_handles_empty_and_zero() {
+        assert!(squarify(&[], 100.0, 100.0).is_empty());
+        let rects = squarify(&[0, 0], 100.0, 100.0);
+        assert_eq!(rects.len(), 2);
+        assert!(rects.iter().all(|r| r.2 == 0.0 && r.3 == 0.0));
+        let single = squarify(&[10], 80.0, 50.0);
+        assert_eq!(single[0], (0.0, 0.0, 80.0, 50.0));
+    }
+
+    #[test]
+    fn squarify_prefers_square_tiles() {
+        // Four equal items in a square canvas must come out as four squares.
+        let rects = squarify(&[1, 1, 1, 1], 100.0, 100.0);
+        for (_, _, w, h) in &rects {
+            assert!((w - 50.0).abs() < 0.5 && (h - 50.0).abs() < 0.5);
+        }
     }
 }

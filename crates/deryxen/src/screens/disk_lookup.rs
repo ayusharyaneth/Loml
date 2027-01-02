@@ -18,6 +18,10 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// One treemap tile: path, byte size, whether it is a folder, and the folder's
+/// `(files, folders)` counts when it is one.
+type TreeItem = (String, u64, bool, Option<(u64, u64)>);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
@@ -591,9 +595,9 @@ impl DeryxenApp {
                 let total = ui.available_width();
                 let browse_w = 88.0;
                 let depth_w = 150.0;
-                let toggle_w = 178.0;
+                let include_w = 178.0;
                 let scan_w = 86.0;
-                let path_w = (total - browse_w - depth_w - toggle_w - scan_w - 4.0 * 10.0).max(160.0);
+                let path_w = (total - browse_w - depth_w - include_w - scan_w - 4.0 * 10.0).max(160.0);
 
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
@@ -644,15 +648,20 @@ impl DeryxenApp {
                 });
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    ui.add_space(18.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.add_enabled_ui(!scanning, |ui| {
-                            if widgets::toggle(ui, &mut dl.hidden, p).changed() {
-                                dl.drives_refreshed = Some(Instant::now());
-                            }
-                        });
-                        widgets::label(ui, "Include hidden files", font_regular(13.0), p.text);
+                    widgets::label(ui, "Files to include", font_medium(12.5), p.text_muted);
+                    let current = if dl.hidden {
+                        "Include hidden files"
+                    } else {
+                        "Visible files only"
+                    };
+                    ui.add_enabled_ui(!scanning, |ui| {
+                        egui::ComboBox::from_id_salt("disk_files_include")
+                            .selected_text(current)
+                            .width(include_w)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut dl.hidden, false, "Visible files only");
+                                ui.selectable_value(&mut dl.hidden, true, "Include hidden files");
+                            });
                     });
                 });
                 ui.vertical(|ui| {
@@ -701,25 +710,30 @@ impl DeryxenApp {
                     let (icon_rect, _) =
                         ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                     widgets::paint_icon(ui, icon_rect, Icon::Restart, p.accent_text);
+                    let stats = format!(
+                        "{} files · {} so far · {}:{:02} elapsed",
+                        format::count(prog.scanned_files),
+                        format::bytes(prog.bytes),
+                        elapsed / 60,
+                        elapsed % 60
+                    );
+                    let stats_w = ui
+                        .painter()
+                        .layout_no_wrap(stats.clone(), font_regular(12.0), p.text_muted)
+                        .size()
+                        .x;
+                    // The scan path can be arbitrarily long: it is the text that shrinks,
+                    // never the progress block that follows it.
+                    let path_w = (ui.available_width() - stats_w - 16.0).max(60.0);
+                    let fits = (path_w / 6.6).max(8.0) as usize;
                     widgets::label(
                         ui,
-                        format!("Scanning {}…", prog.current),
+                        shorten_str(&format!("Scanning {}…", prog.current), fits),
                         font_medium(12.5),
                         p.text,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        widgets::label(
-                            ui,
-                            format!(
-                                "{} files · {} so far · {}:{:02} elapsed",
-                                format::count(prog.scanned_files),
-                                format::bytes(prog.bytes),
-                                elapsed / 60,
-                                elapsed % 60
-                            ),
-                            font_regular(12.0),
-                            p.text_muted,
-                        );
+                        widgets::label(ui, stats.clone(), font_regular(12.0), p.text_muted);
                     });
                 });
                 // Indeterminate progress track.
@@ -980,9 +994,9 @@ impl DeryxenApp {
         let mut jump: Option<String> = None;
         let full = ui.available_width();
         let gap = 12.0;
-        let left_w = ((full - gap) * 0.60).floor();
+        let left_w = ((full - gap) * 0.62).floor();
         let right_w = full - gap - left_w;
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             // File types card
             ui.allocate_ui_with_layout(
@@ -1231,6 +1245,16 @@ impl DeryxenApp {
             return;
         }
         let Some(scan) = self.disk_lookup.scan.clone() else {
+            widgets::card_frame(p).show(ui, |ui| {
+                widgets::label(ui, "Treemap unavailable", font_semibold(14.0), p.text);
+                ui.add_space(2.0);
+                widgets::label(
+                    ui,
+                    "Run a scan first — the treemap is drawn from the last scan's folder sizes.",
+                    font_regular(12.5),
+                    p.text_muted,
+                );
+            });
             return;
         };
         let mut current = self.disk_lookup.current_path.clone();
@@ -1244,16 +1268,31 @@ impl DeryxenApp {
             current = scan.root.clone();
         }
 
-        let mut items: Vec<(String, u64, bool)> = Vec::new();
-        let mut folder_counts: Vec<(String, u64, u64)> = Vec::new();
+        // Breadcrumb from the scan root down to the current folder.
+        let mut crumbs: Vec<(String, String)> = vec![(scan.root.clone(), scan.root.clone())];
+        if current.len() > scan.root.len() {
+            let rest = current[scan.root.len()..].trim_start_matches(['\\', '/']);
+            let mut acc = scan.root.trim_end_matches(['\\', '/']).to_string();
+            for seg in rest.split(['\\', '/']).filter(|s| !s.is_empty()) {
+                acc = format!("{}\\{}", acc, seg);
+                crumbs.push((seg.to_string(), acc.clone()));
+            }
+        }
+
+        // Immediate children of the current folder, largest first.
+        let mut items: Vec<TreeItem> = Vec::new();
         for f in &scan.folders {
             if f.parent
                 .as_deref()
                 .map(|x| x.eq_ignore_ascii_case(&current))
                 .unwrap_or(false)
             {
-                items.push((f.path.clone(), f.size, true));
-                folder_counts.push((f.path.clone(), f.file_count, f.dir_count));
+                items.push((
+                    f.path.clone(),
+                    f.size,
+                    true,
+                    Some((f.file_count, f.dir_count)),
+                ));
             }
         }
         for f in &scan.files {
@@ -1262,35 +1301,59 @@ impl DeryxenApp {
                 .map(|x| x.to_string_lossy().to_string())
                 .unwrap_or_default();
             if parent.eq_ignore_ascii_case(&current) {
-                items.push((f.path.clone(), f.size, false));
+                items.push((f.path.clone(), f.size, false, None));
             }
         }
         items.sort_by_key(|i| std::cmp::Reverse(i.1));
         let total: u64 = items.iter().map(|i| i.1).sum();
         let dir_total = items.iter().filter(|i| i.2).count();
-        let mut shown = items.clone();
-        shown.truncate(10);
+        const MAX_TILES: usize = 12;
+        let mut shown: Vec<TreeItem> = items.iter().take(MAX_TILES).cloned().collect();
         let grouped = items.len().saturating_sub(shown.len());
+        if grouped > 0 {
+            let grouped_bytes: u64 = items.iter().skip(shown.len()).map(|i| i.1).sum();
+            shown.push((format!("+{}", grouped), grouped_bytes, false, None));
+        }
 
-        let mut up = false;
+        let mut go_up = false;
+        let mut navigate: Option<String> = None;
         widgets::card_frame(p).show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 if widgets::button_ex(
                     ui,
                     "Up",
                     Some(Icon::ArrowUp),
                     BtnKind::Secondary,
                     p,
-                    true,
+                    crumbs.len() > 1,
                     0.0,
                 )
                 .clicked()
                 {
-                    up = true;
+                    go_up = true;
                 }
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                 widgets::paint_icon(ui, ir, Icon::Home, p.text_muted);
-                widgets::label(ui, shorten_str(&current, 70), font_mono(12.5), p.text);
+                for (i, (name, full)) in crumbs.iter().enumerate() {
+                    if i > 0 {
+                        widgets::label(ui, "›", font_regular(12.5), p.text_faint);
+                    }
+                    let last = i == crumbs.len() - 1;
+                    let color = if last { p.text } else { p.text_muted };
+                    let resp = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(name.clone())
+                                .font(font_mono(12.5))
+                                .color(color),
+                        )
+                        .frame(false)
+                        .sense(Sense::click()),
+                    );
+                    if resp.clicked() && !last {
+                        navigate = Some(full.clone());
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     widgets::label(
                         ui,
@@ -1312,113 +1375,119 @@ impl DeryxenApp {
             ui.add_space(10.0);
 
             if shown.is_empty() {
-                widgets::label(
+                state_block(
                     ui,
+                    p,
+                    Icon::FolderSearch,
+                    "Nothing to map",
                     "This folder has no readable items in the scan.",
-                    font_regular(13.0),
-                    p.text_muted,
                 );
                 return;
             }
 
             let w = ui.available_width();
-            let (rect, canvas) = ui.allocate_exact_size(Vec2::new(w, 430.0), Sense::hover());
-            let rects = layout_treemap(&shown, rect);
+            let (rect, _canvas) = ui.allocate_exact_size(Vec2::new(w, 430.0), Sense::hover());
+            let sizes: Vec<u64> = shown.iter().map(|i| i.1.max(1)).collect();
+            let rects: Vec<Rect> = squarify(&sizes, rect.width(), rect.height())
+                .iter()
+                .map(|(x, y, w, h)| {
+                    Rect::from_min_size(
+                        Pos2::new(rect.left() + x, rect.top() + y),
+                        Vec2::new(*w, *h),
+                    )
+                })
+                .collect();
+            let max_size = shown.iter().map(|i| i.1).max().unwrap_or(1).max(1) as f32;
+
             let hover_pos = ui
                 .input(|i| i.pointer.hover_pos())
-                .filter(|pos| canvas.hover_pos().is_some() && rect.contains(*pos));
-            let click_pos = if ui.input(|i| i.pointer.primary_clicked()) {
-                ui.input(|i| i.pointer.interact_pos())
-            } else {
-                None
-            };
+                .filter(|pos| rect.contains(*pos));
+            let hovered =
+                hover_pos.and_then(|pos| rects.iter().position(|r| r.shrink(1.5).contains(pos)));
+            let click_pos = ui.input(|i| {
+                i.pointer
+                    .interact_pos()
+                    .filter(|_| i.pointer.primary_clicked())
+            });
+
             let painter = ui.painter();
-            let mut hovered: Option<usize> = None;
             for (i, r) in rects.iter().enumerate() {
-                if r.width() < 1.0 || r.height() < 1.0 {
+                let r = r.shrink(1.5);
+                if r.width() < 2.0 || r.height() < 2.0 {
                     continue;
                 }
-                let r = r.shrink(1.0);
-                let share = if total > 0 {
-                    shown[i].1 as f32 / total as f32
-                } else {
-                    0.0
-                };
-                if let Some(pos) = hover_pos {
-                    if r.contains(pos) {
-                        hovered = Some(i);
-                    }
-                }
+                let share = shown[i].1 as f32 / total.max(1) as f32;
+                let weight = (shown[i].1 as f32 / max_size).sqrt().clamp(0.0, 1.0);
+                let fill = blend(p.accent_soft, p.brand_border_strong, weight * 0.85);
                 let is_hover = hovered == Some(i);
-                let fill = blend(
-                    p.accent_soft,
-                    p.surface_alt,
-                    (0.85 - (i as f32 * 0.06).min(0.45)).clamp(0.15, 0.85),
-                );
-                painter.rect_filled(r, CornerRadius::same(4), fill);
+                painter.rect_filled(r, CornerRadius::same(RADIUS_SM), fill);
                 painter.rect_stroke(
                     r,
-                    CornerRadius::same(4),
+                    CornerRadius::same(RADIUS_SM),
                     Stroke::new(
-                        if is_hover { 1.3_f32 } else { 1.0_f32 },
+                        if is_hover { 1.5_f32 } else { 1.0_f32 },
                         if is_hover { p.accent } else { p.border },
                     ),
                     StrokeKind::Inside,
                 );
-                let name = std::path::Path::new(&shown[i].0)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| shown[i].0.clone());
-                if r.width() > 54.0 && r.height() > 26.0 {
-                    let tx = r.left() + 8.0;
+                let name = if shown[i].0.starts_with('+') {
+                    format!("{} more", shown[i].0)
+                } else {
+                    std::path::Path::new(&shown[i].0)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| shown[i].0.clone())
+                };
+                let pad = 10.0;
+                if r.width() > 96.0 && r.height() > 44.0 {
+                    let fits = ((r.width() - pad * 2.0) / 7.0).max(4.0) as usize;
                     text_at(
                         painter,
-                        Pos2::new(tx, r.top() + 6.0),
-                        &shorten_str(&name, (r.width() / 8.0) as usize),
+                        Pos2::new(r.left() + pad, r.top() + pad - 2.0),
+                        &shorten_str(&name, fits),
                         font_medium(13.0),
                         p.text,
                     );
                     text_at(
                         painter,
-                        Pos2::new(tx, r.top() + 23.0),
+                        Pos2::new(r.left() + pad, r.top() + pad + 17.0),
                         &format!("{} · {:.1}%", format::bytes(shown[i].1), share * 100.0),
                         font_mono(11.0),
                         p.text_muted,
                     );
-                }
-                if shown[i].2 && r.width() > 26.0 && r.height() > 26.0 {
-                    let ic = Rect::from_min_size(
-                        Pos2::new(r.left() + 8.0, r.bottom() - 20.0),
-                        Vec2::splat(12.0),
+                } else if r.width() > 54.0 && r.height() > 20.0 {
+                    let fits = ((r.width() - pad) / 7.0).max(3.0) as usize;
+                    text_at(
+                        painter,
+                        Pos2::new(r.left() + 6.0, r.top() + 5.0),
+                        &shorten_str(&name, fits),
+                        font_medium(11.5),
+                        p.text,
                     );
-                    widgets::paint_icon_painter(painter.clone(), ic, Icon::Folder, p.text_muted);
+                }
+                if shown[i].2 && r.width() > 30.0 && r.height() > 34.0 {
+                    let ic = Rect::from_min_size(
+                        Pos2::new(r.left() + pad, r.bottom() - 22.0),
+                        Vec2::splat(13.0),
+                    );
+                    widgets::paint_icon_painter(painter.clone(), ic, Icon::Folder, p.accent_text);
                 }
             }
             if let (Some(i), Some(pos)) = (hovered, click_pos) {
-                if ui.input(|inp| inp.pointer.primary_clicked())
-                    && rects[i].contains(pos)
-                    && shown[i].2
-                {
-                    self.disk_lookup.current_path = shown[i].0.clone();
+                if rects[i].contains(pos) && shown[i].2 && !shown[i].0.starts_with('+') {
+                    navigate = Some(shown[i].0.clone());
                 }
             }
             if let Some(i) = hovered {
-                // Hover card: name, path, size and a hint.
-                let name = std::path::Path::new(&shown[i].0)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| shown[i].0.clone());
-                let counts = folder_counts
-                    .iter()
-                    .find(|(path, _, _)| *path == shown[i].0)
-                    .map(|(_, files, dirs)| {
-                        format!(
-                            "{} files · {} folders",
-                            format::count(*files),
-                            format::count(*dirs)
-                        )
-                    });
                 if let Some(pos) = hover_pos {
+                    let name = if shown[i].0.starts_with('+') {
+                        format!("{} small items", shown[i].0.trim_start_matches('+'))
+                    } else {
+                        std::path::Path::new(&shown[i].0)
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| shown[i].0.clone())
+                    };
                     let area = egui::Area::new(egui::Id::new("dl_treemap_tip"))
                         .order(egui::Order::Tooltip)
                         .fixed_pos(pos + Vec2::new(14.0, 14.0))
@@ -1428,35 +1497,52 @@ impl DeryxenApp {
                             .fill(p.surface)
                             .stroke(Stroke::new(1.0_f32, p.border_strong))
                             .corner_radius(CornerRadius::same(RADIUS_MD))
-                            .inner_margin(Margin::same(10))
+                            .inner_margin(Margin::same(12))
                             .show(ui, |ui| {
-                                ui.set_max_width(300.0);
+                                ui.set_max_width(320.0);
                                 widgets::label(ui, name.clone(), font_medium(13.0), p.text);
-                                widgets::label(
-                                    ui,
-                                    shorten_str(&shown[i].0, 52),
-                                    font_mono(11.0),
-                                    p.text_muted,
-                                );
-                                let line = match counts {
-                                    Some(c) => format!("{} · {}", format::bytes(shown[i].1), c),
-                                    None => format::bytes(shown[i].1),
-                                };
-                                widgets::label(ui, line, font_medium(12.0), p.text);
-                                if shown[i].2 {
+                                if !shown[i].0.starts_with('+') {
                                     widgets::label(
                                         ui,
-                                        "Click to open",
-                                        font_regular(11.5),
-                                        p.accent_text,
+                                        shorten_str(&shown[i].0, 48),
+                                        font_mono(11.0),
+                                        p.text_muted,
                                     );
                                 }
+                                ui.add_space(2.0);
+                                ui.horizontal(|ui| {
+                                    let line = match shown[i].3 {
+                                        Some((files, _)) => format!(
+                                            "{} · {} files",
+                                            format::bytes(shown[i].1),
+                                            format::count(files)
+                                        ),
+                                        None => format::bytes(shown[i].1),
+                                    };
+                                    widgets::label(ui, line, font_medium(12.0), p.text);
+                                    if shown[i].2 {
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                widgets::label(
+                                                    ui,
+                                                    "Click to open",
+                                                    font_regular(11.5),
+                                                    p.accent_text,
+                                                );
+                                            },
+                                        );
+                                    }
+                                });
                             });
                     });
                 }
             }
         });
-        if up {
+
+        if let Some(path) = navigate {
+            self.disk_lookup.current_path = path;
+        } else if go_up {
             if let Some(parent) = std::path::Path::new(&current).parent() {
                 let parent = parent.to_string_lossy().to_string();
                 if parent.to_lowercase().starts_with(&scan.root.to_lowercase()) {
@@ -2167,16 +2253,13 @@ impl DeryxenApp {
         });
         ui.add_space(10.0);
         if self.disk_lookup.history.is_empty() {
-            widgets::card_frame(p).show(ui, |ui| {
-                widgets::label(ui, "No cleanup history yet", font_semibold(14.0), p.text);
-                ui.add_space(2.0);
-                widgets::label(
-                    ui,
-                    "Cleanups and duplicate removals appear here after they run.",
-                    font_regular(12.5),
-                    p.text_muted,
-                );
-            });
+            state_block(
+                ui,
+                p,
+                Icon::Clock,
+                "No cleanups yet",
+                "When you clean items from the Cleanup or Duplicates tab, they're recorded here.",
+            );
             return;
         }
 
@@ -2306,7 +2389,7 @@ impl DeryxenApp {
                             if ok { p.success } else { p.warning },
                         );
                         text_at(
-                            dp,
+                            &dp.clone().with_clip_rect(drect),
                             Pos2::new(drect.left() + 30.0, drect.center().y - 8.0),
                             &shorten_str(&d.path, 84),
                             font_mono(11.5),
@@ -2361,68 +2444,73 @@ impl DeryxenApp {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (ir, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 widgets::paint_icon(ui, ir, Icon::Search, p.text_muted);
-                let field_w = (ui.available_width() - 250.0).max(200.0);
-                let edit = egui::TextEdit::singleline(&mut self.disk_lookup.search_query)
-                    .font(font_regular(13.5))
-                    .desired_width(field_w)
-                    .margin(Margin::symmetric(10, 8))
-                    .hint_text("Search file names");
-                let resp = ui.add(edit);
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    run = true;
-                }
-                if !self.disk_lookup.search_query.is_empty()
-                    && widgets::button_ex(
+                // The trailing controls are laid out right-to-left first so the input
+                // takes exactly the space they leave and can never push them out.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::button_ex(
                         ui,
-                        "Clear",
-                        Some(Icon::Close),
-                        BtnKind::Ghost,
+                        "Search",
+                        Some(Icon::Search),
+                        BtnKind::Primary,
                         p,
-                        true,
+                        !self.disk_lookup.search_query.trim().is_empty(),
                         0.0,
                     )
                     .clicked()
-                {
-                    self.disk_lookup.search_query.clear();
-                    self.disk_lookup.search_applied.clear();
-                    self.disk_lookup.search_attempted = false;
-                }
-                let current = self
-                    .disk_lookup
-                    .search_category
-                    .as_ref()
-                    .map(|c| c.label())
-                    .unwrap_or("All categories");
-                egui::ComboBox::from_id_salt("dl_search_cat")
-                    .selected_text(current)
-                    .width(132.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.disk_lookup.search_category,
-                            None,
-                            "All categories",
-                        );
-                        for cat in all_categories() {
+                    {
+                        run = true;
+                    }
+                    let current = self
+                        .disk_lookup
+                        .search_category
+                        .as_ref()
+                        .map(|c| c.label())
+                        .unwrap_or("All categories");
+                    egui::ComboBox::from_id_salt("dl_search_cat")
+                        .selected_text(current)
+                        .width(132.0)
+                        .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut self.disk_lookup.search_category,
-                                Some(cat.clone()),
-                                cat.label(),
+                                None,
+                                "All categories",
                             );
-                        }
-                    });
-                if widgets::button_ex(
-                    ui,
-                    "Search",
-                    Some(Icon::Search),
-                    BtnKind::Primary,
-                    p,
-                    !self.disk_lookup.search_query.trim().is_empty(),
-                    0.0,
-                )
-                .clicked()
-                {
-                    run = true;
-                }
+                            for cat in all_categories() {
+                                ui.selectable_value(
+                                    &mut self.disk_lookup.search_category,
+                                    Some(cat.clone()),
+                                    cat.label(),
+                                );
+                            }
+                        });
+                    if !self.disk_lookup.search_query.is_empty()
+                        && widgets::button_ex(
+                            ui,
+                            "Clear",
+                            Some(Icon::Close),
+                            BtnKind::Ghost,
+                            p,
+                            true,
+                            0.0,
+                        )
+                        .clicked()
+                    {
+                        self.disk_lookup.search_query.clear();
+                        self.disk_lookup.search_applied.clear();
+                        self.disk_lookup.search_attempted = false;
+                    }
+                    let field_w = ui.available_width().max(80.0);
+                    let edit = egui::TextEdit::singleline(&mut self.disk_lookup.search_query)
+                        .font(font_regular(13.5))
+                        .desired_width(field_w)
+                        .clip_text(true)
+                        .margin(Margin::symmetric(10, 8))
+                        .hint_text("Search file names");
+                    let resp = ui.add_sized([field_w, 34.0], edit);
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        run = true;
+                    }
+                });
             });
             ui.add_space(6.0);
             widgets::label(
@@ -2439,29 +2527,25 @@ impl DeryxenApp {
         ui.add_space(10.0);
 
         let Some(scan) = self.disk_lookup.scan.clone() else {
-            widgets::card_frame(p).show(ui, |ui| {
-                widgets::label(ui, "Error", font_semibold(14.0), p.danger);
-                ui.add_space(2.0);
-                widgets::label(
-                    ui,
-                    "Search failed: the scan results are no longer available. Run the scan again.",
-                    font_regular(12.5),
-                    p.text_muted,
-                );
-            });
+            state_card(
+                ui,
+                p,
+                true,
+                Icon::CircleAlert,
+                "Error",
+                "Search failed: the scan results are no longer available. Run the scan again.",
+            );
             return;
         };
         if self.disk_lookup.search_applied.is_empty() {
-            widgets::card_frame(p).show(ui, |ui| {
-                widgets::label(ui, "Empty query", font_semibold(14.0), p.text);
-                ui.add_space(2.0);
-                widgets::label(
-                    ui,
-                    "Type a file name to search the last scan.",
-                    font_regular(12.5),
-                    p.text_muted,
-                );
-            });
+            state_card(
+                ui,
+                p,
+                true,
+                Icon::Search,
+                "Empty query",
+                "Type a file name to search the last scan.",
+            );
             return;
         }
         let query = self.disk_lookup.search_applied.clone();
@@ -2473,19 +2557,17 @@ impl DeryxenApp {
         let total = results.len();
         results.truncate(200);
         if total == 0 {
-            widgets::card_frame(p).show(ui, |ui| {
-                widgets::label(ui, "No results", font_semibold(14.0), p.text);
-                ui.add_space(2.0);
-                widgets::label(
-                    ui,
-                    format!(
-                        "No files match \"{}\". Check the spelling or try part of the name.",
-                        query
-                    ),
-                    font_regular(12.5),
-                    p.text_muted,
-                );
-            });
+            state_card(
+                ui,
+                p,
+                true,
+                Icon::CircleAlert,
+                "No results",
+                &format!(
+                    "No files match \"{}\". Check the spelling or try part of the name.",
+                    query
+                ),
+            );
             return;
         }
         let mut open: Option<String> = None;
@@ -2708,6 +2790,104 @@ fn paint_text_centered(
 ) {
     let galley = painter.layout_no_wrap(text.to_string(), font, color);
     painter.galley(Pos2::new(cx - galley.size().x / 2.0, y), galley, color);
+}
+
+/// Dashed outline used by the reference empty-state blocks.
+fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let dash = 4.0_f32;
+    let gap = 3.0_f32;
+    let stroke = Stroke::new(1.0_f32, color);
+    let mut x = rect.left();
+    while x < rect.right() {
+        let x1 = (x + dash).min(rect.right());
+        painter.line_segment(
+            [Pos2::new(x, rect.top()), Pos2::new(x1, rect.top())],
+            stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(x, rect.bottom()), Pos2::new(x1, rect.bottom())],
+            stroke,
+        );
+        x += dash + gap;
+    }
+    let mut y = rect.top();
+    while y < rect.bottom() {
+        let y1 = (y + dash).min(rect.bottom());
+        painter.line_segment(
+            [Pos2::new(rect.left(), y), Pos2::new(rect.left(), y1)],
+            stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(rect.right(), y), Pos2::new(rect.right(), y1)],
+            stroke,
+        );
+        y += dash + gap;
+    }
+}
+
+/// Centred, dashed empty-state block spanning the full content width.
+fn state_block(ui: &mut Ui, p: &Palette, icon: Icon, title: &str, body: &str) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 116.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_MD), p.surface);
+    paint_dashed_rect(painter, rect, p.border_strong);
+    let cx = rect.center().x;
+    let icon_rect = Rect::from_center_size(Pos2::new(cx, rect.top() + 34.0), Vec2::splat(16.0));
+    widgets::paint_icon_painter(painter.clone(), icon_rect, icon, p.text_muted);
+    paint_text_centered(
+        painter,
+        cx,
+        rect.top() + 54.0,
+        title,
+        font_medium(13.5),
+        p.text,
+    );
+    paint_text_centered(
+        painter,
+        cx,
+        rect.top() + 76.0,
+        body,
+        font_regular(12.0),
+        p.text_muted,
+    );
+}
+
+/// Left-aligned state card sized to one column of the three-up reference row.
+fn state_card(ui: &mut Ui, p: &Palette, tile: bool, icon: Icon, title: &str, body: &str) {
+    let full = ui.available_width();
+    let gap = 12.0;
+    let w = ((full - gap * 2.0) / 3.0).max(220.0).min(full);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 86.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_MD), p.surface);
+    if tile {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(RADIUS_MD),
+            Stroke::new(1.0_f32, p.border),
+            StrokeKind::Inside,
+        );
+    } else {
+        paint_dashed_rect(painter, rect, p.border_strong);
+    }
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 18.0, rect.top() + 20.0),
+        Vec2::splat(13.0),
+    );
+    widgets::paint_icon_painter(painter.clone(), icon_rect, icon, p.text_muted);
+    text_at(
+        painter,
+        Pos2::new(rect.left() + 32.0, rect.top() + 12.0),
+        title,
+        font_medium(12.5),
+        p.text,
+    );
+    painter.with_clip_rect(rect.shrink(8.0)).galley(
+        Pos2::new(rect.left() + 14.0, rect.top() + 36.0),
+        painter.layout(body.to_string(), font_regular(12.0), p.text_muted, w - 28.0),
+        p.text_muted,
+    );
 }
 
 fn paint_pill_at(
@@ -3492,7 +3672,7 @@ fn duplicate_row(
     }
     let x0 = rect.left() + 34.0;
     let path_galley = painter.layout_no_wrap(shorten_str(path, 78), font_mono(11.5), p.text);
-    painter.galley(
+    painter.with_clip_rect(rect).galley(
         Pos2::new(x0, rect.center().y - path_galley.size().y / 2.0),
         path_galley,
         p.text,
@@ -3589,71 +3769,6 @@ fn duplicate_row(
 
 fn shorten_str(s: &str, n: usize) -> String {
     super::shorten(s, n)
-}
-
-fn layout_treemap(items: &[(String, u64, bool)], rect: Rect) -> Vec<Rect> {
-    let mut result = vec![Rect::NOTHING; items.len()];
-    if items.is_empty() {
-        return result;
-    }
-    let total: u64 = items.iter().map(|i| i.1).sum();
-    if total == 0 {
-        return result;
-    }
-    fn recurse(
-        items: &[(String, u64, bool)],
-        rect: Rect,
-        total: u64,
-        out: &mut [Rect],
-        offset: usize,
-    ) {
-        if items.is_empty() {
-            return;
-        }
-        if items.len() == 1 {
-            out[offset] = rect;
-            return;
-        }
-        let mut sum = 0u64;
-        let half = total / 2;
-        let mut split = 1usize;
-        for (i, it) in items.iter().enumerate() {
-            sum += it.1;
-            if sum >= half {
-                split = (i + 1).max(1).min(items.len() - 1);
-                break;
-            }
-        }
-        let left = &items[..split];
-        let right = &items[split..];
-        let left_total: u64 = left.iter().map(|i| i.1).sum();
-        let ratio = if total > 0 {
-            left_total as f32 / total as f32
-        } else {
-            0.5
-        };
-        if rect.width() >= rect.height() {
-            let w = rect.width() * ratio;
-            let left_rect = Rect::from_min_size(rect.min, Vec2::new(w, rect.height()));
-            let right_rect = Rect::from_min_size(
-                Pos2::new(rect.min.x + w, rect.min.y),
-                Vec2::new(rect.width() - w, rect.height()),
-            );
-            recurse(left, left_rect, left_total, out, offset);
-            recurse(right, right_rect, total - left_total, out, offset + split);
-        } else {
-            let h = rect.height() * ratio;
-            let top_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), h));
-            let bottom_rect = Rect::from_min_size(
-                Pos2::new(rect.min.x, rect.min.y + h),
-                Vec2::new(rect.width(), rect.height() - h),
-            );
-            recurse(left, top_rect, left_total, out, offset);
-            recurse(right, bottom_rect, total - left_total, out, offset + split);
-        }
-    }
-    recurse(items, rect, total, &mut result, 0);
-    result
 }
 
 fn open_location(path: &str) {
