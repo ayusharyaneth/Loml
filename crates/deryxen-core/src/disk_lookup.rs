@@ -287,6 +287,23 @@ pub fn classify_extension(name: &str) -> FileCategory {
     }
 }
 
+#[cfg(not(windows))]
+fn modified_ts(meta: &fs::Metadata) -> Option<i64> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+}
+
+#[cfg(not(windows))]
+fn allocated_size(size: u64) -> u64 {
+    if size == 0 {
+        0
+    } else {
+        size.div_ceil(4096) * 4096
+    }
+}
+
 fn normalize_scan_root(input: &str) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() {
