@@ -6,7 +6,7 @@ use crate::theme::{self, Palette, ThemeMode};
 use crate::updater::{self, DownloadEvent};
 use crate::widgets::{self, Icon, Tone};
 use crate::worker::{self, AppEvent, RuntimeConfig, WorkerCmd};
-use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
+use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, TimeZone, Utc};
 use deryxen_core::battery::{
     build_chart, compute_stats, BatterySample, BatterySnapshot, BatteryStats, ChartPoint,
     HistoryRange,
@@ -34,6 +34,21 @@ use std::time::{Duration, Instant};
 
 pub fn now_ts() -> i64 {
     Utc::now().timestamp()
+}
+
+/// Unix timestamp of local midnight at the start of `day`.
+pub(crate) fn local_day_start_ts(day: NaiveDate) -> i64 {
+    let Some(naive) = day.and_hms_opt(0, 0, 0) else {
+        return day
+            .and_hms_opt(0, 0, 0)
+            .map(|d| d.and_utc().timestamp())
+            .unwrap_or(0);
+    };
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|d| d.timestamp())
+        .unwrap_or_else(|| naive.and_utc().timestamp())
 }
 
 /// Rows shown per page in the Memory Cleaner history table.
@@ -559,6 +574,16 @@ pub struct DeryxenApp {
     pub(crate) sample_count: i64,
     /// Zero-based page of the Recent battery samples table.
     pub(crate) battery_samples_page: u32,
+    /// Monday of the week shown in "Charging this week".
+    pub(crate) battery_week_start: NaiveDate,
+    /// Day selected in the week chart whose details are shown below it.
+    pub(crate) battery_selected_day: NaiveDate,
+    /// Samples loaded for the shown week.
+    pub(crate) battery_week_samples: Vec<BatterySample>,
+    /// True while the Add / Edit design capacity modal is open.
+    pub(crate) battery_design_open: bool,
+    /// Draft text in the design capacity input, in Wh.
+    pub(crate) battery_design_input: String,
     pub(crate) cleaning: bool,
     pub(crate) cleaning_started: Option<Instant>,
     /// Trigger of the run that is currently executing.
@@ -744,6 +769,11 @@ impl DeryxenApp {
             monitoring_started_at: None,
             sample_count: 0,
             battery_samples_page: 0,
+            battery_week_start: week_start,
+            battery_selected_day: today,
+            battery_week_samples: Vec::new(),
+            battery_design_open: false,
+            battery_design_input: String::new(),
             cleaning: false,
             cleaning_started: None,
             cleaning_trigger: String::new(),
@@ -989,6 +1019,14 @@ impl DeryxenApp {
             return;
         };
         let samples = db.battery_samples_since(from).unwrap_or_default();
+        let week_from = local_day_start_ts(self.battery_week_start);
+        let week_to = local_day_start_ts(self.battery_week_start + ChronoDuration::days(8));
+        let week_samples: Vec<BatterySample> = db
+            .battery_samples_since(week_from)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.timestamp < week_to)
+            .collect();
         let count = db.battery_sample_count().unwrap_or(0);
         let started = db.monitoring_started_at().ok().flatten();
         let battery_max_page = if samples.is_empty() {
@@ -1013,6 +1051,7 @@ impl DeryxenApp {
         self.chart_stats = compute_stats(&samples, from, now, 900);
         self.chart_points = build_chart(&samples, from, now, bucket);
         self.chart_samples = samples;
+        self.battery_week_samples = week_samples;
         self.sample_count = count;
         self.monitoring_started_at = started;
         self.battery_samples_page = battery_page;
@@ -1030,17 +1069,31 @@ impl DeryxenApp {
         }
     }
 
-    pub(crate) fn set_history_range(&mut self, range: HistoryRange) {
-        if self.chart_range != range {
-            self.chart_range = range;
-            self.battery_samples_page = 0;
+    /// Switch the Battery Monitor recent samples page (0-based).
+    pub(crate) fn set_battery_samples_page(&mut self, page: u32) {
+        self.battery_samples_page = page;
+    }
+
+    /// Show another week (and selected day) in the Charging this week card.
+    pub(crate) fn set_battery_week(&mut self, start: NaiveDate, selected: NaiveDate) {
+        let start = monday_of(start);
+        if self.battery_week_start != start || self.battery_selected_day != selected {
+            self.battery_week_start = start;
+            self.battery_selected_day = selected;
             self.refresh_history();
         }
     }
 
-    /// Switch the Battery Monitor recent samples page (0-based).
-    pub(crate) fn set_battery_samples_page(&mut self, page: u32) {
-        self.battery_samples_page = page;
+    /// Save the user-entered design capacity (mWh) on this PC and refresh health.
+    pub(crate) fn save_battery_design_capacity(&mut self, mwh: Option<u32>) {
+        if let Some(value) = mwh {
+            self.settings.battery.design_capacity_mwh = Some(value);
+            self.settings.battery.design_capacity_saved_at = Some(now_ts());
+        } else {
+            self.settings.battery.design_capacity_mwh = None;
+            self.settings.battery.design_capacity_saved_at = None;
+        }
+        self.save_settings();
     }
 
     /// Reload the visible week and the selected day's application breakdown.

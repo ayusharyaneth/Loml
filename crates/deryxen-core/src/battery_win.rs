@@ -651,6 +651,9 @@ mod imp {
                     snap.remaining_seconds = Some(st.estimated_time);
                 }
             }
+            if st.battery_voltage > 0 && st.battery_voltage != u32::MAX {
+                snap.voltage_mv = Some(st.battery_voltage);
+            }
             let signed_rate = st.rate;
             if signed_rate != 0 && signed_rate != i32::MIN {
                 let magnitude = signed_rate.unsigned_abs().min(i32::MAX as u32) as i32;

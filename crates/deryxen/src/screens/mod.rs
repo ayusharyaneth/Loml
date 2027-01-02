@@ -10,8 +10,6 @@ mod wellbeing;
 
 use crate::theme::*;
 use crate::widgets::*;
-use deryxen_core::battery::{BatterySnapshot, PowerSource};
-use deryxen_core::format;
 use eframe::egui::{self, Align, Layout, Margin, Stroke, Ui};
 
 /// Page title, subtitle and right-aligned actions.
@@ -46,30 +44,6 @@ pub(crate) fn shorten(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
-}
-
-/// Human text for the estimated battery time. Never invents a value.
-pub(crate) fn battery_time_text(bat: &BatterySnapshot) -> String {
-    if !bat.present {
-        return "Unavailable".to_string();
-    }
-    if bat.charging {
-        return match bat.estimated_full_seconds {
-            Some(secs) => format!("Full in {}", format::duration(secs as u64)),
-            None => "Unavailable".to_string(),
-        };
-    }
-    if bat.power_source == PowerSource::Battery {
-        return match bat.remaining_seconds {
-            Some(secs) => format!("{} left", format::duration(secs as u64)),
-            None => "Unavailable".to_string(),
-        };
-    }
-    if bat.full {
-        "Plugged in, full".to_string()
-    } else {
-        "Unavailable".to_string()
-    }
 }
 
 /// Warning banner shown when Deryxen is not elevated. Returns true when the user

@@ -80,6 +80,7 @@ impl HistoryStore {
                  remaining_mwh INTEGER,
                  full_capacity_mwh INTEGER,
                  rate_mw INTEGER,
+                 voltage_mv INTEGER,
                  source TEXT NOT NULL
              );
              CREATE INDEX IF NOT EXISTS idx_battery_samples_ts ON battery_samples(ts);
@@ -117,6 +118,11 @@ impl HistoryStore {
             "ALTER TABLE clean_events ADD COLUMN skipped_areas INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        // Databases made before voltage was recorded keep NULL for old rows.
+        let _ = conn.execute(
+            "ALTER TABLE battery_samples ADD COLUMN voltage_mv INTEGER",
+            [],
+        );
         Ok(Self { conn })
     }
 
@@ -124,8 +130,8 @@ impl HistoryStore {
     pub fn insert_battery_sample(&self, sample: &BatterySample) -> rusqlite::Result<i64> {
         self.conn.execute(
             "INSERT INTO battery_samples
-             (ts, percent, power_source, charging, discharging, remaining_mwh, full_capacity_mwh, rate_mw, source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             (ts, percent, power_source, charging, discharging, remaining_mwh, full_capacity_mwh, rate_mw, voltage_mv, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 sample.timestamp,
                 sample.percent.map(|p| p as i64),
@@ -135,6 +141,7 @@ impl HistoryStore {
                 sample.remaining_capacity_mwh.map(|v| v as i64),
                 sample.full_capacity_mwh.map(|v| v as i64),
                 sample.rate_mw.map(|v| v as i64),
+                sample.voltage_mv.map(|v| v as i64),
                 source_str(sample.source),
             ],
         )?;
@@ -144,7 +151,7 @@ impl HistoryStore {
     /// Samples at or after `since_ts`, oldest first.
     pub fn battery_samples_since(&self, since_ts: i64) -> rusqlite::Result<Vec<BatterySample>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, ts, percent, power_source, charging, discharging, remaining_mwh, full_capacity_mwh, rate_mw, source
+            "SELECT id, ts, percent, power_source, charging, discharging, remaining_mwh, full_capacity_mwh, rate_mw, voltage_mv, source
              FROM battery_samples WHERE ts >= ?1 ORDER BY ts ASC, id ASC",
         )?;
         let rows = stmt.query_map(params![since_ts], map_battery_row)?;
@@ -154,7 +161,7 @@ impl HistoryStore {
     /// Most recent samples, oldest first in the returned vector.
     pub fn recent_battery_samples(&self, limit: u32) -> rusqlite::Result<Vec<BatterySample>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, ts, percent, power_source, charging, discharging, remaining_mwh, full_capacity_mwh, rate_mw, source
+            "SELECT id, ts, percent, power_source, charging, discharging, remaining_mwh, full_capacity_mwh, rate_mw, voltage_mv, source
              FROM (SELECT * FROM battery_samples ORDER BY ts DESC, id DESC LIMIT ?1)
              ORDER BY ts ASC, id ASC",
         )?;
@@ -349,7 +356,8 @@ fn map_battery_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BatterySample> {
     let remaining: Option<i64> = r.get(6)?;
     let full: Option<i64> = r.get(7)?;
     let rate: Option<i64> = r.get(8)?;
-    let source: String = r.get(9)?;
+    let voltage: Option<i64> = r.get(9)?;
+    let source: String = r.get(10)?;
     Ok(BatterySample {
         id: r.get(0)?,
         timestamp: r.get(1)?,
@@ -360,6 +368,7 @@ fn map_battery_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BatterySample> {
         remaining_capacity_mwh: remaining.map(|v| v.max(0) as u32),
         full_capacity_mwh: full.map(|v| v.max(0) as u32),
         rate_mw: rate.map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
+        voltage_mv: voltage.map(|v| v.max(0).min(u32::MAX as i64) as u32),
         source: source_from_str(&source),
     })
 }
@@ -379,6 +388,7 @@ mod tests {
             remaining_capacity_mwh: Some(30_000),
             full_capacity_mwh: Some(50_000),
             rate_mw: Some(-9000),
+            voltage_mv: Some(12_100),
             source: BatterySource::WindowsPowerApi,
         }
     }

@@ -212,6 +212,10 @@ pub struct BatterySettings {
     pub retention_days: u32,
     pub low_battery_notifications: bool,
     pub low_battery_percent: u8,
+    /// Design capacity entered by the user when the battery does not report it, mWh.
+    pub design_capacity_mwh: Option<u32>,
+    /// Unix time when the design capacity was saved, for "Saved on this PC on ...".
+    pub design_capacity_saved_at: Option<i64>,
 }
 
 impl Default for BatterySettings {
@@ -223,6 +227,8 @@ impl Default for BatterySettings {
             retention_days: 365,
             low_battery_notifications: true,
             low_battery_percent: 20,
+            design_capacity_mwh: None,
+            design_capacity_saved_at: None,
         }
     }
 }
@@ -654,6 +660,13 @@ impl Settings {
         self.battery.sample_seconds = self.battery.sample_seconds.clamp(15, 3600);
         self.battery.retention_days = self.battery.retention_days.clamp(1, 3650);
         self.battery.low_battery_percent = self.battery.low_battery_percent.clamp(5, 50);
+        match self.battery.design_capacity_mwh {
+            Some(mwh) if (1_000..=1_000_000).contains(&mwh) => {}
+            _ => {
+                self.battery.design_capacity_mwh = None;
+                self.battery.design_capacity_saved_at = None;
+            }
+        }
         self.drive_cleaner.threshold_gb = self.drive_cleaner.threshold_gb.clamp(1, 500);
         self.drive_cleaner.check_interval_minutes =
             self.drive_cleaner.check_interval_minutes.clamp(5, 1440);

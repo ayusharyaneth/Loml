@@ -88,6 +88,8 @@ pub struct BatterySnapshot {
     pub designed_capacity_mwh: Option<u32>,
     /// Positive while charging, negative while discharging, mW.
     pub rate_mw: Option<i32>,
+    /// Battery voltage in millivolts, when Windows reports it.
+    pub voltage_mv: Option<u32>,
     /// Estimated time left, seconds.
     pub remaining_seconds: Option<u32>,
     /// Estimated time to full while charging, seconds.
@@ -117,6 +119,7 @@ impl Default for BatterySnapshot {
             full_capacity_mwh: None,
             designed_capacity_mwh: None,
             rate_mw: None,
+            voltage_mv: None,
             remaining_seconds: None,
             estimated_full_seconds: None,
             health_percent: None,
@@ -164,6 +167,7 @@ impl BatterySnapshot {
             remaining_capacity_mwh: self.remaining_capacity_mwh,
             full_capacity_mwh: self.full_capacity_mwh,
             rate_mw: self.rate_mw,
+            voltage_mv: self.voltage_mv,
             source: self.source,
         }
     }
@@ -181,6 +185,8 @@ pub struct BatterySample {
     pub remaining_capacity_mwh: Option<u32>,
     pub full_capacity_mwh: Option<u32>,
     pub rate_mw: Option<i32>,
+    /// Battery voltage in millivolts, when reported.
+    pub voltage_mv: Option<u32>,
     pub source: BatterySource,
 }
 
@@ -400,6 +406,420 @@ impl HistoryRange {
     }
 }
 
+/// One calendar day of recorded battery activity, computed from real samples.
+/// Empty days keep every value as `None` so the UI can show "no data yet".
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DaySummary {
+    pub has_data: bool,
+    pub sample_count: u32,
+    /// Total charge gained during the day, as percentage points.
+    pub charged_percent: Option<u32>,
+    /// Total charge lost while on battery during the day, as percentage points.
+    pub used_percent: Option<u32>,
+    pub charge_sessions: u32,
+    pub discharge_sessions: u32,
+    pub charging_secs: u64,
+    pub on_battery_secs: u64,
+    /// Measured seconds between samples inside the day (gaps excluded).
+    pub recorded_secs: u64,
+    pub energy_charged_mwh: f64,
+    pub energy_discharged_mwh: f64,
+    /// Average reported charging power while charging, mW.
+    pub avg_charge_rate_mw: Option<f64>,
+    pub avg_voltage_mv: Option<u32>,
+    pub min_voltage_mv: Option<u32>,
+    pub max_voltage_mv: Option<u32>,
+}
+
+/// Default maximum spacing between samples treated as continuous recording.
+pub const DAY_GAP_SECS: i64 = 900;
+
+fn signed_rate_mw(sample: &BatterySample) -> Option<i32> {
+    let rate = sample.rate_mw?;
+    if sample.charging {
+        Some(rate.abs())
+    } else if sample.discharging || sample.power_source == PowerSource::Battery {
+        Some(-rate.abs())
+    } else {
+        Some(rate)
+    }
+}
+
+/// Compute one day's real totals. Samples outside `[day_start, day_end)` are ignored.
+pub fn compute_day_summary(
+    samples: &[BatterySample],
+    day_start: i64,
+    day_end: i64,
+    max_gap_secs: i64,
+) -> DaySummary {
+    let mut ordered: Vec<&BatterySample> = samples
+        .iter()
+        .filter(|s| s.timestamp >= day_start && s.timestamp < day_end)
+        .collect();
+    ordered.sort_by_key(|s| s.timestamp);
+    let mut out = DaySummary::default();
+    if ordered.is_empty() {
+        return out;
+    }
+    out.has_data = true;
+    out.sample_count = ordered.len() as u32;
+    let max_gap = max_gap_secs.max(1);
+    let mut charge_gain = 0.0f64;
+    let mut use_loss = 0.0f64;
+    let mut volt_sum = 0u64;
+    let mut volt_count = 0u32;
+    let mut rate_energy = 0.0f64;
+
+    for (idx, s) in ordered.iter().enumerate() {
+        if let Some(v) = s.voltage_mv {
+            volt_sum += v as u64;
+            volt_count += 1;
+            out.min_voltage_mv = Some(out.min_voltage_mv.map_or(v, |m| m.min(v)));
+            out.max_voltage_mv = Some(out.max_voltage_mv.map_or(v, |m| m.max(v)));
+        }
+        let prev = idx.checked_sub(1).map(|i| ordered[i]);
+        let prev_charging = prev.is_some_and(|p| p.charging);
+        let prev_discharging = prev.is_some_and(|p| p.discharging);
+        if s.charging && (idx == 0 || !prev_charging) {
+            out.charge_sessions += 1;
+        }
+        if s.discharging && (idx == 0 || !prev_discharging) {
+            out.discharge_sessions += 1;
+        }
+        let Some(a) = prev else { continue };
+        let gap = s.timestamp - a.timestamp;
+        if gap <= 0 || gap > max_gap {
+            continue;
+        }
+        let overlap = (s.timestamp.min(day_end) - a.timestamp.max(day_start)).max(0);
+        if overlap <= 0 {
+            continue;
+        }
+        let dt = overlap as f64;
+        let frac = dt / gap as f64;
+        out.recorded_secs += overlap as u64;
+        if a.charging {
+            out.charging_secs += overlap as u64;
+            if let Some(rate) = signed_rate_mw(a) {
+                let energy = rate.abs() as f64 * dt / 3600.0; // mW * s / 3600 = mWh
+                out.energy_charged_mwh += energy;
+                rate_energy += rate.abs() as f64 * dt;
+            }
+        }
+        if a.power_source == PowerSource::Battery {
+            out.on_battery_secs += overlap as u64;
+            if let Some(rate) = signed_rate_mw(a) {
+                out.energy_discharged_mwh += rate.abs() as f64 * dt / 3600.0;
+            }
+        }
+        if let (Some(p0), Some(p1)) = (a.percent, s.percent) {
+            if a.charging && p1 > p0 {
+                charge_gain += (p1 - p0) as f64 * frac;
+            } else if a.power_source == PowerSource::Battery && p1 < p0 {
+                use_loss += (p0 - p1) as f64 * frac;
+            }
+        }
+    }
+    // Include the tail up to midnight when the next day's first sample is
+    // close enough to keep the recording continuous.
+    if let Some(last) = ordered.last() {
+        let next_ts = samples
+            .iter()
+            .filter(|s| s.timestamp >= day_end)
+            .map(|s| s.timestamp)
+            .min();
+        if let Some(next_ts) = next_ts {
+            let gap = next_ts - last.timestamp;
+            let overlap = (next_ts.min(day_end) - last.timestamp.max(day_start)).max(0);
+            if gap > 0 && gap <= max_gap && overlap > 0 {
+                let dt = overlap as f64;
+                out.recorded_secs += overlap as u64;
+                if last.charging {
+                    out.charging_secs += overlap as u64;
+                    if let Some(rate) = signed_rate_mw(last) {
+                        let energy = rate.abs() as f64 * dt / 3600.0;
+                        out.energy_charged_mwh += energy;
+                        rate_energy += rate.abs() as f64 * dt;
+                    }
+                }
+                if last.power_source == PowerSource::Battery {
+                    out.on_battery_secs += overlap as u64;
+                    if let Some(rate) = signed_rate_mw(last) {
+                        out.energy_discharged_mwh += rate.abs() as f64 * dt / 3600.0;
+                    }
+                }
+            }
+        }
+    }
+    out.charged_percent = Some(charge_gain.round() as u32);
+    out.used_percent = Some(use_loss.round() as u32);
+    if out.charging_secs > 0 && rate_energy > 0.0 {
+        out.avg_charge_rate_mw = Some(rate_energy / out.charging_secs as f64);
+    }
+    if volt_count > 0 {
+        out.avg_voltage_mv = Some((volt_sum / volt_count as u64) as u32);
+    }
+    out
+}
+
+/// What happened at one point of a day. Gaps are periods with no Deryxen recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DayEventKind {
+    Charging,
+    PluggedIn,
+    Unplugged,
+    OnBattery,
+    Gap,
+}
+
+/// One row of the selected day's event timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DayEvent {
+    pub timestamp: i64,
+    pub kind: DayEventKind,
+    pub start_percent: Option<u8>,
+    pub end_percent: Option<u8>,
+    pub voltage_mv: Option<u32>,
+    pub duration_secs: i64,
+}
+
+fn event_kind(sample: &BatterySample) -> Option<DayEventKind> {
+    if sample.charging {
+        Some(DayEventKind::Charging)
+    } else {
+        match sample.power_source {
+            PowerSource::Ac => Some(DayEventKind::PluggedIn),
+            PowerSource::Battery => Some(DayEventKind::OnBattery),
+            PowerSource::Unknown => None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_day_event(
+    events: &mut Vec<DayEvent>,
+    kind: DayEventKind,
+    start_ts: i64,
+    end_ts: i64,
+    start_percent: Option<u8>,
+    end_percent: Option<u8>,
+    volt_sum: u64,
+    volt_count: u32,
+) {
+    events.push(DayEvent {
+        timestamp: start_ts,
+        kind,
+        start_percent,
+        end_percent,
+        voltage_mv: if volt_count > 0 {
+            Some((volt_sum / volt_count as u64) as u32)
+        } else {
+            None
+        },
+        duration_secs: (end_ts - start_ts).max(0),
+    });
+}
+
+/// Build the selected day's event timeline from real samples: plug/unplug
+/// transitions, battery segments, and gaps where Deryxen was not recording.
+pub fn compute_day_events(
+    samples: &[BatterySample],
+    day_start: i64,
+    day_end: i64,
+    max_gap_secs: i64,
+) -> Vec<DayEvent> {
+    let mut ordered: Vec<&BatterySample> = samples
+        .iter()
+        .filter(|s| s.timestamp >= day_start && s.timestamp < day_end)
+        .collect();
+    ordered.sort_by_key(|s| s.timestamp);
+    let max_gap = max_gap_secs.max(1);
+    let mut events: Vec<DayEvent> = Vec::new();
+    if ordered.is_empty() {
+        return events;
+    }
+
+    let mut cur_kind: Option<DayEventKind> = None;
+    let mut seg_start_ts = ordered[0].timestamp;
+    let mut seg_start_pct = ordered[0].percent;
+    let mut seg_end_pct = ordered[0].percent;
+    let mut seg_volt_sum = 0u64;
+    let mut seg_volt_count = 0u32;
+
+    let start_segment = |kind: DayEventKind,
+                         s: &BatterySample,
+                         cur_kind: &mut Option<DayEventKind>,
+                         seg_start_ts: &mut i64,
+                         seg_start_pct: &mut Option<u8>,
+                         seg_end_pct: &mut Option<u8>,
+                         seg_volt_sum: &mut u64,
+                         seg_volt_count: &mut u32| {
+        *cur_kind = Some(kind);
+        *seg_start_ts = s.timestamp;
+        *seg_start_pct = s.percent;
+        *seg_end_pct = s.percent;
+        *seg_volt_sum = 0;
+        *seg_volt_count = 0;
+        if let Some(v) = s.voltage_mv {
+            *seg_volt_sum += v as u64;
+            *seg_volt_count += 1;
+        }
+    };
+    let finish_segment = |events: &mut Vec<DayEvent>,
+                          kind: Option<DayEventKind>,
+                          start_ts: i64,
+                          end_ts: i64,
+                          start_pct: Option<u8>,
+                          end_pct: Option<u8>,
+                          volt_sum: u64,
+                          volt_count: u32| {
+        if let Some(kind) = kind {
+            if end_ts > start_ts || events.is_empty() {
+                push_day_event(
+                    events, kind, start_ts, end_ts, start_pct, end_pct, volt_sum, volt_count,
+                );
+            }
+        }
+    };
+
+    if let Some(kind) = event_kind(ordered[0]) {
+        cur_kind = Some(kind);
+        if let Some(v) = ordered[0].voltage_mv {
+            seg_volt_sum += v as u64;
+            seg_volt_count += 1;
+        }
+    }
+
+    for i in 1..ordered.len() {
+        let prev = ordered[i - 1];
+        let s = ordered[i];
+        let gap = s.timestamp - prev.timestamp;
+        if gap > max_gap {
+            finish_segment(
+                &mut events,
+                cur_kind,
+                seg_start_ts,
+                prev.timestamp,
+                seg_start_pct,
+                seg_end_pct,
+                seg_volt_sum,
+                seg_volt_count,
+            );
+            events.push(DayEvent {
+                timestamp: prev.timestamp,
+                kind: DayEventKind::Gap,
+                start_percent: None,
+                end_percent: None,
+                voltage_mv: None,
+                duration_secs: gap,
+            });
+            match event_kind(s) {
+                Some(kind) => start_segment(
+                    kind,
+                    s,
+                    &mut cur_kind,
+                    &mut seg_start_ts,
+                    &mut seg_start_pct,
+                    &mut seg_end_pct,
+                    &mut seg_volt_sum,
+                    &mut seg_volt_count,
+                ),
+                None => cur_kind = None,
+            }
+            continue;
+        }
+        if let Some(next_kind) = event_kind(s).filter(|k| Some(*k) != cur_kind) {
+            finish_segment(
+                &mut events,
+                cur_kind,
+                seg_start_ts,
+                s.timestamp,
+                seg_start_pct,
+                seg_end_pct,
+                seg_volt_sum,
+                seg_volt_count,
+            );
+            let was_ac = matches!(
+                cur_kind,
+                Some(DayEventKind::Charging | DayEventKind::PluggedIn)
+            );
+            let mut kind = next_kind;
+            if kind == DayEventKind::OnBattery && was_ac {
+                kind = DayEventKind::Unplugged;
+            }
+            start_segment(
+                kind,
+                s,
+                &mut cur_kind,
+                &mut seg_start_ts,
+                &mut seg_start_pct,
+                &mut seg_end_pct,
+                &mut seg_volt_sum,
+                &mut seg_volt_count,
+            );
+            continue;
+        }
+        seg_end_pct = s.percent;
+        if let Some(v) = s.voltage_mv {
+            seg_volt_sum += v as u64;
+            seg_volt_count += 1;
+        }
+    }
+    let mut last_ts = ordered.last().map(|s| s.timestamp).unwrap_or(seg_start_ts);
+    // Let the final segment run past midnight when recording stays continuous
+    // and the same state carries into the next day.
+    if let (Some(kind), Some(last)) = (cur_kind, ordered.last()) {
+        let mut prev_ts = last.timestamp;
+        let mut next: Vec<&BatterySample> = samples
+            .iter()
+            .filter(|s| s.timestamp >= day_end && s.timestamp < day_end + 86_400)
+            .collect();
+        next.sort_by_key(|s| s.timestamp);
+        for s in next {
+            if s.timestamp - prev_ts > max_gap || event_kind(s) != Some(kind) {
+                break;
+            }
+            prev_ts = s.timestamp;
+            seg_end_pct = s.percent;
+            if let Some(v) = s.voltage_mv {
+                seg_volt_sum += v as u64;
+                seg_volt_count += 1;
+            }
+        }
+        last_ts = prev_ts;
+    }
+    finish_segment(
+        &mut events,
+        cur_kind,
+        seg_start_ts,
+        last_ts,
+        seg_start_pct,
+        seg_end_pct,
+        seg_volt_sum,
+        seg_volt_count,
+    );
+    events
+}
+
+/// Start of the current uninterrupted run on `source` and the level when it began.
+/// Returns `None` when the live source differs or there are no matching samples.
+pub fn current_power_run(
+    samples: &[BatterySample],
+    source: PowerSource,
+) -> Option<(i64, Option<u8>)> {
+    let mut ordered: Vec<&BatterySample> = samples.iter().collect();
+    ordered.sort_by_key(|s| s.timestamp);
+    let mut run_start: Option<(i64, Option<u8>)> = None;
+    for s in ordered.iter().rev() {
+        if s.power_source == source {
+            run_start = Some((s.timestamp, s.percent));
+        } else {
+            break;
+        }
+    }
+    run_start
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +835,7 @@ mod tests {
             remaining_capacity_mwh: None,
             full_capacity_mwh: None,
             rate_mw: None,
+            voltage_mv: None,
             source: BatterySource::WindowsPowerApi,
         }
     }
@@ -494,5 +915,76 @@ mod tests {
         assert_eq!(HistoryRange::Day.seconds(), 86_400);
         assert_eq!(HistoryRange::Week.bucket_seconds(), 21_600);
         assert_eq!(HistoryRange::Month.bucket_seconds(), 86_400);
+    }
+
+    #[test]
+    fn day_energy_uses_true_milliwatt_hours() {
+        let base = 2_000_000;
+        let mut a = sample(base, Some(50), PowerSource::Ac, true);
+        a.rate_mw = Some(3600);
+        let mut b = sample(base + 3600, Some(60), PowerSource::Ac, true);
+        b.rate_mw = Some(3600);
+        let summary = compute_day_summary(&[a, b], base, base + 86_400, 3600);
+        assert!(summary.has_data);
+        assert_eq!(summary.charging_secs, 3600);
+        assert!((summary.energy_charged_mwh - 3600.0).abs() < 0.01);
+        assert!((summary.energy_discharged_mwh).abs() < 0.01);
+    }
+
+    #[test]
+    fn day_summary_extends_tail_to_midnight() {
+        let base = 3_000_000;
+        let day_end = base + 86_400;
+        let samples = vec![
+            sample(day_end - 1200, Some(49), PowerSource::Ac, true),
+            sample(day_end - 600, Some(50), PowerSource::Ac, true),
+            sample(day_end + 60, Some(51), PowerSource::Ac, true),
+        ];
+        let summary = compute_day_summary(&samples, base, day_end, DAY_GAP_SECS);
+        assert_eq!(summary.charging_secs, 1200);
+        assert_eq!(summary.recorded_secs, 1200);
+        assert_eq!(summary.charge_sessions, 1);
+    }
+
+    #[test]
+    fn day_events_split_transitions_and_carry_past_midnight() {
+        let base = 4_000_000;
+        let day_end = base + 86_400;
+        let samples = vec![
+            sample(base + 100, Some(40), PowerSource::Ac, true),
+            sample(base + 200, Some(41), PowerSource::Ac, false),
+            sample(base + 300, Some(40), PowerSource::Battery, false),
+            sample(base + 1000, Some(38), PowerSource::Battery, false),
+            sample(day_end - 600, Some(35), PowerSource::Battery, false),
+            sample(day_end + 60, Some(30), PowerSource::Battery, false),
+        ];
+        let events = compute_day_events(&samples, base, day_end, DAY_GAP_SECS);
+        assert_eq!(events[0].kind, DayEventKind::Charging);
+        assert_eq!(events[0].duration_secs, 100);
+        assert_eq!(events[1].kind, DayEventKind::PluggedIn);
+        assert_eq!(events[1].duration_secs, 100);
+        assert_eq!(events[2].kind, DayEventKind::Unplugged);
+        assert_eq!(events[2].duration_secs, 700);
+        assert_eq!(events[3].kind, DayEventKind::Gap);
+        let last = events.last().unwrap();
+        assert_eq!(last.kind, DayEventKind::OnBattery);
+        assert_eq!(last.timestamp, day_end - 600);
+        assert_eq!(last.duration_secs, 660);
+        assert!(last.timestamp + last.duration_secs > day_end);
+    }
+
+    #[test]
+    fn current_power_run_tracks_trailing_ac_samples() {
+        let base = 5_000_000;
+        let samples = vec![
+            sample(base, Some(80), PowerSource::Battery, false),
+            sample(base + 60, Some(82), PowerSource::Ac, true),
+            sample(base + 120, Some(84), PowerSource::Ac, true),
+        ];
+        assert_eq!(
+            current_power_run(&samples, PowerSource::Ac),
+            Some((base + 60, Some(82)))
+        );
+        assert_eq!(current_power_run(&samples, PowerSource::Battery), None);
     }
 }
