@@ -620,7 +620,8 @@ pub struct DeryxenApp {
     pub(crate) wellbeing_selected: NaiveDate,
     pub(crate) wellbeing_week: Vec<(NaiveDate, i64)>,
     pub(crate) wellbeing_apps: Vec<AppUsageRow>,
-    pub(crate) wellbeing_apps_expanded: bool,
+    pub(crate) wellbeing_all_apps_open: bool,
+    pub(crate) wellbeing_all_apps_scroll: f32,
     pub(crate) wellbeing_clear_confirm: bool,
     pub(crate) new_wellbeing_exclusion: String,
     pub(crate) icons: HashMap<String, Option<TextureHandle>>,
@@ -771,7 +772,8 @@ impl DeryxenApp {
             wellbeing_selected: today,
             wellbeing_week: Vec::new(),
             wellbeing_apps: Vec::new(),
-            wellbeing_apps_expanded: false,
+            wellbeing_all_apps_open: false,
+            wellbeing_all_apps_scroll: 0.0,
             wellbeing_clear_confirm: false,
             new_wellbeing_exclusion: String::new(),
             icons: HashMap::new(),
@@ -1073,7 +1075,8 @@ impl DeryxenApp {
     pub(crate) fn select_wellbeing_day(&mut self, day: NaiveDate) {
         if self.wellbeing_selected != day {
             self.wellbeing_selected = day;
-            self.wellbeing_apps_expanded = false;
+            self.wellbeing_all_apps_open = false;
+            self.wellbeing_all_apps_scroll = 0.0;
             self.refresh_wellbeing();
         }
     }

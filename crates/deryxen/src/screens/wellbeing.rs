@@ -436,7 +436,6 @@ struct WbView<'a> {
     week: &'a [(NaiveDate, i64)],
     apps: &'a [AppUsageRow],
     icons: &'a [Option<egui::TextureHandle>],
-    expanded: bool,
 }
 
 impl WbView<'_> {
@@ -546,11 +545,6 @@ fn paint_chevron(painter: &Painter, rect: Rect, color: Color32, direction: Chevr
             Pos2::new(rect.left() + w * 0.64, rect.center().y),
             Pos2::new(rect.left() + w * 0.38, rect.bottom() - w * 0.22),
         ],
-        ChevronDir::Down => vec![
-            Pos2::new(rect.left() + w * 0.22, rect.top() + w * 0.38),
-            Pos2::new(rect.center().x, rect.top() + w * 0.62),
-            Pos2::new(rect.right() - w * 0.22, rect.top() + w * 0.38),
-        ],
     };
     painter.add(Shape::line(pts, stroke));
 }
@@ -559,7 +553,6 @@ fn paint_chevron(painter: &Painter, rect: Rect, color: Color32, direction: Chevr
 enum ChevronDir {
     Left,
     Right,
-    Down,
 }
 
 fn paint_nav_icon_button(
@@ -734,7 +727,7 @@ enum WbAction {
     Day(NaiveDate),
     Week(NaiveDate),
     Today,
-    ToggleExpand,
+    OpenAllApps,
     OpenSettings,
     EnableTracking,
 }
@@ -1679,6 +1672,198 @@ fn top_apps_height(visible: usize, has_footer: bool, empty: bool) -> f32 {
     16.0 + 36.0 + 16.0 + table_h + footer_h + 16.0
 }
 
+/// Column geometry shared by the inline Top applications table and the
+/// All applications popup so both paint identical rows.
+struct AppCols {
+    content_left: f32,
+    content_right: f32,
+    mid_left: f32,
+    mid_right: f32,
+    mid_w: f32,
+}
+
+fn app_cols(inner_left: f32, inner_right: f32) -> AppCols {
+    let content_left = inner_left + 8.0;
+    let content_right = inner_right - 8.0;
+    let mid_left = content_left + 20.0 + 12.0;
+    let mid_right = content_right - 48.0 - 12.0;
+    let mid_w = (mid_right - mid_left).max(60.0);
+    AppCols {
+        content_left,
+        content_right,
+        mid_left,
+        mid_right,
+        mid_w,
+    }
+}
+
+fn paint_app_table_head(
+    painter: &Painter,
+    p: &Palette,
+    inner_left: f32,
+    inner_right: f32,
+    cols: &AppCols,
+    table_top: f32,
+) {
+    let head_y = table_top + 1.0;
+    let head_font = font_medium(12.0);
+    let rank_h = t_line(painter, "#", head_font.clone(), p.text_muted, 16.0, 0.0);
+    painter.galley(Pos2::new(cols.content_left, head_y), rank_h, p.text_muted);
+    let app_h = t_line(
+        painter,
+        "Application",
+        head_font.clone(),
+        p.text_muted,
+        16.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(cols.mid_left, head_y), app_h, p.text_muted);
+    let time_h = t_line(painter, "Time", head_font.clone(), p.text_muted, 16.0, 0.0);
+    painter.galley(
+        Pos2::new(cols.mid_right - time_h.size().x, head_y),
+        time_h,
+        p.text_muted,
+    );
+    let share_h = t_line(painter, "Share", head_font, p.text_muted, 16.0, 0.0);
+    painter.galley(
+        Pos2::new(cols.content_right - share_h.size().x, head_y),
+        share_h,
+        p.text_muted,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(inner_left, table_top + 24.0),
+            Pos2::new(inner_right, table_top + 25.0),
+        ),
+        CornerRadius::same(0),
+        p.border,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_app_row(
+    painter: &Painter,
+    view: &WbView,
+    cols: &AppCols,
+    i: usize,
+    row_top: f32,
+    top_ms: i64,
+    selected_total: i64,
+) {
+    let p = view.p;
+    let app = &view.apps[i];
+    let color = app_row_color(i, p);
+    let frac = if top_ms > 0 {
+        (app.duration_ms as f32 / top_ms as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let bar_w = (frac * cols.mid_w).max(0.0);
+    if bar_w > 1.0 {
+        let bar_rect =
+            Rect::from_min_size(Pos2::new(cols.mid_left, row_top), Vec2::new(bar_w, 36.0));
+        let (a0, a1) = if i == 0 { (38, 102) } else { (26, 64) };
+        let left_c = widgets::blend(p.surface, color, a0 as f32 / 255.0);
+        let right_c = widgets::blend(p.surface, color, a1 as f32 / 255.0);
+        hgrad_rounded(painter, bar_rect, left_c, right_c, 6.0);
+    }
+
+    // Rank.
+    let rank_color = if i == 0 { p.accent } else { p.text_muted };
+    let rank = t_line(
+        painter,
+        &format!("{}", i + 1),
+        font_mono(13.0),
+        rank_color,
+        20.0,
+        0.0,
+    );
+    painter.galley(
+        Pos2::new(cols.content_left, row_top + 8.0),
+        rank,
+        rank_color,
+    );
+
+    // App icon tile.
+    let tile = Rect::from_min_size(Pos2::new(cols.mid_left, row_top + 6.0), Vec2::splat(24.0));
+    let tile_bg = app_tile(i, p);
+    painter.rect_filled(tile, CornerRadius::same(6), tile_bg);
+    if let Some(Some(texture)) = view.icons.get(i) {
+        painter.image(
+            texture.id(),
+            tile,
+            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        let initial = app
+            .app_name
+            .chars()
+            .next()
+            .and_then(|c| c.to_uppercase().next())
+            .unwrap_or('?');
+        let g = t_line(
+            painter,
+            &initial.to_string(),
+            font_semibold(12.0),
+            soft_ink(p),
+            16.0,
+            0.0,
+        );
+        paint_centered(
+            painter,
+            tile.center().x,
+            tile.center().y - 8.0,
+            g,
+            soft_ink(p),
+        );
+    }
+
+    // Name.
+    let name_x = cols.mid_left + 24.0 + 10.0;
+    let name_max = (cols.mid_right - 8.0 - name_x).max(40.0);
+    let name_font = if i == 0 {
+        font_medium(14.0)
+    } else {
+        font_regular(14.0)
+    };
+    let name_color = p.text;
+    let name_g = t_ellipsis(
+        painter,
+        &app.app_name,
+        name_font,
+        name_color,
+        name_max,
+        20.0,
+        0.0,
+    );
+    painter.galley(Pos2::new(name_x, row_top + 8.0), name_g, name_color);
+
+    // Time, right-aligned inside the bar region.
+    paint_right(
+        painter,
+        cols.mid_right - 8.0,
+        row_top + 8.0,
+        &format::screen_time(app.duration_ms),
+        font_mono_medium(13.0),
+        p.text,
+        20.0,
+        90.0,
+    );
+
+    // Share, right-aligned in the last column.
+    paint_right(
+        painter,
+        cols.content_right,
+        row_top + 10.0,
+        &percent_text(app.duration_ms, selected_total),
+        font_regular(12.0),
+        p.text_muted,
+        16.0,
+        48.0,
+    );
+}
+
 fn paint_top_apps(ui: &Ui, view: &WbView, card: Rect) -> Option<WbAction> {
     let p = view.p;
     let painter = ui.painter();
@@ -1731,45 +1916,9 @@ fn paint_top_apps(ui: &Ui, view: &WbView, card: Rect) -> Option<WbAction> {
     paint_chip(painter, p, chip_rect, &chip_text, Icon::Grid, soft_ink(p));
 
     // Table header.
+    let cols = app_cols(inner_left, inner_right);
     let table_top = header_top + 36.0 + 16.0;
-    let content_left = inner_left + 8.0;
-    let content_right = inner_right - 8.0;
-    let mid_left = content_left + 20.0 + 12.0;
-    let mid_right = content_right - 48.0 - 12.0;
-    let mid_w = (mid_right - mid_left).max(60.0);
-    let head_y = table_top + 1.0;
-    let head_font = font_medium(12.0);
-    let rank_h = t_line(painter, "#", head_font.clone(), p.text_muted, 16.0, 0.0);
-    painter.galley(Pos2::new(content_left, head_y), rank_h, p.text_muted);
-    let app_h = t_line(
-        painter,
-        "Application",
-        head_font.clone(),
-        p.text_muted,
-        16.0,
-        0.0,
-    );
-    painter.galley(Pos2::new(mid_left, head_y), app_h, p.text_muted);
-    let time_h = t_line(painter, "Time", head_font.clone(), p.text_muted, 16.0, 0.0);
-    painter.galley(
-        Pos2::new(mid_right - time_h.size().x, head_y),
-        time_h,
-        p.text_muted,
-    );
-    let share_h = t_line(painter, "Share", head_font, p.text_muted, 16.0, 0.0);
-    painter.galley(
-        Pos2::new(content_right - share_h.size().x, head_y),
-        share_h,
-        p.text_muted,
-    );
-    painter.rect_filled(
-        Rect::from_min_max(
-            Pos2::new(inner_left, table_top + 24.0),
-            Pos2::new(inner_right, table_top + 25.0),
-        ),
-        CornerRadius::same(0),
-        p.border,
-    );
+    paint_app_table_head(painter, p, inner_left, inner_right, &cols, table_top);
 
     let rows_top = table_top + 25.0 + 4.0;
     if view.apps.is_empty() {
@@ -1779,129 +1928,24 @@ fn paint_top_apps(ui: &Ui, view: &WbView, card: Rect) -> Option<WbAction> {
             "Screen-time tracking is paused. Existing history stays available."
         };
         let g = t_line(painter, msg, font_regular(14.0), p.text_muted, 20.0, 0.0);
-        painter.galley(Pos2::new(content_left, rows_top + 14.0), g, p.text_muted);
+        painter.galley(
+            Pos2::new(cols.content_left, rows_top + 14.0),
+            g,
+            p.text_muted,
+        );
         return None;
     }
 
-    let visible = if view.expanded {
-        view.apps.len()
-    } else {
-        view.apps.len().min(TOP_APPS_COLLAPSED)
-    };
+    let visible = view.apps.len().min(TOP_APPS_COLLAPSED);
     let top_ms = view.apps.first().map(|a| a.duration_ms).unwrap_or(0);
     let selected_total = view.selected_total();
 
-    for (i, app) in view.apps.iter().take(visible).enumerate() {
+    for i in 0..visible {
         let row_top = rows_top + i as f32 * 40.0;
-        let color = app_row_color(i, p);
-        let frac = if top_ms > 0 {
-            (app.duration_ms as f32 / top_ms as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let bar_w = (frac * mid_w).max(0.0);
-        if bar_w > 1.0 {
-            let bar_rect =
-                Rect::from_min_size(Pos2::new(mid_left, row_top), Vec2::new(bar_w, 36.0));
-            let (a0, a1) = if i == 0 { (38, 102) } else { (26, 64) };
-            let left_c = widgets::blend(p.surface, color, a0 as f32 / 255.0);
-            let right_c = widgets::blend(p.surface, color, a1 as f32 / 255.0);
-            hgrad_rounded(painter, bar_rect, left_c, right_c, 6.0);
-        }
-
-        // Rank.
-        let rank_color = if i == 0 { p.accent } else { p.text_muted };
-        let rank = t_line(
-            painter,
-            &format!("{}", i + 1),
-            font_mono(13.0),
-            rank_color,
-            20.0,
-            0.0,
-        );
-        painter.galley(Pos2::new(content_left, row_top + 8.0), rank, rank_color);
-
-        // App icon tile.
-        let tile = Rect::from_min_size(Pos2::new(mid_left, row_top + 6.0), Vec2::splat(24.0));
-        let tile_bg = app_tile(i, p);
-        painter.rect_filled(tile, CornerRadius::same(6), tile_bg);
-        if let Some(Some(texture)) = view.icons.get(i) {
-            painter.image(
-                texture.id(),
-                tile,
-                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        } else {
-            let initial = app
-                .app_name
-                .chars()
-                .next()
-                .and_then(|c| c.to_uppercase().next())
-                .unwrap_or('?');
-            let g = t_line(
-                painter,
-                &initial.to_string(),
-                font_semibold(12.0),
-                soft_ink(p),
-                16.0,
-                0.0,
-            );
-            paint_centered(
-                painter,
-                tile.center().x,
-                tile.center().y - 8.0,
-                g,
-                soft_ink(p),
-            );
-        }
-
-        // Name.
-        let name_x = mid_left + 24.0 + 10.0;
-        let name_max = (mid_right - 8.0 - name_x).max(40.0);
-        let name_font = if i == 0 {
-            font_medium(14.0)
-        } else {
-            font_regular(14.0)
-        };
-        let name_color = p.text;
-        let name_g = t_ellipsis(
-            painter,
-            &app.app_name,
-            name_font,
-            name_color,
-            name_max,
-            20.0,
-            0.0,
-        );
-        painter.galley(Pos2::new(name_x, row_top + 8.0), name_g, name_color);
-
-        // Time, right-aligned inside the bar region.
-        paint_right(
-            painter,
-            mid_right - 8.0,
-            row_top + 8.0,
-            &format::screen_time(app.duration_ms),
-            font_mono_medium(13.0),
-            p.text,
-            20.0,
-            90.0,
-        );
-
-        // Share, right-aligned in the last column.
-        paint_right(
-            painter,
-            content_right,
-            row_top + 10.0,
-            &percent_text(app.duration_ms, selected_total),
-            font_regular(12.0),
-            p.text_muted,
-            16.0,
-            48.0,
-        );
+        paint_app_row(painter, view, &cols, i, row_top, top_ms, selected_total);
     }
 
-    // Footer: expand / collapse only when there are more than eight apps.
+    // Footer: opens the All applications popup when more rows exist.
     let has_footer = view.apps.len() > TOP_APPS_COLLAPSED;
     if has_footer {
         let rows_h = visible as f32 * 36.0 + visible.saturating_sub(1) as f32 * 4.0;
@@ -1925,16 +1969,7 @@ fn paint_top_apps(ui: &Ui, view: &WbView, card: Rect) -> Option<WbAction> {
         if response.has_focus() {
             focus_ring(painter, footer_rect, p, RADIUS_SM);
         }
-        let label = if view.expanded {
-            "Show fewer applications"
-        } else {
-            "Show all applications"
-        };
-        let label = if view.expanded {
-            label.to_string()
-        } else {
-            format!("Show all {} applications", view.apps.len())
-        };
+        let label = format!("Show all {} applications", view.apps.len());
         let g = t_line(painter, &label, font_medium(14.0), p.text, 20.0, 0.0);
         let content_w = 14.0 + 8.0 + g.size().x;
         let start_x = footer_rect.center().x - content_w / 2.0;
@@ -1942,27 +1977,278 @@ fn paint_top_apps(ui: &Ui, view: &WbView, card: Rect) -> Option<WbAction> {
             Pos2::new(start_x, footer_rect.center().y - 7.0),
             Vec2::splat(14.0),
         );
-        paint_chevron(
-            painter,
-            chev_rect,
-            soft_ink(p),
-            if view.expanded {
-                ChevronDir::Down
-            } else {
-                ChevronDir::Right
-            },
-        );
+        paint_chevron(painter, chev_rect, soft_ink(p), ChevronDir::Right);
         painter.galley(
             Pos2::new(start_x + 22.0, footer_rect.center().y - 10.0),
             g,
             p.text,
         );
         if activated {
-            return Some(WbAction::ToggleExpand);
+            return Some(WbAction::OpenAllApps);
         }
     }
 
     None
+}
+
+// ---------------------------------------------------------------------------
+// All applications popup
+// ---------------------------------------------------------------------------
+
+const ALL_APPS_MODAL_W: f32 = 560.0;
+const ALL_APPS_RADIUS: u8 = 12;
+const ALL_APPS_PAD_X: f32 = 24.0;
+/// Table header top relative to the modal top.
+const ALL_APPS_TABLE_TOP: f32 = 88.0;
+/// First row top relative to the modal top.
+const ALL_APPS_ROWS_TOP: f32 = 121.0;
+const ALL_APPS_ROW_PITCH: f32 = 40.0;
+const ALL_APPS_ROW_H: f32 = 36.0;
+/// Footer block below the rows: 16 gap, 1 divider, 16 gap, 16 text line, 24 bottom.
+const ALL_APPS_FOOTER_H: f32 = 16.0 + 1.0 + 16.0 + 16.0 + 24.0;
+
+fn all_apps_rows_height(count: usize) -> f32 {
+    if count == 0 {
+        ALL_APPS_ROW_H
+    } else {
+        (count as f32 - 1.0) * ALL_APPS_ROW_PITCH + ALL_APPS_ROW_H
+    }
+}
+
+fn paint_all_apps_modal(ctx: &egui::Context, view: &WbView, scroll: &mut f32) -> bool {
+    let p = view.p;
+    let win = ctx.screen_rect();
+    let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+
+    let app_count = view.apps.len();
+    let rows_h = all_apps_rows_height(app_count);
+    let desired_h = ALL_APPS_ROWS_TOP + rows_h + ALL_APPS_FOOTER_H;
+    let max_h = (win.height() - 40.0).max(300.0);
+    let modal_h = desired_h.min(max_h);
+    let rows_view_h = (modal_h - ALL_APPS_ROWS_TOP - ALL_APPS_FOOTER_H).max(ALL_APPS_ROW_H);
+    let max_scroll = (rows_h - rows_view_h).max(0.0);
+    *scroll = scroll.clamp(0.0, max_scroll);
+
+    let modal_w = ALL_APPS_MODAL_W.min((win.width() - 32.0).max(360.0));
+    let modal_top = win.top() + ((win.height() - modal_h) * 0.5).max(20.0);
+    let modal_rect = Rect::from_min_size(
+        Pos2::new(win.center().x - modal_w * 0.5, modal_top),
+        Vec2::new(modal_w, modal_h),
+    );
+
+    let area = egui::Area::new(Id::new("wb-all-apps-overlay"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(win.min)
+        .movable(false)
+        .interactable(true)
+        .constrain(false);
+    area.show(ctx, |ui| {
+        let painter = ui.painter().clone();
+        let backdrop = ui.interact(win, Id::new("wb-all-apps-backdrop"), Sense::click());
+        let _modal_resp = ui.interact(modal_rect, Id::new("wb-all-apps-modal"), Sense::click());
+
+        // Dim the whole window, including the sidebar and top bar.
+        painter.rect_filled(win, CornerRadius::same(0), Color32::from_black_alpha(140));
+        painter.rect_filled(modal_rect, CornerRadius::same(ALL_APPS_RADIUS), p.surface);
+        painter.rect_stroke(
+            modal_rect,
+            CornerRadius::same(ALL_APPS_RADIUS),
+            Stroke::new(1.0_f32, p.border_strong),
+            StrokeKind::Inside,
+        );
+
+        let inner_left = modal_rect.left() + ALL_APPS_PAD_X;
+        let inner_right = modal_rect.right() - ALL_APPS_PAD_X;
+        let inner_w = (inner_right - inner_left).max(80.0);
+        let top = modal_rect.top();
+
+        // Header tile with the layout-grid icon.
+        let tile = Rect::from_min_size(Pos2::new(inner_left, top + 24.0), Vec2::splat(40.0));
+        painter.rect_filled(tile, CornerRadius::same(RADIUS_MD), p.accent_soft);
+        paint_layout_grid(
+            &painter,
+            Rect::from_center_size(tile.center(), Vec2::splat(16.0)),
+            p.accent,
+        );
+
+        // Close button pinned to the top-right padding.
+        let close_rect =
+            Rect::from_min_size(Pos2::new(inner_right - 32.0, top + 24.0), Vec2::splat(32.0));
+        let (close_resp, close_activated) =
+            interactive(ui, close_rect, Id::new("wb-allapps-close"), true);
+        let close_hover = anim_bool(
+            ui.ctx(),
+            Id::new("wb-allapps-close-hover"),
+            close_resp.hovered(),
+        );
+        if close_hover > 0.01 {
+            painter.rect_filled(
+                close_rect,
+                CornerRadius::same(RADIUS_SM),
+                ink(p, (close_hover * 10.0) as u8),
+            );
+        }
+        if close_resp.has_focus() {
+            focus_ring(&painter, close_rect, p, RADIUS_SM);
+        }
+        let close_icon_center = close_rect.center() + Vec2::new(-0.85, 0.95);
+        widgets::paint_icon_painter(
+            painter.clone(),
+            Rect::from_center_size(close_icon_center, Vec2::splat(17.0)),
+            Icon::Close,
+            lerp(p.text_faint, p.text, close_hover),
+        );
+        if close_activated {
+            close = true;
+        }
+
+        // Title and subtitle.
+        let text_left = tile.right() + 12.0;
+        let text_w = (close_rect.left() - 12.0 - text_left).max(80.0);
+        let title_g = t_ellipsis(
+            &painter,
+            "All applications",
+            font_semibold(18.0),
+            p.text,
+            text_w,
+            24.0,
+            -0.25,
+        );
+        painter.galley(Pos2::new(text_left, top + 24.5), title_g, p.text);
+        let total = view.selected_total();
+        let subtitle = format!(
+            "{} · {} across {} app{}",
+            day_label(view.selected, view.today),
+            format::screen_time(total),
+            app_count,
+            if app_count == 1 { "" } else { "s" }
+        );
+        let sub_g = t_ellipsis(
+            &painter,
+            &subtitle,
+            font_regular(13.0),
+            p.text_muted,
+            text_w,
+            18.0,
+            0.15,
+        );
+        painter.galley(Pos2::new(text_left, top + 53.5), sub_g, p.text_muted);
+
+        // Table header.
+        let cols = app_cols(inner_left, inner_right);
+        let table_top = top + ALL_APPS_TABLE_TOP;
+        paint_app_table_head(&painter, p, inner_left, inner_right, &cols, table_top);
+
+        // Scrollable rows list.
+        let rows_top = top + ALL_APPS_ROWS_TOP;
+        let list_rect = Rect::from_min_max(
+            Pos2::new(modal_rect.left() + 8.0, rows_top),
+            Pos2::new(modal_rect.right() - 8.0, rows_top + rows_view_h),
+        );
+        let list_painter = painter.with_clip_rect(list_rect.intersect(win));
+        if view.apps.is_empty() {
+            let msg = if view.tracking {
+                "No application usage recorded for this day yet."
+            } else {
+                "Screen-time tracking is paused. Existing history stays available."
+            };
+            let g = t_line(
+                &list_painter,
+                msg,
+                font_regular(14.0),
+                p.text_muted,
+                20.0,
+                0.0,
+            );
+            list_painter.galley(
+                Pos2::new(cols.content_left, rows_top + 8.0),
+                g,
+                p.text_muted,
+            );
+        } else {
+            let top_ms = view.apps.first().map(|a| a.duration_ms).unwrap_or(0);
+            for i in 0..app_count {
+                let rel_y = i as f32 * ALL_APPS_ROW_PITCH - *scroll;
+                if rel_y + ALL_APPS_ROW_H < 0.0 || rel_y > rows_view_h {
+                    continue;
+                }
+                paint_app_row(
+                    &list_painter,
+                    view,
+                    &cols,
+                    i,
+                    rows_top + rel_y,
+                    top_ms,
+                    total,
+                );
+            }
+        }
+
+        // Subtle scrollbar when the list overflows.
+        if max_scroll > 0.0 && app_count > 0 {
+            let thumb_h = (rows_view_h * rows_view_h / rows_h).clamp(24.0, rows_view_h);
+            let thumb_y = rows_top + (rows_view_h - thumb_h) * (*scroll / max_scroll);
+            let thumb = Rect::from_min_size(
+                Pos2::new(modal_rect.right() - 16.0, thumb_y),
+                Vec2::new(4.0, thumb_h),
+            );
+            painter.rect_filled(thumb, CornerRadius::same(2), p.surface_strong);
+        }
+
+        // Wheel scrolling while the pointer is over the modal.
+        if max_scroll > 0.0 {
+            let pointer_over = ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|pos| modal_rect.contains(pos));
+            if pointer_over {
+                let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                if dy != 0.0 {
+                    *scroll = (*scroll - dy).clamp(0.0, max_scroll);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
+        // Footer divider and caption.
+        let footer_divider_y = rows_top + rows_view_h + 16.0;
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(inner_left, footer_divider_y),
+                Pos2::new(inner_right, footer_divider_y + 1.0),
+            ),
+            CornerRadius::same(0),
+            p.border,
+        );
+        let footer_text = format!(
+            "Sorted by screen time · {} in total",
+            format::screen_time(total)
+        );
+        let footer_g = t_ellipsis(
+            &painter,
+            &footer_text,
+            font_regular(12.0),
+            p.text_muted,
+            inner_w,
+            16.0,
+            0.0,
+        );
+        painter.galley(
+            Pos2::new(inner_left, footer_divider_y + 17.0),
+            footer_g,
+            p.text_muted,
+        );
+
+        // Click on the backdrop (outside the modal) closes the popup.
+        if backdrop.clicked() {
+            let inside = backdrop
+                .interact_pointer_pos()
+                .is_some_and(|pos| modal_rect.contains(pos));
+            if !inside {
+                close = true;
+            }
+        }
+    });
+    close
 }
 
 // ---------------------------------------------------------------------------
@@ -2393,7 +2679,6 @@ impl DeryxenApp {
         let tracking = self.settings.wellbeing.enabled;
         let week = self.wellbeing_week.clone();
         let apps = self.wellbeing_apps.clone();
-        let expanded = self.wellbeing_apps_expanded;
         let icons: Vec<Option<egui::TextureHandle>> = apps
             .iter()
             .map(|app| self.app_icon(ui.ctx(), app))
@@ -2409,7 +2694,6 @@ impl DeryxenApp {
             week: &week,
             apps: &apps,
             icons: &icons,
-            expanded,
         };
 
         // Measure text-dependent heights before allocating space.
@@ -2423,11 +2707,7 @@ impl DeryxenApp {
             let rows = legend_rows(painter, &view, inner_w);
             let breakdown_h = breakdown_card_height(rows);
 
-            let visible = if expanded {
-                apps.len()
-            } else {
-                apps.len().min(TOP_APPS_COLLAPSED)
-            };
+            let visible = apps.len().min(TOP_APPS_COLLAPSED);
             let top_h = top_apps_height(visible, apps.len() > TOP_APPS_COLLAPSED, apps.is_empty());
 
             let stacked = avail < 720.0;
@@ -2519,6 +2799,18 @@ impl DeryxenApp {
         if let Some(action) = action {
             self.apply_wellbeing_action(action, today);
         }
+
+        // All applications popup sits above the whole window, including the
+        // sidebar and top bar, so it is painted on the foreground layer.
+        if self.wellbeing_all_apps_open {
+            let mut scroll = self.wellbeing_all_apps_scroll;
+            let close = paint_all_apps_modal(ui.ctx(), &view, &mut scroll);
+            self.wellbeing_all_apps_scroll = scroll;
+            if close {
+                self.wellbeing_all_apps_open = false;
+                self.wellbeing_all_apps_scroll = 0.0;
+            }
+        }
     }
 
     fn apply_wellbeing_action(&mut self, action: WbAction, today: NaiveDate) {
@@ -2534,11 +2826,13 @@ impl DeryxenApp {
                 self.set_wellbeing_week(start, selected);
             }
             WbAction::Today => {
-                self.wellbeing_apps_expanded = false;
+                self.wellbeing_all_apps_open = false;
+                self.wellbeing_all_apps_scroll = 0.0;
                 self.set_wellbeing_week(monday_of(today), today);
             }
-            WbAction::ToggleExpand => {
-                self.wellbeing_apps_expanded = !self.wellbeing_apps_expanded;
+            WbAction::OpenAllApps => {
+                self.wellbeing_all_apps_open = true;
+                self.wellbeing_all_apps_scroll = 0.0;
             }
             WbAction::OpenSettings => {
                 self.screen = Screen::Settings;

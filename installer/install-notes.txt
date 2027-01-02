@@ -1,4 +1,4 @@
-Deryxen 2.32.1
+Deryxen 2.32.2
 =============
 
 Deryxen is a native Windows 11 desktop utility with:
@@ -28,6 +28,8 @@ Deryxen is a native Windows 11 desktop utility with:
   * Digital Wellbeing  Local screen-time dashboard with a weekly activity chart,
                        day and week navigation, the day's app breakdown, top
                        applications and summary figures, built from real usage.
+                       Show all applications opens the full app list in a
+                       popup with its own scrolling and total.
 
 What Setup installs
 -------------------
